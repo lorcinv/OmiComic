@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-Version **1.2.7** is available for Windows, macOS and Android.
+Version **1.2.8** is available for Windows, macOS and Android.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.7/OmiComic-Setup-1.2.7-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.7/OmiComic-Portable-1.2.7-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.7 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.7/OmiComic-1.2.7-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.7/OmiComic-1.2.7-mac-arm64.zip) |
-| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.7/OmiComic-1.2.7-mac-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-Setup-1.2.8-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-Portable-1.2.8-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.8 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-mac-arm64.zip) |
+| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What's new in 1.2.7**: The Chapters panel now finds chapters in image folders from Chinese, Japanese or English filename prefixes, preserving the current page order. Android thumbnail previews now default to 120 px. [Release notes](docs/releases/v1.2.7.md) · [Sample images](https://github.com/lorcinv/OmiComic/releases/download/v1.2.7/OmiComic-1.2.7-folder-chapter-demo.zip) · [Version history](docs/releases/README.en.md)
+> **What's new in 1.2.8**: Image folders now support Chinese filename prefixes for volumes, installments, prologues, final chapters and extras. The in-app user guide includes the new naming rules. [Release notes](docs/releases/v1.2.8.md) · [Sample images](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-folder-chapter-demo.zip) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 
