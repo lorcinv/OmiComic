@@ -33,7 +33,7 @@ Windows、macOS、Android 最新版均为 **1.2.8**。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.8 更新亮点**：普通图片文件夹支持用「第一卷」「第一回」「序章」「终章」「番外」等文件名前缀分章。软件内的操作说明已更新。 [本次更新](docs/releases/v1.2.8.md) · [试读样本](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-folder-chapter-demo.zip) · [版本记录](docs/releases/README.md)
+> **1.2.8 更新亮点**：普通图片文件夹新增支持「卷、回、序章、终章、番外」文件名前缀分章，并优化中文数字和特殊章节排序，内置操作说明已同步更新。查看 [本次更新](docs/releases/v1.2.8.md) · [试读样本](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-folder-chapter-demo.zip) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

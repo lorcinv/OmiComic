@@ -33,7 +33,7 @@ Version **1.2.8** is available for Windows, macOS and Android.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What's new in 1.2.8**: Image folders now support Chinese filename prefixes for volumes, installments, prologues, final chapters and extras. The in-app user guide includes the new naming rules. [Release notes](docs/releases/v1.2.8.md) · [Sample images](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-folder-chapter-demo.zip) · [Version history](docs/releases/README.en.md)
+> **What's new in 1.2.8**: Image folders now recognize Chinese filename prefixes for volumes, installments, prologues, final chapters, and extras, with natural ordering for Chinese numerals and special sections, and updated in-app guide rules. See [Release notes](docs/releases/v1.2.8.md) · [Sample images](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-folder-chapter-demo.zip) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

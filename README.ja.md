@@ -33,7 +33,7 @@ Windows・macOS・Android の最新版は **1.2.8** です。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.8 の主な更新**：画像フォルダーで中国語の巻・回・序章・終章・番外をファイル名から認識できます。アプリ内の操作ガイドに命名ルールを追加しました。[更新内容](docs/releases/v1.2.8.md) · [サンプル画像](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-folder-chapter-demo.zip) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.8 の主な更新**：画像フォルダーで巻・回・序章・終章・番外のファイル名プレフィックスによる章分割に対応し、漢数字や特別な章の並び順とアプリ内操作ガイドを更新しました。[更新内容](docs/releases/v1.2.8.md) · [サンプル画像](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-folder-chapter-demo.zip) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 
