@@ -4,6 +4,7 @@ import ReaderOutlineSidebar from '../src/components/ReaderOutlineSidebar';
 import type { DocumentSource } from '../src/reader/documentSource';
 import { epubOutline, folderFilenameOutline, imageOutline, pdfOutline, readerPageCode } from '../src/reader/readerOutline';
 import type { 阅读资源结果 } from '../src/types';
+import { sortReaderPages } from '../electron/shared/readerPreferences';
 
 function book(names: string[], type: 'archive' | 'folder' | 'image' = 'archive'): 阅读资源结果 {
   return {
@@ -51,6 +52,46 @@ describe('reader outline', () => {
     expect(dialog.getAllByRole('button')).toHaveLength(2);
     fireEvent.click(dialog.getByRole('button', { name: '第02话 第 3 页' }));
     expect(onJump).toHaveBeenCalledWith(2, { title: '第02话', depth: 0, target: { page: 2 } });
+  });
+
+  it.each([
+    ['第一卷', '第二卷'], ['第01卷', '第02卷'], ['第九卷', '第十一卷'], ['第2卷', '第十卷'],
+    ['第一回', '第二回'], ['第09回', '第11回'],
+  ])('groups %s and %s by chapter before page and jumps from the outline', (first, second) => {
+    const names = [second + '-002.jpg', first + '-002.jpg', second + '-001.jpg', first + '-001.jpg'];
+    const resource = book(names, 'folder');
+    resource.pages = sortReaderPages(resource.pages, 'name-asc');
+    expect(resource.pages.map(page => page.name)).toEqual([
+      first + '-001.jpg', first + '-002.jpg', second + '-001.jpg', second + '-002.jpg',
+    ]);
+    const onJump = vi.fn();
+    render(<ReaderOutlineSidebar mobile={false} resource={resource} currentPage={0} onClose={vi.fn()} onJump={onJump} />);
+    const dialog = within(screen.getByRole('dialog', { name: '章节' }));
+    expect(dialog.getAllByRole('button')).toHaveLength(2);
+    fireEvent.click(dialog.getByRole('button', { name: second + ' 第 3 页' }));
+    expect(onJump).toHaveBeenCalledWith(2, { title: second, depth: 0, target: { page: 2 } });
+  });
+
+  it.each([false, true])('orders special sections and jumps to extras (mobile: %s)', mobile => {
+    const names = [
+      'cover.png', '序章-001.jpg', '序章-002.jpg', '第一话-001.jpg', '第一话-002.jpg',
+      '第二回-001.jpg', '第二回-002.jpg', '终章-001.jpg', '番外-001.jpg', '番外01-001.jpg',
+      '番外篇02-001.jpg', '番外-10-001.jpg',
+    ];
+    const resource = book([...names].reverse(), mobile ? 'image' : 'folder');
+    resource.pages = sortReaderPages(resource.pages, 'name-asc');
+    expect(resource.pages.map(page => page.name)).toEqual(names);
+    expect(sortReaderPages(resource.pages, 'name-desc').map(page => page.name)).toEqual([...names].reverse());
+    const onJump = vi.fn();
+    render(<ReaderOutlineSidebar mobile={mobile} resource={resource} currentPage={0} onClose={vi.fn()} onJump={onJump} />);
+    const dialog = within(screen.getByRole('dialog', { name: '章节' }));
+    const labels = [
+      '序章 第 2 页', '第一话 第 4 页', '第二回 第 6 页', '终章 第 8 页',
+      '番外 第 9 页', '番外01 第 10 页', '番外篇02 第 11 页', '番外-10 第 12 页',
+    ];
+    expect(dialog.getAllByRole('button')).toEqual(labels.map(name => dialog.getByRole('button', { name })));
+    fireEvent.click(dialog.getByRole('button', { name: '番外篇02 第 11 页' }));
+    expect(onJump).toHaveBeenCalledWith(10, { title: '番外篇02', depth: 0, target: { page: 10 } });
   });
 
   it('keeps the original archive outline rules for flat image names', () => {

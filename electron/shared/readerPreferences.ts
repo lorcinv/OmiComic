@@ -1,4 +1,4 @@
-import { compareComicPagePaths } from './comicPageSort';
+import { compareComicPagePaths, compareFolderChapterPages, folderChapterPage, type FolderChapterPage } from './comicPageSort';
 import { parseSplitIdentity, type SplitHalf } from './splitPages';
 export type PageSort = "name-asc" | "name-desc" | "time-asc" | "time-desc";
 export const FIT_MODE_OPTIONS = [
@@ -49,9 +49,22 @@ export function pageIdentity(page: IdentifiedPage): string {
 }
 const ordinal = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 export function sortReaderPages<T extends IdentifiedPage>(pages: T[], mode: PageSort): T[] {
-  const named = (a: T, b: T) => compareComicPagePaths(a.name, b.name) || ordinal(pageIdentity(a), pageIdentity(b));
+  const sortByTime = mode.startsWith("time");
+  const chapterPages = new Map<T, FolderChapterPage>();
+  let groupByChapter = false;
+  if (!sortByTime) {
+    for (const page of pages) {
+      if (page.type !== 'folder-image') continue;
+      const chapter = folderChapterPage(page.name);
+      if (!chapter) continue;
+      chapterPages.set(page, chapter);
+      groupByChapter ||= chapter.usesExtendedTitle;
+    }
+  }
+  const named = (a: T, b: T) => (groupByChapter ? compareFolderChapterPages(chapterPages.get(a), chapterPages.get(b)) : 0)
+    || compareComicPagePaths(a.name, b.name) || ordinal(pageIdentity(a), pageIdentity(b));
   return [...pages].sort((a, b) => {
-    if (mode.startsWith("time")) {
+    if (sortByTime) {
       const ta = typeof a.modifiedAt === "number" && Number.isFinite(a.modifiedAt) ? a.modifiedAt : null;
       const tb = typeof b.modifiedAt === "number" && Number.isFinite(b.modifiedAt) ? b.modifiedAt : null;
       if (ta === null || tb === null) return ta === tb ? named(a, b) : ta === null ? 1 : -1;
