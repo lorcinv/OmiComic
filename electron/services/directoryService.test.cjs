@@ -8,21 +8,24 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
-const ts = require('typescript');
+const { build } = require('esbuild');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function loadService() {
-  const text = await fs.readFile(path.join(__dirname, 'directoryService.ts'), 'utf8');
-  const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
-  const exports = {};
-  vm.runInNewContext(code, { exports, require, AbortController });
-  return { ...exports, code };
+  const { outputFiles: [bundle] } = await build({
+    entryPoints: [path.join(__dirname, 'directoryService.ts')],
+    platform: 'node', format: 'cjs', bundle: true, write: false,
+  });
+  const code = bundle.text;
+  const module = { exports: {} };
+  vm.runInNewContext(code, { module, require, AbortController });
+  return { ...module.exports, code };
 }
 
 test('library scans exclude unsupported files before metadata reads and preserve supported types and real folders',async t=>{
   const service=await loadService(),root=await fs.mkdtemp(path.join(os.tmpdir(),'omicomic-directory-types-'));
   t.after(async()=>{assert.equal(path.dirname(root),path.resolve(os.tmpdir()));assert.ok(path.basename(root).startsWith('omicomic-directory-types-'));await fs.rm(root,{recursive:true,force:true});});
-  const supported=['1.JPG','2.jpeg','3.png','4.WEBP','5.bmp','6.gif','Book.CBZ','Book.zip','Book.rar','Book.cbr','Book.7z','Book.cb7','Book.PDF','Book.EPUB'];
+  const supported=['1.JPG','2.jpeg','3.png','4.WEBP','5.bmp','6.gif','Book.CBZ','Book.zip','Book.rar','Book.cbr','Book.7z','Book.cb7','Book.PDF','Book.EPUB','Book.MOBI','Book.AZW3'];
   const unsupported=['clip.mp4','CLIP.MP4','audio.mp3','movie.mkv','notes.txt','script.exe','metadata.json','README'];
   await Promise.all([...supported,...unsupported].map(name=>fs.writeFile(path.join(root,name),'fixture')));await fs.mkdir(path.join(root,'Folder.mp4'));
   const read=[];const entries=await service.scanDirectory(root,{authorizedRoot:root,stat:async file=>{read.push(path.basename(file));return fs.stat(file);}});
@@ -134,7 +137,7 @@ test('11,000-image directory stress, natural sort, errors, root security and rap
     const denied = path.join(root, 'permission-denied');
     await fs.mkdir(denied, { mode: 0o000 });
     if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() === 0) {
-      const script = `const exports={}; new Function('exports','require',${JSON.stringify(service.code)})(exports,require); exports.scanDirectory(${JSON.stringify(denied)},{authorizedRoot:${JSON.stringify(root)}}).then(()=>process.exit(2),e=>{ console.log(e.code); process.exit(e.code==='EACCES'?0:3); });`;
+      const script = `const compiled={exports:{}}; new Function('module','require',${JSON.stringify(service.code)})(compiled,require); compiled.exports.scanDirectory(${JSON.stringify(denied)},{authorizedRoot:${JSON.stringify(root)}}).then(()=>process.exit(2),e=>{ console.log(e.code); process.exit(e.code==='EACCES'?0:3); });`;
       const result = spawnSync(process.execPath, ['-e', script], { uid: 65534, gid: 65534, encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr || result.error?.message);
       assert.equal(result.stdout.trim(), 'EACCES');

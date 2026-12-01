@@ -4,6 +4,7 @@ import path from "node:path";
 import { PDFDocumentSource } from "./pdfService";
 import { EPUBDocumentSource, type EPUBChapter } from "./epubService";
 import { MobiBinarySource } from './mobiBinarySource';
+import { documentFormats } from './documentFormats';
 
 type Source = PDFDocumentSource | EPUBDocumentSource | MobiBinarySource;
 interface Session { owner: number; purpose: "reader" | "thumbnail"; closed: boolean; source?: Source; cleanup?: () => void }
@@ -47,7 +48,7 @@ export function registerDocumentIpc(findRoot: (filePath: string) => string | nul
     session.cleanup = () => event.sender.removeListener("destroyed", onDestroyed);
     try {
       const target = path.resolve(input.path); const root = findRoot(target);
-      if (!root || path.extname(target).toLowerCase() !== `.${input.type}`) throw new Error("文档不在已授权目录中，或格式不匹配。");
+      if (!root || documentFormats.get(path.extname(target).slice(1).toLowerCase()) !== input.type) throw new Error("文档不在已授权目录中，或格式不匹配。");
       const [realTarget, realRoot] = await Promise.all([realpath(target), realpath(root)]);
       const relative = path.relative(realRoot, realTarget);
       if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error("文档链接指向未授权目录。");

@@ -5,6 +5,8 @@ import { promises as 文件系统 } from "node:fs";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { EPUBDocumentSource } from "./epubService";
+import { MobiBinarySource } from "./mobiBinarySource";
+import { documentFormats } from "./documentFormats";
 import { readThumbnailDisk, writeThumbnailDisk, clearThumbnailDiskCache, thumbnailDependencies, validThumbnailDependencies } from './thumbnailDiskCache';
 import {
   读取压缩包单张图片,
@@ -499,7 +501,7 @@ export async function 获取文件夹封面缩略图(文件夹路径: string, bu
     if (depth > 6 || budget.remaining-- <= 0 || Date.now() > budget.deadline) return { url: null, retryable: true };
     const 目录项 = await 文件系统.readdir(文件夹路径, { withFileTypes: true });
     const 子目录数 = 目录项.filter(item => item.isDirectory() && !item.isSymbolicLink()).length;
-    const 独立漫画数 = 目录项.filter(item => item.isFile() && (是支持的压缩包(item.name) || /\.(pdf|epub|mobi)$/i.test(item.name))).length;
+    const 独立漫画数 = 目录项.filter(item => item.isFile() && (是支持的压缩包(item.name) || documentFormats.has(path.extname(item.name).slice(1).toLowerCase()))).length;
     const 图片数 = 目录项.filter(item => item.isFile() && 是支持的图片(item.name)).length;
     const folderSummary = { folders: 子目录数, books: 独立漫画数, images: 图片数,
       unsupported: 目录项.filter(item => item.isFile()).length - 独立漫画数 - 图片数 };
@@ -536,7 +538,7 @@ export async function 获取文件夹封面缩略图(文件夹路径: string, bu
     }
     // A collection directory borrows its first readable child's cover. Do not
     // follow symlinks/junctions out of the selected directory or scan an entire tree.
-    const children = 目录项.filter(item => !item.isSymbolicLink() && (item.isDirectory() || 是支持的压缩包(item.name) || /\.(pdf|epub|mobi)$/i.test(item.name)))
+    const children = 目录项.filter(item => !item.isSymbolicLink() && (item.isDirectory() || 是支持的压缩包(item.name) || documentFormats.has(path.extname(item.name).slice(1).toLowerCase())))
       .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || 自然排序器.compare(a.name, b.name));
     let emptyFolder = 图片数 === 0 && 独立漫画数 === 0 && !目录项.some(item => item.isSymbolicLink());
     for (const child of children) {
@@ -544,7 +546,7 @@ export async function 获取文件夹封面缩略图(文件夹路径: string, bu
       const filePath = path.join(文件夹路径, child.name);
       const cover = child.isDirectory()
         ? await 获取文件夹封面缩略图(filePath, budget, depth + 1)
-        : (budget.remaining--, await 获取缩略图({ path: filePath, type: path.extname(child.name).toLowerCase() === ".pdf" ? "pdf" : path.extname(child.name).toLowerCase() === ".epub" ? "epub" : path.extname(child.name).toLowerCase() === ".mobi" ? "mobi" : "archive" }));
+        : (budget.remaining--, await 获取缩略图({ path: filePath, type: documentFormats.get(path.extname(child.name).slice(1).toLowerCase()) ?? "archive" }));
       if (cover.url || cover.pdfPath) return 记录封面来源({ ...cover, itemCount, childFolderCount: 子目录数, folderSummary }, [filePath, ...(thumbnailDependencies.get(cover) ?? []).map(entry => entry.path)]);
       emptyFolder = emptyFolder && cover.emptyFolder === true;
     }
@@ -588,6 +590,7 @@ export async function 获取缩略图(输入: 缩略图输入): Promise<缩略�
   if (输入.type === "archive") return 使用缩略图缓存(`archive:${输入.path}`, 输入.path, () => 获取压缩包封面缩略图(输入.path));
   if (输入.type === "pdf") return { url: null, pdfPath: 输入.path, sourceVersion: await 获取路径签名(输入.path) };
   if (输入.type === "epub") return 使用缩略图缓存(`epub:${输入.path}`, 输入.path, () => 读取EPUB封面(输入.path));
+  if (输入.type === "mobi") return 使用缩略图缓存(`mobi:${输入.path}`, 输入.path, () => 读取MOBI封面(输入.path));
   return { url: null };
 }
 
@@ -606,5 +609,24 @@ async function 读取EPUB封面(filePath: string): Promise<缩略图结果> {
     await source?.close();
     const next = 等待封面任务.shift();
     if (next) next(); else 活动封面任务--;
+  }
+}
+
+async function 读取MOBI封面(filePath: string): Promise<缩略图结果> {
+  let source: MobiBinarySource | undefined;
+  try {
+    source = await MobiBinarySource.open(filePath);
+    for await (const bytes of source.coverCandidates()) {
+      const name = bytes.toString('ascii', 0, 3) === 'GIF' ? 'cover.gif'
+        : bytes.toString('ascii', 0, 2) === 'BM' ? 'cover.bmp'
+        : bytes.toString('ascii', 8, 12) === 'WEBP' ? 'cover.webp' : 'cover';
+      const url = await 图片数据转缩略图DataUrl(bytes, name);
+      if (url) return { url };
+    }
+    return { url: null };
+  } catch {
+    return { url: null };
+  } finally {
+    await source?.close();
   }
 }

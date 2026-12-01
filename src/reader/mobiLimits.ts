@@ -31,16 +31,43 @@ export function inspectMobi(buffer:ArrayBuffer | MobiBuffer){
     if(start===undefined||end-start<248||ascii(start+16,4)!=='MOBI')throw Error('MOBI 书目无效。');
     if(view.getUint16(start+12)!==0)throw Error('暂不支持带 DRM 加密的 MOBI。');
     const compression=view.getUint16(start),text=view.getUint32(start+4),records=view.getUint16(start+8),version=view.getUint32(start+36),encoding=view.getUint32(start+28),length=view.getUint32(start+20);
-    if(version>=8&&length<264)throw Error('MOBI KF8 书目不完整。');
+    // KindleGen 2.5 can use a 248-byte MOBI header, excluding the 16-byte
+    // PalmDOC prefix. The fields this parser reads through Guide fit exactly.
+    const shortKf8 = version === 8 && length === 248;
+    if (version >= 8 && length < 264 && !shortKf8) throw Error('MOBI KF8 书目不完整。');
     if(![1,2].includes(compression))throw Error('本版暂不支持这种 MOBI 压缩方式，请先转换为 EPUB。');
     if(!text||text>MAX_MOBI_TEXT||!records||records>4096||index+records>=count)throw Error('MOBI 文本或章节超过本版上限。');
     if(![1252,65001].includes(encoding))throw Error('MOBI 文字编码暂不支持，请先转换为 EPUB。');
     if(length<232||start+16+length>end||!(view.getUint32(start+128)&64))throw Error('本版暂不支持此旧式 MOBI 书目，请先转换为 EPUB。');
     const exth=start+16+length;
     if(exth+12>end||ascii(exth,4)!=='EXTH')throw Error('MOBI 扩展书目无效。');
-    const exthEnd=exth+view.getUint32(exth+4),exthCount=view.getUint32(exth+8);if(exthEnd>end||exthCount>1000)throw Error('MOBI 扩展书目过大。');
+    const exthEnd=exth+view.getUint32(exth+4),exthCount=view.getUint32(exth+8);
+    if(exthEnd<exth+12)throw Error('MOBI 扩展书目无效。');
+    if(exthEnd>end||exthCount>1000)throw Error('MOBI 扩展书目过大。');
     let cursor=exth+12,boundary=-1;
     for(let n=0;n<exthCount;n++){if(cursor+8>exthEnd)throw Error('MOBI 扩展书目损坏。');const kind=view.getUint32(cursor),size=view.getUint32(cursor+4);if(size<8||cursor+size>exthEnd)throw Error('MOBI 扩展记录损坏。');if(kind===121&&size>=12){const candidate=view.getUint32(cursor+8);if(candidate!==0xffffffff)boundary=candidate;}cursor+=size;}
+    if (shortKf8) {
+      // Indices are relative to this part's header, including in hybrid files.
+      const indexRecord = (field: number, magic: 'FDST' | 'INDX', optional = false) => {
+        const relative = view.getUint32(start + field);
+        if (optional && relative === 0xffffffff) return;
+        const absolute = index + relative;
+        const begin = offsets[absolute], end = offsets[absolute + 1] ?? size;
+        const minimum = magic === 'FDST' ? 12 : 56;
+        if (relative <= records || begin === undefined || end - begin < minimum || ascii(begin, 4) !== magic) {
+          throw Error(`MOBI KF8 ${magic} 记录无效。`);
+        }
+        if (magic === 'FDST') {
+          const entries = view.getUint32(begin + 8);
+          if (entries === 0 || 12 + entries * 8 > end - begin) throw Error('MOBI KF8 FDST 记录无效。');
+        }
+      };
+      indexRecord(192, 'FDST');
+      indexRecord(244, 'INDX', true);  // Table of contents.
+      indexRecord(248, 'INDX');       // Fragments.
+      indexRecord(252, 'INDX');       // Skeletons.
+      indexRecord(260, 'INDX', true); // Guide.
+    }
     // Every record is bounded, including a malicious compression stream. HUFF
     // is deliberately excluded from this first integration.
     let encoded=0,decoded=0;for(let n=1;n<=records;n++){const begin=offsets[index+n],end=offsets[index+n+1]??size,recordSize=end-begin;if(recordSize>16384)throw Error('MOBI 文本记录过大。');encoded+=recordSize;decoded+=textRecordLength(slice(begin,end),compression,view.getUint32(start+240));if(decoded>MAX_MOBI_TEXT||decoded>text+16384)throw Error('MOBI 解压文本超过本版上限。');}if(encoded>MAX_MOBI_TEXT*2)throw Error('MOBI 压缩文本过大。');

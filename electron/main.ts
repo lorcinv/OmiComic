@@ -1,3 +1,4 @@
+import { documentFormats } from "./services/documentFormats";
 import { pagePreview } from './services/pagePreviewService';
 import { scanLibraryCatalog, scanLibraryCatalogBatch, configureLibraryCatalog, observeCatalogDirectory, cancelLibraryCatalogScans } from './services/libraryCatalog';
 import { foregroundWork } from './services/foregroundWork';
@@ -710,7 +711,7 @@ function 注册安全通道(): void {
   ipcMain.handle("外部文件:选择", async 事件 => {
     try {
       const 选项 = { title: "直接打开文件", properties: ["openFile", "multiSelections"] as Array<"openFile" | "multiSelections">,
-        filters: [{ name: "漫画、图片与文档", extensions: ["jpg", "jpeg", "png", "apng", "webp", "bmp", "gif", "zip", "cbz", "rar", "cbr", "7z", "cb7", "pdf", "epub", "mobi"] }] };
+        filters: [{ name: "漫画、图片与文档", extensions: ["jpg", "jpeg", "png", "apng", "webp", "bmp", "gif", "zip", "cbz", "rar", "cbr", "7z", "cb7", ...documentFormats.keys()] }] };
       const 窗口 = BrowserWindow.fromWebContents(事件.sender);
       const 结果 = 窗口 ? await dialog.showOpenDialog(窗口, 选项) : await dialog.showOpenDialog(选项);
       if (!结果.canceled) 接收外部文件(结果.filePaths);

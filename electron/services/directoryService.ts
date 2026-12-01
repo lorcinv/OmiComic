@@ -1,5 +1,6 @@
 import { promises as fs, type Dirent, type Stats } from "node:fs";
 import path from "node:path";
+import { documentFormats } from "./documentFormats";
 export const directoryMetrics = { stat: 0, readdir: 0 };
 
 export type DirectoryResourceType = "folder" | "image" | "archive" | "pdf" | "epub" | "mobi" | "unknown";
@@ -72,8 +73,7 @@ function classify(entry: Dirent): DirectoryResourceType {
   const extension = path.extname(entry.name).slice(1).toLowerCase();
   if (imageExtensions.has(extension)) return "image";
   if (archiveExtensions.has(extension)) return "archive";
-  if (extension === "pdf" || (extension === "epub" || extension==="mobi")) return extension;
-  return "unknown";
+  return documentFormats.get(extension) ?? "unknown";
 }
 
 export async function scanDirectory(directory: string, options: DirectoryScanOptions): Promise<DirectoryEntry[]> {

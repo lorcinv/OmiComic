@@ -98,7 +98,7 @@ test('serialized EPUB budget charges every reference before concatenating base64
   assert.equal(embedChapterImages('<p>中文</p><img src="missing.png"/>',new Map()),'<p>中文</p><img src=""/>');
 });
 
-test('document authorization accepts a ..name child but rejects an outside real path', async () => {
+test('document authorization accepts a ..name child and an AZW3 alias inside the root', async () => {
   const Module = require('node:module'), { EventEmitter } = require('node:events');
   const handlers = new Map(), originalLoad = Module._load;
   let registerDocumentIpc;
@@ -110,6 +110,9 @@ test('document authorization accepts a ..name child but rejects an outside real 
   const root = path.join(dir,'library'); await fs.mkdir(root);
   const child = path.join(root,'..comic.pdf'), outside = path.join(dir,'outside.pdf');
   await fs.writeFile(child,'%PDF-1.7\n'); await fs.writeFile(outside,'%PDF-1.7\n');
+  const kindle = path.join(root, 'Book.AZW3');
+  const bytes = require('./helpers/mobiFixture.cjs').mobiFixture(['<p>Chapter</p>']);
+  await fs.writeFile(kindle, bytes);
   const sender = new EventEmitter(); sender.id = 101; sender.mainFrame = {};
   const event = {sender,senderFrame:sender.mainFrame};
   registerDocumentIpc(()=>root);
@@ -117,6 +120,13 @@ test('document authorization accepts a ..name child but rejects an outside real 
     const result = await handlers.get('document:open')(event,{id:'valid-doc-101',path:child,type:'pdf'});
     assert.equal(result.ok,true,JSON.stringify(result));
     assert.equal((await handlers.get('document:close')(event,'valid-doc-101')).ok,true);
+    const azw3 = await handlers.get('document:open')(event, { id: 'azw3-doc-101', path: kindle, type: 'mobi' });
+    assert.equal(azw3.ok, true, JSON.stringify(azw3));
+    assert.equal(azw3.data.size, bytes.length);
+    assert.equal((await handlers.get('document:close')(event, 'azw3-doc-101')).ok, true);
+    const mismatch = await handlers.get('document:open')(event, { id: 'different-doc-101', path: kindle, type: 'pdf' });
+    assert.equal(mismatch.ok, false);
+    assert.match(mismatch.error.message, /格式不匹配/);
     const rejected = await handlers.get('document:open')(event,{id:'outside-doc-101',path:outside,type:'pdf'});
     assert.equal(rejected.ok,false); assert.match(rejected.error.message,/未授权/);
   } finally { sender.emit('destroyed'); await fs.rm(dir,{recursive:true,force:true}); }

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { DirectoryEntry } from './directoryService';
 import { foregroundBusy } from './foregroundWork';
+import { documentFormats } from './documentFormats';
 
 export type CatalogEntry = DirectoryEntry & { containsImages?: boolean };
 export interface LibraryCatalog {
@@ -27,7 +28,7 @@ function excluded(target: string, hidden: Set<string>) {
     if (path.dirname(value) === value) return false;
   }
 }
-function blockFile(directory: string) { return path.join(storage!, createHash('sha256').update('formats-1152:'+key(directory)).digest('hex') + '.json'); }
+function blockFile(directory: string) { return path.join(storage!, createHash('sha256').update('formats-azw3:'+key(directory)).digest('hex') + '.json'); }
 function retain(block: Block) {
   hot.delete(key(block.path)); hot.set(key(block.path), block);
   let count = 0; for (const value of hot.values()) count += value.items.length;
@@ -93,7 +94,7 @@ export async function invalidateCatalogDirectories(root: string, paths: string[]
   }
 }
 const extensions = new Map<string, DirectoryEntry['type']>([
-  ...['zip','cbz','rar','cbr','7z','cb7'].map(extension => [extension, 'archive'] as const), ['pdf','pdf'], ['epub','epub'], ['mobi','mobi'],
+  ...['zip','cbz','rar','cbr','7z','cb7'].map(extension => [extension, 'archive'] as const), ...documentFormats,
 ]);
 async function discover(job: Job, metadata: boolean, root: string): Promise<Block> {
   if (!within(await fs.realpath(root), await fs.realpath(job.path))) throw new Error('资源库目录超出授权范围。');

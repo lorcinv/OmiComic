@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-Version **1.2.8** is available for Windows, macOS and Android.
+Version **1.2.9** is available for Windows, macOS and Android.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-Setup-1.2.8-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-Portable-1.2.8-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.8 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-mac-arm64.zip) |
-| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-mac-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-Setup-1.2.9-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-Portable-1.2.9-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.9 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-1.2.9-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-1.2.9-mac-arm64.zip) |
+| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-1.2.9-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What's new in 1.2.8**: Image folders now recognize Chinese filename prefixes for volumes, installments, prologues, final chapters, and extras, with natural ordering for Chinese numerals and special sections, and updated in-app guide rules. See [Release notes](docs/releases/v1.2.8.md) · [Sample images](https://github.com/lorcinv/OmiComic/releases/download/v1.2.8/OmiComic-1.2.8-folder-chapter-demo.zip) · [Version history](docs/releases/README.en.md)
+> **What's new in 1.2.9**: The desktop library displays embedded MOBI covers and opens `.azw3` files directly. KF8 files with a valid 248-byte header can now open. [Release notes](docs/releases/v1.2.9.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

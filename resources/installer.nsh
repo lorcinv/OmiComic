@@ -30,6 +30,7 @@
   !insertmacro ${ACTION} "pdf"
   !insertmacro ${ACTION} "epub"
   !insertmacro ${ACTION} "mobi"
+  !insertmacro ${ACTION} "azw3"
 !macroend
 
 !macro customInstall
