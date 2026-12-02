@@ -25,7 +25,7 @@
     "package:dir": "npm run package:prepare && electron-builder --dir --win --x64 --publish never",
     "dist:win": "npm run package:prepare && electron-builder --win nsis --x64 --publish never",
     "dist:portable": "npm run package:prepare && electron-builder --config electron-builder.portable.json --win zip --x64 --publish never",
-    "dist:mac": "node node_modules/electron/install.js && npm run package:prepare && electron-builder --config electron-builder.mac.json --mac --publish never"
+    "dist:mac": "node scripts/build-mac-arm64-recovery.cjs"
   },
   "dependencies": {
     "@lingo-reader/mobi-parser": "0.4.6",
