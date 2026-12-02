@@ -115,6 +115,41 @@ describe('optional home screen startup', () => {
     expect(fixture.data).toHaveBeenCalledTimes(1);
   });
 
+  it('holds Android startup until it can go straight into the queued external book', async () => {
+    document.documentElement.dataset.platform = 'android';
+    const fixture = await seed(false);
+    const resource = { key:'archive:/outside/Cold.cbz', resourceKey:'archive:/outside/Cold.cbz', sourcePath:'/outside/Cold.cbz', sourceType:'archive' as const, title:'Cold external', pages:[], total:1 };
+    let release!: () => void, receive!: () => void;
+    vi.spyOn(window.omicomic,'onExternalOpen').mockImplementation(callback => { receive = callback; return () => {}; });
+    vi.spyOn(window.omicomic,'takeExternalOpen').mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ok:true,data:null});
+    })).mockResolvedValueOnce({ok:true,data:{resource,initialPageIndex:0}}).mockResolvedValue({ok:true,data:null});
+    render(<StrictMode><App /></StrictMode>);
+    await act(async () => { await Promise.resolve(); });
+    expect(document.querySelector('.omi-home')).toBeNull();
+    expect(fixture.directory).not.toHaveBeenCalled();
+    await act(async () => { receive(); release(); });
+    await waitFor(() => expect(document.querySelector('.is-visible [data-testid="startup-reader"]')?.textContent).toBe('Cold external'));
+    expect(fixture.directory).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('closes the Android settings subpage on external open, with home enabled=%s', async (home) => {
+    document.documentElement.dataset.platform = 'android';
+    await seed(home);
+    let receive!: () => void;
+    vi.spyOn(window.omicomic,'onExternalOpen').mockImplementation(callback => { receive = callback; return () => {}; });
+    const take = vi.spyOn(window.omicomic,'takeExternalOpen').mockResolvedValue({ok:true,data:null});
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button',{name:'设置',exact:true}));
+    fireEvent.click(await screen.findByRole('button',{name:/默认阅读/}));
+    await screen.findByRole('checkbox',{name:'封面单独显示'});
+    const resource = { key:'archive:/outside/Warm.cbz', resourceKey:'archive:/outside/Warm.cbz', sourcePath:'/outside/Warm.cbz', sourceType:'archive' as const, title:'Warm external', pages:[], total:1 };
+    take.mockResolvedValueOnce({ok:true,data:{resource,initialPageIndex:0}});
+    act(() => { receive(); });
+    await waitFor(() => expect(document.querySelector('.is-visible [data-testid="startup-reader"]')?.textContent).toBe('Warm external'));
+    expect(document.querySelector('.mobile-settings-surface')).toBeNull();
+  });
+
   it('keeps an external reader visible when the startup directory completes later', async () => {
     const fixture = await seed(false), listing = await fixture.directory('/comics');
     fixture.directory.mockClear(); let release!: (value: typeof listing) => void, receive!: () => void;

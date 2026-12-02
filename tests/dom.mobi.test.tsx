@@ -1,5 +1,6 @@
 import {expect,it} from 'vitest';
 import {inspectMobi,MAX_MOBI_BYTES} from '../src/reader/mobiLimits';
+import {withKf8Flow} from '../src/reader/kf8FlowBuffer';
 import {documentRaster} from '../src/reader/documentRaster';
 import {chapterPresentation} from '../src/reader/documentSource';
 import {mobiFixture} from './helpers/mobiFixture.cjs';
@@ -60,6 +61,24 @@ it('accepts 248-byte KF8 headers with bounded metadata and rejects damaged or un
   const truncatedFdst = Buffer.from(valid);
   truncatedFdst.writeUInt32BE(2, pdb.readUInt32BE(94) + 8);
   expect(() => inspectMobi(asBuffer(truncatedFdst))).toThrow(/KF8 FDST 记录无效/);
+
+  const singleFlow = Buffer.from(valid);
+  singleFlow.writeUInt32BE(0x1001c, pdb.length + 192);
+  singleFlow.writeUInt32BE(1, pdb.length + 196);
+  const source = asBuffer(singleFlow), format = inspectMobi(source);
+  expect(format.singleFlow).toEqual({ headerIndex: 0, headerOffset: pdb.length, textLength: text.length });
+  const patched = withKf8Flow(source, format.singleFlow!);
+  const readUint = (offset: number) => new DataView(patched.slice(offset, offset + 4)).getUint32(0);
+  expect(new DataView(patched.slice(76, 78)).getUint16(0)).toBe(records.length + 1);
+  expect(readUint(78)).toBe(pdb.length + 8);
+  expect(readUint(pdb.length + 8 + 192)).toBe(records.length);
+  const fdstStart = readUint(78 + records.length * 8);
+  expect(Buffer.from(patched.slice(fdstStart, fdstStart + 4)).toString('ascii')).toBe('FDST');
+  expect(readUint(fdstStart + 16)).toBe(text.length);
+  expect(new DataView(source).getUint32(pdb.length + 192)).toBe(0x1001c);
+
+  singleFlow.writeUInt32BE(2, pdb.length + 196);
+  expect(() => inspectMobi(asBuffer(singleFlow))).toThrow(/KF8 FDST 记录无效/);
 });
 it('rejects document image bombs and active/vector resources before decoding',()=>{
   const png=Buffer.alloc(24);png.set([137,80,78,71,13,10,26,10]);png.writeUInt32BE(100000,16);png.writeUInt32BE(100000,20);expect(documentRaster(png)).toBe(null);png.writeUInt32BE(100,16);png.writeUInt32BE(200,20);expect(documentRaster(png)).toBe('image/png');expect(documentRaster(Buffer.from('<svg onload="alert(1)">'))).toBe(null);

@@ -5995,6 +5995,9 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     return () => window.removeEventListener("omi-open-settings", open);
   }, []);
   useEffect(() => { 设置手机操作目标(null); 设置手机排序中(false); }, [当前视图, 当前目录?.path, 当前虚拟文件夹ID]);
+  useEffect(() => {
+    if (手机布局 && !isActive) 设置当前右侧抽屉(current => current === 'settings' ? null : current);
+  }, [手机布局, isActive]);
   useEffect(() => { 设置手机书架管理(null); }, [当前视图, 当前书架ID]);
   useEffect(() => { if (!手机书架管理) { 设置手机选中书架(new Set()); 设置手机书架排序(false); } }, [手机书架管理]);
 
@@ -6754,7 +6757,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
   function 渲染对话框(内容: ReactNode) {
     // Mobile drawers already live at body level; dialogs must share that layer.
-    return 手机布局 ? createPortal(内容, document.body) : 内容;
+    return 手机布局 ? isActive && createPortal(内容, document.body) : 内容;
   }
 
   function 关闭加入书架选择(): void {
@@ -7103,7 +7106,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     <MobileIcon name="add"/>
                   </button>
                 </span>
-                {标签添加弹窗打开 && createPortal(
+                {isActive && 标签添加弹窗打开 && createPortal(
                   <span
                     ref={标签添加浮层}
                     className="tag-add-popover"
@@ -7700,24 +7703,24 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         onQuery={value => { 设置当前视图搜索内容(value); 回到第一页(); }}
         onSearch={open => open ? 设置手机筛选展开(true) : 取消当前搜索()} />}
       {书签重命名 && <RenameBookmarkDialog bookmark={书签重命名} onClose={() => 设置书签重命名(null)} onSaved={item => { 设置书签列表(old => old.map(value => value.id===item.id ? item : value)); if(资源信息目标?.kind==='bookmark' && 资源信息目标.item.id===item.id) 设置资源信息目标({...资源信息目标,item}); }}/>}
-      {手机布局 && 手机详情菜单 && 资源信息目标 && <MobileSheet title={t("漫画操作")} showHeading={false} onClose={() => 设置手机详情菜单(false)}>
+      {手机布局 && isActive && 手机详情菜单 && 资源信息目标 && <MobileSheet title={t("漫画操作")} showHeading={false} onClose={() => 设置手机详情菜单(false)}>
         <button className="mobile-settings-link" onClick={() => { if(资源信息目标.kind==='bookmark') 设置书签重命名(资源信息目标.item); else 打开详情文件操作("rename"); 设置手机详情菜单(false); }}><MobileIcon name="rename"/>{资源信息目标.kind==='bookmark' ? t("重命名书签") : t("重命名")}</button>
         <button className="mobile-settings-link" onClick={() => { 打开详情文件操作("delete"); 设置手机详情菜单(false); }}><MobileIcon name="delete"/>{t("删除")}</button>
       </MobileSheet>}
-      {手机布局 && 手机侧栏 === "library" && <MobileLibraryDrawer roots={根目录列表} current={当前目录?.path ?? null} onClose={() => 设置手机侧栏(null)} onOpen={(path,root) => { 设置手机筛选展开(false); void 打开目录(path,root); }} onReorder={paths => void 保存根目录顺序(paths)} onManage={设置手机根目录管理} onAdd={() => { 设置手机侧栏(null); void 添加目录(); }} onFile={() => { 设置手机侧栏(null); void 直接打开文件(); }} />}
-      {手机布局 && 手机根目录管理 && <MobileSheet title={手机根目录管理.name} showClose={false} onClose={() => 设置手机根目录管理(null)}>
+      {手机布局 && isActive && 手机侧栏 === "library" && <MobileLibraryDrawer roots={根目录列表} current={当前目录?.path ?? null} onClose={() => 设置手机侧栏(null)} onOpen={(path,root) => { 设置手机筛选展开(false); void 打开目录(path,root); }} onReorder={paths => void 保存根目录顺序(paths)} onManage={设置手机根目录管理} onAdd={() => { 设置手机侧栏(null); void 添加目录(); }} onFile={() => { 设置手机侧栏(null); void 直接打开文件(); }} />}
+      {手机布局 && isActive && 手机根目录管理 && <MobileSheet title={手机根目录管理.name} showClose={false} onClose={() => 设置手机根目录管理(null)}>
         <button className="mobile-settings-link" onClick={() => { 设置待删除根目录(手机根目录管理); 设置手机根目录管理(null); }}><MobileIcon name="delete"/>{t("删除资源库")}</button>
       </MobileSheet>}
-      {手机布局 && 手机侧栏 === "bookshelf" && <MobileSheet side title={t("书架分类")} onClose={() => 设置手机侧栏(null)}>
+      {手机布局 && isActive && 手机侧栏 === "bookshelf" && <MobileSheet side title={t("书架分类")} onClose={() => 设置手机侧栏(null)}>
         <MobileReorderList items={书架列表} itemKey={item => item.id} onReorder={keys => void 保存书架分类面板顺序(keys,书架列表.map(item => item.id))} render={item => <div className={`mobile-category-row ${当前书架ID === item.id ? "is-active" : ""}`}><button onClick={() => { dismissMobileSheet(() => { 设置当前书架ID(item.id); 打开书架(); }); }}>{item.name}</button><button aria-label={tr`管理分类 ${item.name}`} onClick={() => { 设置手机分类管理(item); }}><MobileIcon name="more"/></button></div>} />
         <div className="mobile-drawer-footer"><button onClick={() => { 打开书架弹窗({mode:"create"}); }}><MobileIcon name="add"/>{t("新建分类")}</button><button onClick={() => { 打开虚拟文件夹弹窗({mode:"create"}); }}><MobileIcon name="add"/>{t("新建书架")}</button></div>
       </MobileSheet>}
-      {手机布局 && 手机分类管理 && <MobileSheet title={手机分类管理.name} showClose={false} onClose={() => 设置手机分类管理(null)}>
+      {手机布局 && isActive && 手机分类管理 && <MobileSheet title={手机分类管理.name} showClose={false} onClose={() => 设置手机分类管理(null)}>
         <button className="mobile-settings-link" onClick={() => { 打开书架弹窗({mode:"rename",bookshelf:手机分类管理}); 设置手机分类管理(null); }}>{t("重命名分类")}</button>
         <button className="mobile-settings-link" onClick={() => { 请求删除书架栏(手机分类管理); 设置手机分类管理(null); }}>{t("删除分类")}</button>
       </MobileSheet>}
       {手机布局 && 渲染手机书架操作栏()}
-      {手机布局 && 手机显示选项 && <MobileSheet title={t("显示选项")} showHeading={false} onClose={() => 设置手机显示选项(false)}>
+      {手机布局 && isActive && 手机显示选项 && <MobileSheet title={t("显示选项")} showHeading={false} onClose={() => 设置手机显示选项(false)}>
         <label className="mobile-option-row"><span>{t("网格列数 ")}<b>{手机基础列数}</b></span><input aria-label={t("网格列数")} type="range" min="2" max="6" step="1" value={手机基础列数} onChange={event => 保存界面设置(patchMobileDisplay(界面设置快照.current, 手机显示范围, {columns:Number(event.target.value)}))} /></label>
         {手机自适应.wide && <small className="mobile-adaptive-hint">{t("宽屏自动适配")} · {手机列数} {t("列")}</small>}
         <label className="mobile-option-row"><span>{t("列表封面尺寸 ")}<b>{手机封面尺寸}</b></span><input aria-label={t("列表封面尺寸")} type="range" min="64" max="132" step="4" value={手机封面尺寸} onChange={event => 保存界面设置(patchMobileDisplay(界面设置快照.current, 手机显示范围, {coverSize:Number(event.target.value)}))} /></label>
@@ -9152,7 +9155,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           </div>}
         </nav>}
         </>}
-        {手机布局 && 当前右侧抽屉 === "settings" && <MobileSettings settings={界面设置快照.current} displayScope={手机显示范围} onSaved={应用界面设置} onClose={关闭右侧抽屉} bookSettings={<BookReaderSettings preferred={资源详情阅读资源} onSaved={更新书籍阅读设置}/>}/>}
+        {手机布局 && isActive && 当前右侧抽屉 === "settings" && <MobileSettings settings={界面设置快照.current} displayScope={手机显示范围} onSaved={应用界面设置} onClose={关闭右侧抽屉} bookSettings={<BookReaderSettings preferred={资源详情阅读资源} onSaved={更新书籍阅读设置}/>}/>}
         {!手机布局 && 当前右侧抽屉 === "settings" && (
           <div
             className="settings-window-overlay"
@@ -9726,8 +9729,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             </section>
           </div>
         )}
-        {当前右侧抽屉 === "tag-filter" && 渲染标签筛选抽屉()}
-        {当前右侧抽屉 === 'quick-tags' && 资源信息目标 && <QuickTagsDrawer tags={解析标签输入(整理标签输入)} allTags={全部标签列表} mobile={手机布局} error={整理错误} onClose={关闭右侧抽屉} onSave={async tags=>{const saved=await 保存资源信息({tags});if(saved)设置整理标签输入(tags.join(', '));return saved;}}/>}
+        {(!手机布局 || isActive) && 当前右侧抽屉 === "tag-filter" && 渲染标签筛选抽屉()}
+        {(!手机布局 || isActive) && 当前右侧抽屉 === 'quick-tags' && 资源信息目标 && <QuickTagsDrawer tags={解析标签输入(整理标签输入)} allTags={全部标签列表} mobile={手机布局} error={整理错误} onClose={关闭右侧抽屉} onSave={async tags=>{const saved=await 保存资源信息({tags});if(saved)设置整理标签输入(tags.join(', '));return saved;}}/>}
         {完整标签浮层 && createPortal(
           <div className="preview-tag-popover" style={完整标签浮层.style} role="dialog" aria-label={t("隐藏标签列表")}>
             {完整标签浮层.tags.map((标签) => (
@@ -10613,7 +10616,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             </div>
           </ModalOverlay>
         )}
-        {加入虚拟文件夹目标 && (手机布局 ? (
+        {加入虚拟文件夹目标 && (!手机布局 || isActive) && (手机布局 ? (
           <MobileSheet title={t("加入书架")} onClose={关闭加入书架选择} beforeClose={()=>!删除确认处理中}>
             {渲染加入书架选择器()}
           </MobileSheet>

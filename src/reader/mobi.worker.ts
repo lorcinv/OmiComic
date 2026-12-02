@@ -3,6 +3,7 @@ import { initMobiFile, initKf8File } from '@lingo-reader/mobi-parser';
 import { inspectMobi, MAX_MOBI_BYTES } from './mobiLimits';
 import { documentRaster, documentRasterInfo } from './documentRaster';
 import { MobiRangeBuffer } from './mobiRangeBuffer';
+import { withKf8Flow } from './kf8FlowBuffer';
 
 const owned=new Set<string>(),create=URL.createObjectURL.bind(URL);
 URL.createObjectURL=blob=>{const url=create(blob);owned.add(url);return url;};
@@ -72,7 +73,11 @@ self.onmessage=event=>{
     if(method==='open'){
       ranged=size>MAX_MOBI_BYTES?await MobiRangeBuffer.open(size,readRange,event.data.signatures?new Uint8Array(event.data.signatures):undefined):undefined;
       const contents=ranged??await readBook(size),format=await (ranged?ranged.retry(()=>inspectMobi(contents)):inspectMobi(contents));
-      const file={name:format.kf8?'book.azw3':'book.mobi',arrayBuffer:async()=>contents} as File;
+      const { singleFlow } = format;
+      const parserContents = singleFlow
+        ? await (ranged ? ranged.retry(() => withKf8Flow(contents, singleFlow)) : withKf8Flow(contents, singleFlow))
+        : contents;
+      const file={name:format.kf8?'book.azw3':'book.mobi',arrayBuffer:async()=>parserContents} as File;
       const init=async():Promise<typeof book>=>format.kf8?initKf8File(file):initMobiFile(file);
       book=await (ranged?ranged.retry(init):init());
       let spine:{id:string}[]=book.getSpine();

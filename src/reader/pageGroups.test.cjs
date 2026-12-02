@@ -53,6 +53,18 @@ test('entering at page 6 pairs 6+7, then 8+9, and walks backward without duplica
   assert.deepEqual(indices(1, 10, config), [1, 2]);
 });
 
+test('single cover stays separate when opening at the start or resuming from a later anchor', () => {
+  const fromCover = { ...settings(0), doublePageFirstSingle: true };
+  assert.deepEqual(indices(0, 8, fromCover), [0]);
+  assert.deepEqual(indices(nextGroup(0, 8, fromCover, () => false), 8, fromCover), [1, 2]);
+  assert.equal(previousGroup(2, 8, fromCover, () => false), 0);
+  for (let anchor = 1; anchor < 8; anchor++) {
+    const resumed = { ...fromCover, pairingAnchor: anchor };
+    assert.deepEqual(indices(0, 8, resumed), [0]);
+    assert.equal(normalizeGroup(anchor, 8, resumed), anchor);
+  }
+});
+
 test('spread boundaries stay single on either side of an arbitrary entry page', () => {
   for (let anchor = 0; anchor < 10; anchor++) {
     const config = settings(anchor), spread = i => i === 1 || i === 4 || i === 8;

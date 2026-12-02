@@ -2,16 +2,16 @@ import { test, expect, type Page } from '@playwright/test';
 import { installMock } from './mock';
 import { expectReaderPixels } from './readerPixels';
 
-async function seed(page: Page, initial = 0, mode: 'single' | 'double' = 'double', spread = -1) {
+async function seed(page: Page, initial = 0, mode: 'single' | 'double' = 'double', spread = -1, singleCover = false) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.addInitScript(installMock, { count: 10 });
-  await page.addInitScript(({ initial, mode, spread }) => {
+  await page.addInitScript(({ initial, mode, spread, singleCover }) => {
     const api = (window as any).omicomic, getData = api.getAppData;
     const saved: Record<string, any> = {};
     api.getAppData = async () => {
       const result = await getData();
       result.data.settings.readerPageMode = mode;
-      result.data.settings.doublePageFirstSingle = true; // Existing profiles still open as a pair.
+      result.data.settings.doublePageFirstSingle = singleCover;
       result.data.readingProgress = saved;
       return result;
     };
@@ -35,7 +35,7 @@ async function seed(page: Page, initial = 0, mode: 'single' | 'double' = 'double
       return { url: canvas.toDataURL(), width: canvas.width, height: canvas.height };
     });
     api.getPageImage = async (input: any) => ({ ok: true, data: pictures[Number(Number(/page(\d+)/.exec(input.sourcePath)?.[1]) === spread)] });
-  }, { initial, mode, spread });
+  }, { initial, mode, spread, singleCover });
   await page.goto('/');
   await page.getByRole('button', { name: '打开资源库', exact: true }).click();
   await page.locator('.resource-card').filter({ hasText: 'Book' }).dblclick();
@@ -43,9 +43,17 @@ async function seed(page: Page, initial = 0, mode: 'single' | 'double' = 'double
 }
 
 async function pair(page: Page, expected: number[]) {
-  await expect.poll(() => page.locator('.reader-page-spread > figure').evaluateAll(figures => figures.map(f => Number((f as HTMLElement).dataset.readerPageIndex) + 1))).toEqual(expected);
-  await expectReaderPixels(page.locator('.reader-page-spread img').first());
+  const figures = page.locator('.reader-page-spread > figure:not([aria-hidden="true"])');
+  await expect.poll(() => figures.evaluateAll(pages => pages.map(f => Number((f as HTMLElement).dataset.readerPageIndex) + 1))).toEqual(expected);
+  await expectReaderPixels(figures.first().locator('img.reader-image'));
 }
+
+test('a book first opens on a single cover when the setting is enabled', async ({ page }) => {
+  await seed(page, 0, 'double', -1, true);
+  await pair(page, [1]);
+  await page.keyboard.press('ArrowRight'); await pair(page, [2, 3]);
+  await page.keyboard.press('ArrowLeft'); await pair(page, [1]);
+});
 
 test('double pages include the cover and report the last visible pair as complete inside and outside the reader', async ({ page }) => {
   await seed(page);

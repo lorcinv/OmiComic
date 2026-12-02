@@ -17,7 +17,7 @@ import { effectiveStartupPage, type LibraryStartupPage, type StartupPage } from 
 import { isAndroid } from "./platform";
 import { androidCall, hasAndroidRenderer } from './android/bridge';
 import useMobileLayout from "./hooks/useMobileLayout";
-import { mobileNavigate, mobileNavigationEpoch, observeMobileNavigationLifecycle } from "./hooks/mobileNavigation";
+import { cancelMobileNavigation, mobileNavigate, mobileNavigationEpoch, observeMobileNavigationLifecycle } from "./hooks/mobileNavigation";
 import type { AppSettings, OmiComicAppData, ReadingProgress, 操作结果, 阅读打开上下文, 阅读资源结果, 页面名称 } from "./types";
 import "./styles/pageTransitions.css";
 
@@ -37,6 +37,7 @@ function App() {
     if (!mobile) { await 切换主界面('资源库'); window.dispatchEvent(new Event('omi-open-settings')); return; }
     if (openingSettings.current || homeSettings) return;
     const motion = mobileNavigationEpoch();
+    const request = 阅读打开请求.current;
     openingSettings.current = true;
     try {
       const [result, mobileSettings, bookSettings] = await Promise.all([
@@ -44,8 +45,10 @@ function App() {
         import('./components/MobileSettings'),
         import('./components/BookReaderSettings'),
       ]);
+      if (request !== 阅读打开请求.current) return;
       if (!result.ok) { 设置外部打开错误(result.error.message); return; }
       await mobileNavigate(() => {
+        if (request !== 阅读打开请求.current) return;
         setHomeSettingsComponents({ MobileSettings: mobileSettings.default, BookReaderSettings: bookSettings.default });
         setHomeSettings(result.data.settings);
       }, 'forward', undefined, undefined, motion);
@@ -86,6 +89,8 @@ function App() {
   const 主界面转场中 = useRef(false);
   const [, 设置外部打开错误] = useNoticeState('error',0,'关闭打开提示');
   const 外部请求处理中 = useRef(false);
+  const 外部请求待处理 = useRef(false);
+  const 外部启动检查 = useRef<Promise<void>>();
   const 应用已挂载 = useRef(false);
   const [阅读器准备中, 设置阅读器准备中] = useState(false);
   const [手机阅读转场中, 设置手机阅读转场中] = useState(false);
@@ -194,20 +199,42 @@ function App() {
   useEffect(() => {
     应用已挂载.current = true;
     const 接收文件 = async () => {
-      if (外部请求处理中.current) return;
+      if (外部请求处理中.current) { 外部请求待处理.current = true; return; }
       外部请求处理中.current = true;
       try {
         while (应用已挂载.current) {
+          外部请求待处理.current = false;
           const 结果 = await window.omicomic.takeExternalOpen();
           if (!应用已挂载.current) break;
           if (!结果.ok) { 设置外部打开错误(结果.error.message); continue; }
-          if (!结果.data) break;
-          启动导航序号.current++; 阅读打开请求.current++;
+          if (!结果.data) {
+            if (外部请求待处理.current) continue;
+            break;
+          }
+          const android = isAndroid();
+          if (!android) 启动导航序号.current++;
+          const request = ++阅读打开请求.current;
+          if (android) {
+            cancelMobileNavigation();
+            等待阅读画面.current?.finish(false);
+            等待阅读画面.current = null;
+          }
           设置外部打开错误(null);
           设置进度刷新令牌(值 => 值 + 1);
           await 加载阅读器();
           if (应用已挂载.current) {
-            if (mobile) await 打开阅读器页面(结果.data.resource, 结果.data.initialPageIndex);
+            if (android) {
+              // An Android file handoff goes straight to the reader, including
+              // its own loading/error view. Never animate the previous screen.
+              const { resource, initialPageIndex } = 结果.data;
+              启动导航序号.current++;
+              flushSync(() => {
+                setHomeSettings(null);
+                设置阅读器准备中(false);
+                设置手机阅读转场中(false);
+                提交阅读器页面(resource, initialPageIndex, undefined, request);
+              });
+            } else if (mobile) await 打开阅读器页面(结果.data.resource, 结果.data.initialPageIndex);
             else 提交阅读器页面(结果.data.resource, 结果.data.initialPageIndex);
           }
         }
@@ -215,7 +242,7 @@ function App() {
       finally { 外部请求处理中.current = false; }
     };
     const 取消监听 = window.omicomic.onExternalOpen(() => void 接收文件());
-    void 接收文件();
+    外部启动检查.current ??= 接收文件();
     return () => { 应用已挂载.current = false; 等待阅读画面.current?.finish(false); 取消监听(); };
   }, []);
 
@@ -229,6 +256,8 @@ function App() {
       if (!result.ok) throw new Error(result.error.message);
       应用主题设置(result.data.settings); applyDesktopTypography(result.data.settings);
       setUiLanguage(result.data.settings.language);
+      if (isAndroid()) await 外部启动检查.current;
+      if (cancelled) return;
       const enabled = result.data.settings.showHomePage !== false;
       const startup = effectiveStartupPage(result.data.settings);
       主界面开关.current = enabled; 设置显示主界面(enabled);
@@ -335,11 +364,12 @@ function App() {
     资源: 阅读资源结果,
     起始页: number,
     上下文?: 阅读打开上下文,
+    打开序号?: number,
   ): void {
     设置阅读资源(资源);
     设置阅读起始页(起始页);
     设置阅读上下文(上下文 ?? null);
-    设置阅读打开序号((序号) => 序号 + 1);
+    设置阅读打开序号((序号) => 打开序号 ?? 序号 + 1);
     设置当前页面("阅读器");
   }
 
@@ -479,7 +509,7 @@ function App() {
           />}
         </div>
       </main>
-      {mobile && homeSettings && MobileSettings && BookReaderSettings && <MobileSettings settings={homeSettings} displayScope="recent" onSaved={settings => { setHomeSettings(settings); 应用主题设置(settings); }} onClose={() => void mobileNavigate(() => { setHomeSettings(null); 设置进度刷新令牌(value => value + 1); }, 'back')} bookSettings={<BookReaderSettings preferred={null} onSaved={() => 设置进度刷新令牌(value => value + 1)} />} />}
+      {mobile && 当前页面 === '首页' && homeSettings && MobileSettings && BookReaderSettings && <MobileSettings settings={homeSettings} displayScope="recent" onSaved={settings => { setHomeSettings(current => current ? settings : null); 应用主题设置(settings); }} onClose={() => void mobileNavigate(() => { setHomeSettings(null); 设置进度刷新令牌(value => value + 1); }, 'back')} bookSettings={<BookReaderSettings preferred={null} onSaved={() => 设置进度刷新令牌(value => value + 1)} />} />}
       {!mobile && <GlobalTooltip />}
       <NoticeStack/>
       <UpdateReminder/>

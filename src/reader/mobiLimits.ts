@@ -1,6 +1,11 @@
 import { MAX_MOBI_BYTES, MAX_MOBI_TEXT } from '../../electron/shared/mobiLimits';
 import type { MobiBuffer } from './mobiRangeBuffer';
 export { MAX_MOBI_BYTES, MAX_MOBI_TEXT };
+export interface SingleKf8Flow {
+  headerIndex: number;
+  headerOffset: number;
+  textLength: number;
+}
 function textRecordLength(input:Uint8Array,compression:number,flags:number){
   let data=input;
   for(let bits=flags>>>1;bits;bits>>>=1)if(bits&1){let size=0;for(const byte of data.subarray(Math.max(0,data.length-4))){if(byte&128)size=0;size=(size<<7)|(byte&127);}if(size<=0||size>data.length)throw Error('MOBI 文本尾部无效。');data=data.subarray(0,data.length-size);}
@@ -46,7 +51,14 @@ export function inspectMobi(buffer:ArrayBuffer | MobiBuffer){
     if(exthEnd>end||exthCount>1000)throw Error('MOBI 扩展书目过大。');
     let cursor=exth+12,boundary=-1;
     for(let n=0;n<exthCount;n++){if(cursor+8>exthEnd)throw Error('MOBI 扩展书目损坏。');const kind=view.getUint32(cursor),size=view.getUint32(cursor+4);if(size<8||cursor+size>exthEnd)throw Error('MOBI 扩展记录损坏。');if(kind===121&&size>=12){const candidate=view.getUint32(cursor+8);if(candidate!==0xffffffff)boundary=candidate;}cursor+=size;}
-    if (shortKf8) {
+    // Kindle Comic Creator can omit the flow table when the book contains only
+    // its main markup flow, and leave an unrelated value in the record field.
+    const fdstRecord = index + (version >= 8 ? view.getUint32(start + 192) : 0);
+    const hasFdst = fdstRecord > index + records && fdstRecord < count
+      && (offsets[fdstRecord + 1] ?? size) - offsets[fdstRecord] >= 4
+      && ascii(offsets[fdstRecord], 4) === 'FDST';
+    const missingSingleFlow = version === 8 && view.getUint32(start + 196) === 1 && !hasFdst;
+    if (shortKf8 || missingSingleFlow) {
       // Indices are relative to this part's header, including in hybrid files.
       const indexRecord = (field: number, magic: 'FDST' | 'INDX', optional = false) => {
         const relative = view.getUint32(start + field);
@@ -62,7 +74,7 @@ export function inspectMobi(buffer:ArrayBuffer | MobiBuffer){
           if (entries === 0 || 12 + entries * 8 > end - begin) throw Error('MOBI KF8 FDST 记录无效。');
         }
       };
-      indexRecord(192, 'FDST');
+      if (!missingSingleFlow) indexRecord(192, 'FDST');
       indexRecord(244, 'INDX', true);  // Table of contents.
       indexRecord(248, 'INDX');       // Fragments.
       indexRecord(252, 'INDX');       // Skeletons.
@@ -71,14 +83,19 @@ export function inspectMobi(buffer:ArrayBuffer | MobiBuffer){
     // Every record is bounded, including a malicious compression stream. HUFF
     // is deliberately excluded from this first integration.
     let encoded=0,decoded=0;for(let n=1;n<=records;n++){const begin=offsets[index+n],end=offsets[index+n+1]??size,recordSize=end-begin;if(recordSize>16384)throw Error('MOBI 文本记录过大。');encoded+=recordSize;decoded+=textRecordLength(slice(begin,end),compression,view.getUint32(start+240));if(decoded>MAX_MOBI_TEXT||decoded>text+16384)throw Error('MOBI 解压文本超过本版上限。');}if(encoded>MAX_MOBI_TEXT*2)throw Error('MOBI 压缩文本过大。');
-    return {version,boundary};
+    if (missingSingleFlow && decoded < text) throw Error('MOBI KF8 文本记录不完整。');
+    const singleFlow: SingleKf8Flow | undefined = missingSingleFlow
+      ? { headerIndex: index, headerOffset: start, textLength: decoded } : undefined;
+    return {version,boundary,singleFlow};
   };
   const first=header(0);
-  if(first.version>=8)return {kf8:true};
+  const kf8Format = (singleFlow?: SingleKf8Flow) => singleFlow ? { kf8: true, singleFlow } : { kf8: true };
+  if(first.version>=8)return kf8Format(first.singleFlow);
   if(first.boundary>=0){
     if(first.boundary===0||first.boundary>=count)throw Error('MOBI 双格式边界无效。');
-    if(header(first.boundary).version<8)throw Error('MOBI 双格式缺少 KF8 书目。');
-    return {kf8:true};
+    const second = header(first.boundary);
+    if(second.version<8)throw Error('MOBI 双格式缺少 KF8 书目。');
+    return kf8Format(second.singleFlow);
   }
   return {kf8:false};
 }
