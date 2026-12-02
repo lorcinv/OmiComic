@@ -19,21 +19,21 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-Windows・macOS・Android の最新版は **1.2.9** です。
+Windows・macOS・Android の最新版は **1.2.10** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-Setup-1.2.9-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-Portable-1.2.9-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.9 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-1.2.9-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-1.2.9-mac-arm64.zip) |
-| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.9/OmiComic-1.2.9-mac-x64.zip) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-Setup-1.2.10-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-Portable-1.2.10-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.10 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-1.2.10-android.apk) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-1.2.10-mac-arm64.zip) |
+| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-1.2.10-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
 - **Android**：APK をインストールすると、そのまま上書き更新できます。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.9 の主な更新**：デスクトップで MOBI の埋め込み表紙を表示し、`.azw3` を直接開けます。正しい 248 バイトのヘッダーを持つ KF8 に対応しました。[更新内容](docs/releases/v1.2.9.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.10 の主な更新**：見開き表示で本を開いたときから表紙を単独で表示できます。Android では他のアプリからファイルを直接リーダーで開けます。旧形式の一部の MOBI 漫画にも対応しました。 [更新内容](docs/releases/v1.2.10.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 
