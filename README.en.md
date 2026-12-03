@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-Version **1.2.10** is available for Windows, macOS and Android.
+The latest version is **1.2.11** for Windows and macOS and **1.2.10** for Android.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-Setup-1.2.10-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-Portable-1.2.10-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.11/OmiComic-Setup-1.2.11-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.11/OmiComic-Portable-1.2.11-x64.zip) |
 | Android 8.0+ | [OmiComic 1.2.10 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-1.2.10-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-1.2.10-mac-arm64.zip) |
-| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-1.2.10-mac-x64.zip) |
+| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.11/OmiComic-1.2.11-mac-arm64.zip) |
+| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.11/OmiComic-1.2.11-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What's new in 1.2.10**: The single-cover setting now applies as soon as a book opens in double-page mode. Android opens files from other apps directly in the reader, and older single-flow KF8 comics can now open. [Release notes](docs/releases/v1.2.10.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.11**: Dragging from inside a rename dialog and releasing the left mouse button outside keeps the dialog open and preserves what you typed. [Release notes](docs/releases/v1.2.11.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

@@ -62,6 +62,37 @@ test('detail footer actions align with back and the inline tag button remains us
   }
 });
 
+test('desktop rename distinguishes a drag across the dialog edge from a backdrop click', async ({ page }) => {
+  await page.addInitScript(installMock, { count: 8 });
+  await page.goto('/');
+  await page.getByRole('button', { name: '打开资源库', exact: true }).click();
+  const book = page.locator('.resource-card').filter({ has: page.locator('.resource-details strong', { hasText: /^Book$/ }) });
+  await book.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '重命名本地文件', exact: true }).click();
+
+  const dialog = page.getByRole('dialog', { name: '重命名本地文件', exact: true });
+  const input = dialog.getByRole('textbox', { name: '新文件名', exact: true });
+  await input.fill('待保存的新名称');
+  const bounds = (await input.boundingBox())!;
+  const inputX = bounds.x + bounds.width / 2;
+  const y = bounds.y + bounds.height / 2;
+  const backdropX = 40;
+
+  await page.mouse.move(inputX, y);
+  await page.mouse.down();
+  await page.mouse.move(backdropX, y, { steps: 8 });
+  await page.mouse.up();
+  await expect(input).toHaveValue('待保存的新名称');
+
+  await page.mouse.down();
+  await page.mouse.move(inputX, y, { steps: 8 });
+  await page.mouse.up();
+  await expect(input).toHaveValue('待保存的新名称');
+
+  await page.mouse.click(backdropX, y);
+  await expect(dialog).toHaveCount(0);
+});
+
 test('compact cards keep details and favorite actions independent at every size', async ({ page }) => {
   await openLibrary(page);
   const book = page.locator('.resource-card').filter({ has: page.locator('.resource-details strong', { hasText: /^Book$/ }) });
