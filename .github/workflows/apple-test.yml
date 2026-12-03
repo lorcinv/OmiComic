@@ -14,16 +14,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
-          - runner: macos-15-intel
-            arch: x64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 7b7372e11922cbcea1a2139cc1993b78c9adae45
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -35,6 +35,8 @@ jobs:
         run: |
           APP=$(find release -path '*/OmiComic.app/Contents/MacOS/OmiComic' -type f -print -quit)
           OMICOMIC_PACKAGED_EXE="$PWD/$APP" node --test tests/apple-desktop.electron.cjs
+      - name: Record the packaged source revision
+        run: git rev-parse HEAD > test-results/apple-desktop/source-revision.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -44,4 +46,5 @@ jobs:
             release/*.zip
             test-results/apple-desktop/*.png
             test-results/apple-desktop/result.json
+            test-results/apple-desktop/source-revision.txt
           retention-days: 30
