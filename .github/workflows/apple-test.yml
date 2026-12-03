@@ -1,47 +1,29 @@
-name: macOS builds
+name: Stage OmiComic 1.2.11 macOS packages
 on:
   push:
-    branches: ['codex/apple-test-*']
-  workflow_dispatch:
+    branches: ['codex/apple-test-1.2.11-stage']
 permissions:
-  contents: read
-concurrency:
-  group: apple-test-${{ github.ref }}
-  cancel-in-progress: true
+  actions: read
+  contents: write
 jobs:
-  macos:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+        arch: [arm64, x64]
     env:
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      GH_TOKEN: ${{ github.token }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci
-      - run: node -e "if(process.arch !== '${{ matrix.arch }}') throw Error(process.arch)"
-      - run: npm run dist:mac
-      - name: Exercise packaged native reader
+      - name: Check the release draft
         run: |
-          APP=$(find release -path '*/OmiComic.app/Contents/MacOS/OmiComic' -type f -print -quit)
-          OMICOMIC_PACKAGED_EXE="$PWD/$APP" node --test tests/apple-desktop.electron.cjs
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: OmiComic-mac-${{ matrix.arch }}
-          path: |
-            release/*.dmg
-            release/*.zip
-            test-results/apple-desktop/*.png
-            test-results/apple-desktop/result.json
-          retention-days: 30
+          gh release view v1.2.11 --repo lorcinv/OmiComic --json isDraft,targetCommitish \
+            | jq -e '.isDraft and .targetCommitish == "7b7372e11922cbcea1a2139cc1993b78c9adae45"'
+      - name: Verify and stage the macOS package
+        run: |
+          mkdir delivery
+          python3 -u scripts/verify-mac-release.py "$ARCH" 47060566690 delivery
+          gh release upload v1.2.11 "delivery/OmiComic-1.2.11-mac-$ARCH.zip" --repo lorcinv/OmiComic
