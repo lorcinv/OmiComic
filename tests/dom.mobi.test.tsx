@@ -7,7 +7,7 @@ import {mobiFixture} from './helpers/mobiFixture.cjs';
 
 const asBuffer=(bytes:Uint8Array)=>Uint8Array.from(bytes).buffer;
 it('validates independent MOBI records, encrypted files, oversized text, and bad offsets',()=>{
-  const valid=mobiFixture(['<p>你好 Omi</p>','<p>Next</p>']);expect(inspectMobi(asBuffer(valid))).toEqual({kf8:false});
+  const valid=mobiFixture(['<p>你好 Omi</p>','<p>Next</p>']);expect(inspectMobi(asBuffer(valid))).toMatchObject({kf8:false});
   expect(()=>inspectMobi(asBuffer(mobiFixture(['Book'],[],{encryption:1})))).toThrow(/DRM/);
   expect(()=>inspectMobi(asBuffer(mobiFixture(['Book'],[],{compression:17480})))).toThrow(/压缩/);
   const bad=Buffer.from(valid),start=bad.readUInt32BE(78);bad.writeUInt32BE(9*1024*1024,start+4);expect(()=>inspectMobi(asBuffer(bad))).toThrow(/上限/);
@@ -47,7 +47,7 @@ it('accepts 248-byte KF8 headers with bounded metadata and rejects damaged or un
     offset += record.length;
   });
   const valid = Buffer.concat([pdb, ...records]);
-  expect(inspectMobi(asBuffer(valid))).toEqual({ kf8: true });
+  expect(inspectMobi(asBuffer(valid))).toMatchObject({ kf8: true });
 
   const unsupportedLength = Buffer.from(valid);
   unsupportedLength.writeUInt32BE(247, pdb.length + 20);

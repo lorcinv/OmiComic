@@ -70,6 +70,7 @@ export class DocumentSource {
   private chapterLayouts=new Map<number,ChapterPages>();
   private chapterImages=new Map<number,ReturnType<typeof androidChapterPresentation>>();
   private chapterCounts=new Map<number,number>();
+  private fixedChapters=new Set<number>();
   private layoutPending=new Map<number,Promise<void>>();
   private openedResource?:阅读资源结果;
   private listeners=new Set<(change:{from:number;before:阅读资源结果['pages']})=>void>();
@@ -226,11 +227,12 @@ export class DocumentSource {
     }
     if(type!=='pdf'){
       this.chapterNames=chapters;
-      for(const chapter of chapters)if(chapter.fixedLayout)this.chapterCounts.set(chapter.index,1);
+      for(const chapter of chapters)if(chapter.fixedLayout){this.fixedChapters.add(chapter.index);this.chapterCounts.set(chapter.index,1);}
       this.rebuildPages();
       const savedId=this.resource.requestedPageId??(this.resource.readerInit?.progress?.currentPageIndex===this.startIndex?this.resource.readerInit.progress.currentPageId:undefined);
       const saved=/^epub-(?:chapter|text):(\d+)/.exec(savedId??'');
-      const chapter=Math.min(chapters.length-1,saved?Number(saved[1]):Math.max(0,Math.min(this.startIndex,chapters.length-1)));
+      const chapter=(saved&&this.chapterStarts.has(Number(saved[1]))) ? Number(saved[1])
+        : chapters[Math.max(0,Math.min(this.startIndex,chapters.length-1))]?.index ?? -1;
       if(chapter>=0){
         try{await this.layoutChapter(chapter);}
         catch(error){
@@ -361,7 +363,7 @@ export class DocumentSource {
       const existing = this.readyPreview(key);
       if (existing) return existing;
       if(planned){
-        if(this.mobi&&this.chapterNames[planned.chapter]?.fixedLayout){const preview=await this.mobi.preview(planned.chapter);signal.throwIfAborted();if(preview){this.previewCache.set(key,preview);while(this.previewCache.size>32)this.previewCache.delete(this.previewCache.keys().next().value!);return preview;}}
+        if(this.mobi&&this.fixedChapters.has(planned.chapter)){const preview=await this.mobi.preview(planned.chapter);signal.throwIfAborted();if(preview){this.previewCache.set(key,preview);while(this.previewCache.size>32)this.previewCache.delete(this.previewCache.keys().next().value!);return preview;}}
         await this.layoutChapter(planned.chapter);
         const html=this.chapterLayouts.get(planned.chapter)?.pages[planned.slice]??await this.chapter(planned.chapter);
         const tile=await this.imageTile(this.chapterImages.get(planned.chapter),planned.chapter,planned.slice,true,signal);
@@ -414,7 +416,7 @@ export class DocumentSource {
     if (!this.pdf) {
       const planned=plannedPage??this.documentPages?.[index];
       if(planned)await this.layoutChapter(planned.chapter);
-      const input=planned&&!this.chapterNames[planned.chapter]?.fixedLayout?this.chapterLayouts.get(planned.chapter)?.pages[planned.slice]??await this.chapter(planned.chapter):await this.chapter(planned?.chapter??index);
+      const input=planned&&!this.fixedChapters.has(planned.chapter)?this.chapterLayouts.get(planned.chapter)?.pages[planned.slice]??await this.chapter(planned.chapter):await this.chapter(planned?.chapter??index);
       signal.throwIfAborted();this.assertOpen();
       if(planned){
         const presentation=this.chapterImages.get(planned.chapter);

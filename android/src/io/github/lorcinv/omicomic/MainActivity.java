@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
   private boolean fullscreen;
   private boolean readerChromeHidden;
   private boolean readerActive;
+  private boolean readerPanorama;
   private boolean epubViewportPrepared;
   private String epubViewportKey;
   private long epubViewportRequest;
@@ -93,15 +94,16 @@ public final class MainActivity extends Activity {
         int left=0,top=0,right=0,bottom,status;
         int cutoutLeft=0,cutoutTop=0,cutoutRight=0,cutoutBottom=0;
         boolean expandedCanvas=readerActive;
+        boolean hideNavigation=hideNavigationBar();
         if(Build.VERSION.SDK_INT>=30){
           android.graphics.Insets cutout=insets.getInsets(WindowInsets.Type.displayCutout());
           cutoutLeft=cutout.left;cutoutTop=cutout.top;cutoutRight=cutout.right;cutoutBottom=cutout.bottom;
-          android.graphics.Insets safe=insets.getInsets((expandedCanvas?0:WindowInsets.Type.displayCutout())|WindowInsets.Type.ime()|(fullscreen?0:WindowInsets.Type.navigationBars()));
+          android.graphics.Insets safe=insets.getInsets((expandedCanvas?0:WindowInsets.Type.displayCutout())|WindowInsets.Type.ime()|(hideNavigation?0:WindowInsets.Type.navigationBars()));
           left=safe.left;top=safe.top;right=safe.right;bottom=safe.bottom;
           status=insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top;
         }else{
-          bottom=fullscreen&&!visible?0:insets.getSystemWindowInsetBottom();status=insets.getStableInsetTop();
-          if(!fullscreen){left=insets.getSystemWindowInsetLeft();right=insets.getSystemWindowInsetRight();}
+          bottom=hideNavigation&&!visible?0:insets.getSystemWindowInsetBottom();status=insets.getStableInsetTop();
+          if(!hideNavigation){left=insets.getSystemWindowInsetLeft();right=insets.getSystemWindowInsetRight();}
           if(Build.VERSION.SDK_INT>=28&&insets.getDisplayCutout()!=null){
             android.view.DisplayCutout cutout=insets.getDisplayCutout();
             cutoutLeft=cutout.getSafeInsetLeft();cutoutTop=cutout.getSafeInsetTop();cutoutRight=cutout.getSafeInsetRight();cutoutBottom=cutout.getSafeInsetBottom();
@@ -217,6 +219,7 @@ public final class MainActivity extends Activity {
               }
               if(method.equals("setReaderChrome")){
                 readerActive=args.optBoolean("active",true);readerChromeHidden=readerActive&&args.optBoolean("hidden");
+                readerPanorama=readerActive&&args.optBoolean("panorama");
                 resetEpubReaderViewport();
                 if(!readerActive||!sceneTransition.deferReaderBars(MainActivity.this::applySystemBars))applySystemBars();
                 if(args.optBoolean("settle"))FrameCommit.after(rootFrame,()->web.postVisualStateCallback(id,new WebView.VisualStateCallback(){@Override public void onComplete(long ignored){reply(id,readerChromeHidden,null);}}));
@@ -253,6 +256,9 @@ public final class MainActivity extends Activity {
     return config.smallestScreenWidthDp>=600&&config.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
   }
   private boolean hideStatusBar(){return fullscreen||readerChromeHidden||tabletLandscape();}
+  // Panorama uses the whole canvas. Android can still reveal its navigation
+  // bar transiently with an edge swipe, without leaving a permanent inset.
+  private boolean hideNavigationBar(){return fullscreen||readerPanorama;}
   private void resetEpubReaderViewport(){
     epubViewportRequest++;epubViewportKey=null;
     if(epubViewportPrepared){epubViewportPrepared=false;rootFrame.requestApplyInsets();}
@@ -286,7 +292,7 @@ public final class MainActivity extends Activity {
       int cutoutMode=readerActive&&Build.VERSION.SDK_INT>=30?WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS:WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
       if(attributes.layoutInDisplayCutoutMode!=cutoutMode){attributes.layoutInDisplayCutoutMode=cutoutMode;getWindow().setAttributes(attributes);}
     }
-    boolean hideStatus=hideStatusBar();
+    boolean hideStatus=hideStatusBar(),hideNavigation=hideNavigationBar();
     if(Build.VERSION.SDK_INT>=30){
       android.view.WindowInsetsController controller=getWindow().getInsetsController();
       if(controller!=null){
@@ -295,16 +301,17 @@ public final class MainActivity extends Activity {
           if(hideStatus)controller.hide(WindowInsets.Type.statusBars());else controller.show(WindowInsets.Type.statusBars());
           requestedStatusHidden=hideStatus;
         }
-        if(requestedNavigationHidden==null||requestedNavigationHidden!=fullscreen){
-          if(fullscreen)controller.hide(WindowInsets.Type.navigationBars());else controller.show(WindowInsets.Type.navigationBars());
-          requestedNavigationHidden=fullscreen;
+        if(requestedNavigationHidden==null||requestedNavigationHidden!=hideNavigation){
+          if(hideNavigation)controller.hide(WindowInsets.Type.navigationBars());else controller.show(WindowInsets.Type.navigationBars());
+          requestedNavigationHidden=hideNavigation;
         }
       }
       rootFrame.requestApplyInsets();
     }else{
       int flags=View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-      if(hideStatus)flags|=View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-      if(fullscreen)flags|=View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+      if(hideStatus||hideNavigation)flags|=View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+      if(hideStatus)flags|=View.SYSTEM_UI_FLAG_FULLSCREEN;
+      if(hideNavigation)flags|=View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
       if(!systemTheme.equals("night"))flags|=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
       if(web.getSystemUiVisibility()!=flags)web.setSystemUiVisibility(flags);
       rootFrame.requestApplyInsets();

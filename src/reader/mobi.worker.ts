@@ -1,17 +1,29 @@
 import '../android/webviewCompat';
-import { initMobiFile, initKf8File } from '@lingo-reader/mobi-parser';
+import { initMobiFile, initKf8File, type Kf8Chapter } from '@lingo-reader/mobi-parser';
 import { inspectMobi, MAX_MOBI_BYTES } from './mobiLimits';
-import { documentRaster, documentRasterInfo } from './documentRaster';
+import { documentRasterInfo } from './documentRaster';
 import { MobiRangeBuffer } from './mobiRangeBuffer';
 import { withKf8Flow } from './kf8FlowBuffer';
+import { extractMobiImages, kf8SpineOrder, mobiRecord, MAX_KF8_MARKUP_BYTES, MOBI_CHAPTER_BYTES } from './mobiResources';
 
-const owned=new Set<string>(),create=URL.createObjectURL.bind(URL);
-URL.createObjectURL=blob=>{const url=create(blob);owned.add(url);return url;};
-let book:Awaited<ReturnType<typeof initMobiFile|typeof initKf8File>>;
+type Kf8Parser = {
+  mobiFile: {recordsMagic: string[]};
+  fdstTable: [number, number][];
+  fullRawLength: number;
+  rawHead: Uint8Array;
+  rawTail: Uint8Array;
+  lastLoadedHead: number;
+  lastLoadedTail: number;
+  loadRaw(begin: number, end: number): Uint8Array;
+  loadText(chapter: Kf8Chapter): string;
+};
+type Chapter = {index: number; html: string} | {index: number; kf8: Kf8Chapter};
+let chapters = new Map<number, Chapter>();
+let kf8: Kf8Parser | undefined;
+let format: ReturnType<typeof inspectMobi>;
+let source: ArrayBuffer | MobiRangeBuffer;
 let rangeSequence=0;
 let ranged:MobiRangeBuffer|undefined;
-let comicPages:{id:string;html?:string}[]|undefined;
-type RangeParser = {replace:(html:string)=>{html:string};resourceCache:Map<string,string>;chapterCache:Map<number,unknown>};
 const ranges=new Map<number,{resolve:(data:Uint8Array)=>void;reject:(error:Error)=>void}>();
 function readRange(begin:number,end:number){
   const id=++rangeSequence;
@@ -27,27 +39,43 @@ async function readBook(size:number){
   }
   return bytes.buffer;
 }
+function withKf8Text<T>(parser: Kf8Parser, load: () => T): T {
+  if (!ranged) return load();
+  // The pinned parser advances its text cursor before reading the next
+  // record. Restore it if a ranged read needs to fill its cache and retry.
+  const {rawHead, rawTail, lastLoadedHead, lastLoadedTail} = parser;
+  try { return load(); }
+  catch (error) {
+    Object.assign(parser, {rawHead, rawTail, lastLoadedHead, lastLoadedTail});
+    throw error;
+  }
+}
 async function chapter(index:number){
-  if(!Number.isInteger(index))throw Error('MOBI 章节编号无效。');
-  const entry=comicPages?.[index]??book.getSpine()[index];if(!entry)throw Error('MOBI 章节不存在。');
-  const load=()=>('html' in entry&&entry.html!==undefined)?(book as unknown as RangeParser).replace(entry.html):book.loadChapter(entry.id);
-  const content=await (ranged?ranged.retry(load):load());if(!content||content.html.length>4*1024*1024)throw Error('MOBI 章节为空或过大。');
-  const replacements=new Map<string,string>(),images:{name:string;type:string;data:ArrayBuffer}[]=[];let total=0;
-  for(const match of content.html.matchAll(/\bsrc=["'](blob:[^"']+)["']/gi)){
-    const url=match[1];if(replacements.has(url)||!owned.has(url)||images.length>=100)continue;
-    const blob=await(await fetch(url)).blob();if(blob.size>8*1024*1024)continue;
-    const data=await new Response(blob).arrayBuffer(),type=documentRaster(new Uint8Array(data),content.html.replace(/<[^>]*>/g,'').replace(/&[^;]+;|\s/g,'').length<40?100_000_000:16_000_000);if(!type)continue;
-    total+=data.byteLength;if(total>16*1024*1024)throw Error('MOBI 章节图片过大。');
-    const name=`mobi-image-${images.length}.raster`;replacements.set(url,name);images.push({name,type,data});
+  const entry = chapters.get(index);
+  if (!entry) throw Error('MOBI 章节不存在。');
+  const parser = kf8;
+  let html: string;
+  if ('html' in entry) {
+    html = entry.html;
+  } else {
+    const {skel, length} = entry.kf8;
+    if (!parser || !Number.isSafeInteger(skel.offset) || !Number.isSafeInteger(length) || skel.offset < 0 ||
+      length < 0 || length > MOBI_CHAPTER_BYTES || skel.offset + length > parser.fdstTable[0]?.[1]) {
+      throw Error('MOBI KF8 章节范围无效。');
+    }
+    const load = () => withKf8Text(parser, () => parser.loadText(entry.kf8));
+    const markup = await (ranged ? ranged.retry(load) : load());
+    html = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i.exec(markup)?.[1] ?? markup;
   }
-  const html=content.html.replace(/\bsrc=(["'])(blob:[^"']+)\1/gi,(_all,q,url)=>`src=${q}${replacements.get(url)??''}${q}`);
-  if(ranged){
-    // The receiver owns transferred image bytes. A large book must not retain
-    // another whole-book collection of blobs inside the third-party parser.
-    for(const url of owned)URL.revokeObjectURL(url);owned.clear();
-    const parser=book as unknown as RangeParser;parser.resourceCache.clear();parser.chapterCache.clear();
-  }
-  return {html,images};
+  if (html.length > MOBI_CHAPTER_BYTES) throw Error('MOBI 章节过大。');
+  const extract = () => extractMobiImages(html, source, format, index => {
+    const range = parser?.fdstTable[index];
+    if (!parser || !range || index === 0) return;
+    const [begin, end] = range;
+    if (begin < parser.fdstTable[0][1] || end <= begin || end - begin > MAX_KF8_MARKUP_BYTES) return;
+    return new TextDecoder().decode(withKf8Text(parser, () => parser.loadRaw(begin, end)));
+  });
+  return ranged ? ranged.retry(extract) : extract();
 }
 const chapterCache=new Map<number,Awaited<ReturnType<typeof chapter>>>();
 async function cachedChapter(index:number){
@@ -72,32 +100,56 @@ self.onmessage=event=>{
   queue=queue.then(async()=>{try{
     if(method==='open'){
       ranged=size>MAX_MOBI_BYTES?await MobiRangeBuffer.open(size,readRange,event.data.signatures?new Uint8Array(event.data.signatures):undefined):undefined;
-      const contents=ranged??await readBook(size),format=await (ranged?ranged.retry(()=>inspectMobi(contents)):inspectMobi(contents));
+      source=ranged??await readBook(size);
+      format=await (ranged?ranged.retry(()=>inspectMobi(source)):inspectMobi(source));
       const { singleFlow } = format;
       const parserContents = singleFlow
-        ? await (ranged ? ranged.retry(() => withKf8Flow(contents, singleFlow)) : withKf8Flow(contents, singleFlow))
-        : contents;
+        ? await (ranged ? ranged.retry(() => withKf8Flow(source, singleFlow)) : withKf8Flow(source, singleFlow))
+        : source;
       const file={name:format.kf8?'book.azw3':'book.mobi',arrayBuffer:async()=>parserContents} as File;
-      const init=async():Promise<typeof book>=>format.kf8?initKf8File(file):initMobiFile(file);
-      book=await (ranged?ranged.retry(init):init());
-      let spine:{id:string}[]=book.getSpine();
-      comicPages=undefined;
-      if(ranged&&!format.kf8){
-        const pages:{id:string;html?:string}[]=[];
-        for(const entry of book.getSpine()){
-          const html='text' in entry?entry.text:undefined;
-          const images=html?[...html.matchAll(/<img\b[^>]*>/gi)]:[];
-          const text=html?.replace(/<[^>]*>/g,'').replace(/&[^;]+;|\s/g,'')??'';
-          if(html&&images.length>1&&text.length<=images.length*40){
-            images.forEach((image,n)=>pages.push({id:entry.id,html:html.slice(n===0?0:image.index,images[n+1]?.index)}));
-          }else pages.push({id:entry.id});
+      let ordered: Chapter[];
+      if (format.kf8) {
+        const init = () => initKf8File(file);
+        const book = await (ranged ? ranged.retry(init) : init());
+        const parser = book as unknown as Kf8Parser;
+        const {fdstTable, fullRawLength} = parser;
+        if (!fdstTable.length || fullRawLength > format.textLength ||
+          fdstTable.some(([begin, end]) => begin > end || end > fullRawLength)) {
+          throw Error('MOBI KF8 文本范围无效。');
         }
-        comicPages=pages;spine=pages;
+        kf8 = parser;
+        let spine = book.getSpine();
+        const resc = parser.mobiFile.recordsMagic.indexOf('RESC');
+        if (resc >= 0) {
+          const read = () => mobiRecord(source, format.offsets, resc, MAX_KF8_MARKUP_BYTES);
+          const record = await (ranged ? ranged.retry(read) : read());
+          if (record) spine = kf8SpineOrder(spine, record);
+        }
+        // Keep original skeleton IDs for existing progress and bookmarks.
+        ordered = spine.map(entry => ({index:Number(entry.id), kf8:entry}));
+      } else {
+        const init = () => initMobiFile(file);
+        const book = await (ranged ? ranged.retry(init) : init());
+        kf8 = undefined;
+        const pages: string[] = [];
+        for (const {text:html} of book.getSpine()) {
+          const images = ranged ? [...html.matchAll(/<img\b[^>]*>/gi)] : [];
+          const text = html.replace(/<[^>]*>/g,'').replace(/&[^;]+;|\s/g,'');
+          if (images.length > 1 && text.length <= images.length * 40) {
+            images.forEach((image,n) => pages.push(html.slice(n === 0 ? 0 : image.index, images[n+1]?.index)));
+          } else pages.push(html);
+        }
+        ordered = pages.map((html,index) => ({index,html}));
       }
-      if(!spine.length||spine.length>5000)throw Error('MOBI 没有可阅读章节或章节过多。');
-      self.postMessage({id,data:spine.map((entry,n)=>{const raw=comicPages?.[n]?.html??('text' in entry?String(entry.text):'');const text=raw.replace(/<[^>]*>/g,'').replace(/&[^;]+;|\s/g,'');return{index:n,name:`第 ${n+1} 章`,fixedLayout:!!raw&&/<img\b/i.test(raw)&&(!text||/^(?:第\d+[页頁]|page\d+|\d+)$/i.test(text))};})});
+      if (!ordered.length || ordered.length > 5000) throw Error('MOBI 没有可阅读章节或章节过多。');
+      chapters = new Map(ordered.map(entry => [entry.index, entry]));
+      self.postMessage({id,data:ordered.map((entry,position) => {
+        const raw = 'html' in entry ? entry.html : '';
+        const text = raw.replace(/<[^>]*>/g,'').replace(/&[^;]+;|\s/g,'');
+        return {index:entry.index, name:`第 ${position + 1} 章`, fixedLayout:/<img\b/i.test(raw) && (!text || /^(?:第\d+[页頁]|page\d+|\d+)$/i.test(text))};
+      })});
     }else{
-      if(!book)throw Error('MOBI 文档已关闭。');if(method==='preview'){const data=await preview(index);self.postMessage({id,data},{transfer:data?[data]:[]});}else{const saved=await cachedChapter(index),data={html:saved.html,images:saved.images.map(image=>({...image,data:image.data.slice(0)}))};self.postMessage({id,data},{transfer:data.images.map(image=>image.data)});}
+      if(!chapters.size)throw Error('MOBI 文档已关闭。');if(method==='preview'){const data=await preview(index);self.postMessage({id,data},{transfer:data?[data]:[]});}else{const saved=await cachedChapter(index),data={html:saved.html,images:saved.images.map(image=>({...image,data:image.data.slice(0)}))};self.postMessage({id,data},{transfer:data.images.map(image=>image.data)});}
     }
   }catch(error){self.postMessage({id,error:error instanceof Error?error.message:'MOBI 解析失败。'});}});
 };

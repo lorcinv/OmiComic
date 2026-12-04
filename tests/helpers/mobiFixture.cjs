@@ -4,8 +4,97 @@ function mobiFixture(pages,images=[],options={}){
   const texts=[];for(let n=0;n<text.length;n+=4096)texts.push(text.subarray(n,n+4096));
   const first=Buffer.alloc(280);first.writeUInt16BE(options.compression??1,0);first.writeUInt32BE(text.length,4);first.writeUInt16BE(texts.length,8);first.writeUInt16BE(4096,10);first.writeUInt16BE(options.encryption??0,12);
   first.write('MOBI',16);first.writeUInt32BE(232,20);first.writeUInt32BE(2,24);first.writeUInt32BE(65001,28);first.writeUInt32BE(1234,32);first.writeUInt32BE(6,36);first.writeUInt32BE(260,84);first.writeUInt32BE(11,88);first.writeUInt32BE(texts.length+1,108);first.writeUInt32BE(0x40,128);first.writeUInt32BE(0xffffffff,244);first.write('EXTH',248);first.writeUInt32BE(12,252);first.writeUInt32BE(0,256);first.write('Omi fixture',260);
-  const records=[first,...texts,...images],header=Buffer.alloc(78+records.length*8+2);header.write('Omi fixture');header.write('BOOKMOBI',60);header.writeUInt16BE(records.length,76);
+  return palmBook([first,...texts,...images]);
+}
+
+function palmBook(records) {
+  const header=Buffer.alloc(78+records.length*8+2);header.write('Omi fixture');header.write('BOOKMOBI',60);header.writeUInt16BE(records.length,76);
   let offset=header.length;for(let n=0;n<records.length;n++){header.writeUInt32BE(offset,78+n*8);header.writeUInt32BE(n+1,82+n*8);offset+=records[n].length;}
   return Buffer.concat([header,...records]);
 }
-module.exports={mobiFixture};
+
+function variableLength(value) {
+  const bytes = [128 | (value & 127)];
+  while ((value >>= 7) > 0) bytes.unshift(value & 127);
+  return bytes;
+}
+
+function kf8SkeletonIndex(chapters) {
+  const tagx = Buffer.alloc(24);
+  tagx.write('TAGX');
+  tagx.writeUInt32BE(tagx.length, 4);
+  tagx.writeUInt32BE(1, 8);
+  tagx.set([1, 1, 1, 0, 6, 2, 2, 0, 0, 0, 0, 1], 12);
+  const index = Buffer.alloc(192);
+  index.write('INDX');
+  index.writeUInt32BE(index.length, 4);
+  index.writeUInt32BE(192, 20);
+  index.writeUInt32BE(chapters.length ? 1 : 0, 24);
+  index.writeUInt32BE(65001, 28);
+  if (!chapters.length) return [Buffer.concat([index, tagx])];
+
+  let textOffset = 0;
+  const entries = chapters.map((chapter, number) => {
+    const name = Buffer.from(String(number));
+    const entry = Buffer.from([name.length, ...name, 3, 128, ...variableLength(textOffset), ...variableLength(chapter.length)]);
+    textOffset += chapter.length;
+    return entry;
+  });
+  const data = Buffer.alloc(192);
+  data.write('INDX');
+  data.writeUInt32BE(data.length, 4);
+  data.writeUInt32BE(data.length + entries.reduce((sum, entry) => sum + entry.length, 0), 20);
+  data.writeUInt32BE(entries.length, 24);
+  const idxt = Buffer.alloc(4 + entries.length * 2);
+  idxt.write('IDXT');
+  let offset = data.length;
+  entries.forEach((entry, number) => {
+    idxt.writeUInt16BE(offset, 4 + number * 2);
+    offset += entry.length;
+  });
+  return [Buffer.concat([index, tagx]), Buffer.concat([data, ...entries, idxt])];
+}
+
+/** Small, original KF8 with a stored OPF spine and one optional SVG flow. */
+function kf8Fixture(pages, order, images, svgFlow) {
+  const chapters = pages.map(body => Buffer.from('<html><head></head><body>' + body + '</body></html>'));
+  const main = Buffer.concat(chapters);
+  const text = svgFlow ? Buffer.concat([main, Buffer.from(svgFlow)]) : main;
+  const header = Buffer.alloc(292);
+  header.writeUInt16BE(1, 0);
+  header.writeUInt32BE(text.length, 4);
+  header.writeUInt16BE(1, 8);
+  header.writeUInt16BE(4096, 10);
+  header.write('MOBI', 16);
+  header.writeUInt32BE(264, 20);
+  header.writeUInt32BE(2, 24);
+  header.writeUInt32BE(65001, 28);
+  header.writeUInt32BE(1234, 32);
+  header.writeUInt32BE(8, 36);
+  header.writeUInt32BE(6, 108);
+  header.writeUInt32BE(0x40, 128);
+  header.writeUInt32BE(2, 192);
+  header.writeUInt32BE(svgFlow ? 2 : 1, 196);
+  header.writeUInt32BE(0xffffffff, 244);
+  header.writeUInt32BE(3, 248);
+  header.writeUInt32BE(4, 252);
+  header.writeUInt32BE(0xffffffff, 260);
+  header.write('EXTH', 280);
+  header.writeUInt32BE(12, 284);
+  const fdst = Buffer.alloc(svgFlow ? 28 : 20);
+  fdst.write('FDST');
+  fdst.writeUInt32BE(12, 4);
+  fdst.writeUInt32BE(svgFlow ? 2 : 1, 8);
+  fdst.writeUInt32BE(main.length, 16);
+  if (svgFlow) {
+    fdst.writeUInt32BE(main.length, 20);
+    fdst.writeUInt32BE(text.length, 24);
+  }
+  const spine = '<package><spine>' + order.map(id => '<itemref idref="page' + id + '" skelid="' + id + '"/>').join('') + '</spine></package>';
+  const rescHeader = Buffer.alloc(16);
+  rescHeader.write('RESC');
+  const resc = Buffer.concat([rescHeader, Buffer.from('size=' + spine.length.toString(32).toUpperCase() + '&version=1&' + spine)]);
+  return palmBook([header, text, fdst, ...kf8SkeletonIndex([]), ...kf8SkeletonIndex(chapters), ...images, resc]);
+}
+
+module.exports={mobiFixture,kf8Fixture};

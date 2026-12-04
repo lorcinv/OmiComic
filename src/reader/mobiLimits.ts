@@ -86,16 +86,17 @@ export function inspectMobi(buffer:ArrayBuffer | MobiBuffer){
     if (missingSingleFlow && decoded < text) throw Error('MOBI KF8 文本记录不完整。');
     const singleFlow: SingleKf8Flow | undefined = missingSingleFlow
       ? { headerIndex: index, headerOffset: start, textLength: decoded } : undefined;
-    return {version,boundary,singleFlow};
+    const firstResource=view.getUint32(start+108);
+    return {version,boundary,singleFlow,decoded,resourceStart:firstResource>records&&index+firstResource<count?index+firstResource:count};
   };
   const first=header(0);
-  const kf8Format = (singleFlow?: SingleKf8Flow) => singleFlow ? { kf8: true, singleFlow } : { kf8: true };
-  if(first.version>=8)return kf8Format(first.singleFlow);
+  if(first.version>=8)return {kf8:true, offsets, textLength:first.decoded, singleFlow:first.singleFlow, resources:[{start:first.resourceStart,end:count}]};
   if(first.boundary>=0){
     if(first.boundary===0||first.boundary>=count)throw Error('MOBI 双格式边界无效。');
     const second = header(first.boundary);
     if(second.version<8)throw Error('MOBI 双格式缺少 KF8 书目。');
-    return kf8Format(second.singleFlow);
+    return {kf8:true, offsets, textLength:second.decoded, singleFlow:second.singleFlow,
+      resources:[{start:first.resourceStart,end:first.boundary},{start:second.resourceStart,end:count}]};
   }
-  return {kf8:false};
+  return {kf8:false, offsets, textLength:first.decoded, singleFlow:undefined, resources:[{start:first.resourceStart,end:count}]};
 }

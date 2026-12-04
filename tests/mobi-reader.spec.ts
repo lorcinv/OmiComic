@@ -1,7 +1,21 @@
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
+import {Resvg} from '@resvg/resvg-js';
 import {installMock} from './mock';
-import {mobiFixture} from './helpers/mobiFixture.cjs';
+import {kf8Fixture,mobiFixture} from './helpers/mobiFixture.cjs';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNQ8yoBAAF+AOUqTs0pAAAAAElFTkSuQmCC','base64');
+async function openKf8(page:Page, bytes:Buffer, savedChapter?:number) {
+  await page.addInitScript(installMock,{count:3});
+  await page.goto('/');
+  await page.evaluate(({bytes,savedChapter})=>{
+    const api=window.omicomic, resourceKey='mobi:/comics/Test.mobi';
+    api.getResourcePages=async()=>({ok:true,data:{key:resourceKey,resourceKey,sourcePath:'/comics/Test.mobi',sourceType:'mobi',title:'MOBI test',pages:[],total:0,
+      ...(savedChapter === undefined ? {} : {requestedPageId:'epub-chapter:'+savedChapter})}});
+    api.openDocument=async()=>({ok:true,data:{size:bytes.length,chapters:[]}});
+    api.readDocumentRange=async(_id,begin,end)=>({ok:true,data:new Uint8Array(bytes.slice(begin,end))});
+    api.closeDocument=async()=>({ok:true,data:null});
+  },{bytes:[...bytes],savedChapter});
+  await page.getByRole('button',{name:'继续上次阅读',exact:true}).click();
+}
 for(const mobile of [false,true])test.describe(mobile?'phone':'desktop',()=>{
 if(mobile)test.use({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
 test(`isolated ${mobile?'phone':'desktop'} MOBI reader keeps Chinese, images, paging and inert content`,async({page})=>{
@@ -13,14 +27,44 @@ test(`isolated ${mobile?'phone':'desktop'} MOBI reader keeps Chinese, images, pa
     api.openDocument=async()=>({ok:true,data:{size:bytes.length,chapters:[]}});api.readDocumentRange=async(_id,begin,end)=>({ok:true,data:new Uint8Array(bytes.slice(begin,end))});api.closeDocument=async()=>({ok:true,data:null});
   },{bytes:[...bytes]});
   await page.goto('/');
-  // Exercise the resource entry directly, independently of the home mascot's blink timer.
-  await page.getByRole('button',{name:'打开资源库',exact:true}).click();
-  const book=page.locator('.page-panel.is-visible .resource-card').filter({has:page.getByText('Book',{exact:true})});
-  if(mobile)await book.click();else await book.dblclick();
+  await page.getByRole('button',{name:'继续上次阅读',exact:true}).click();
   const iframe=page.locator('.reader-page-frame:not([aria-hidden]) iframe');
   const image=page.locator('.reader-page-frame:not([aria-hidden]) img.reader-image');await expect(image).toHaveCount(1,{timeout:20000});expect(await image.evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBe(1);
   if(mobile)await page.locator('.reader-stage').tap({position:{x:350,y:300}});else await page.getByRole('button',{name:'下一页',exact:true}).click();
   await expect(iframe.contentFrame().locator('body')).toContainText('你好，Omi。');await expect(iframe.contentFrame().locator('script,iframe')).toHaveCount(0);expect(await page.evaluate(()=>(window as any).__mobiInjected)).toBeUndefined();
+});
+
+test('KF8 reads wrapped rasters in declared spine order and keeps existing chapter IDs',async({page})=>{
+  const makePng=(color:string)=>new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="6"><rect width="4" height="6" fill="'+color+'"/></svg>').render().asPng();
+  const first=makePng('red'), middle=makePng('green'), last=makePng('blue');
+  const records=Array.from({length:36},()=>Buffer.from('NULL'));
+  records[0]=first;
+  records[1]=last;
+  records[31]=Buffer.concat([Buffer.from('CRES'),Buffer.alloc(8),middle]);
+  records[35]=last; // Base 36 would incorrectly resolve 0010 here.
+  const bytes=kf8Fixture([
+    '<img src="kindle:embed:0001?mime=image/png"/>',
+    '<img src="kindle:flow:0001?mime=image/svg+xml"/>',
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="kindle:embed:0010?mime=image/png"/></svg>',
+  ],[0,2,1],records,
+  '<svg xmlns="http://www.w3.org/2000/svg"><image href="kindle:embed:0002?mime=image/png"/></svg>');
+  await openKf8(page,bytes);
+  const image=page.locator('.reader-page-frame:not([aria-hidden]) img.reader-image');
+  const expectImage=async (data:Buffer)=>{
+    await expect(image).toHaveAttribute('src','data:image/png;base64,'+data.toString('base64'));
+    await expect.poll(()=>image.evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBe(4);
+  };
+  const next=async()=>{
+    if(mobile)await page.locator('.reader-stage').tap({position:{x:350,y:300}});
+    else await page.getByRole('button',{name:'下一页',exact:true}).click();
+  };
+  await expectImage(first);
+  await next();
+  await expectImage(middle);
+  await next();
+  await expectImage(last);
+  await openKf8(page,bytes,2); // Older builds saved this physical skeleton as chapter 2.
+  await expectImage(middle);
 });
 });
 
