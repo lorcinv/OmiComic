@@ -1,0 +1,52 @@
+name: Verify the exact Windows setup for 1.2.12
+on:
+  push:
+    branches: ['codex/verify-setup-1.2.12']
+permissions:
+  contents: write
+jobs:
+  installed-windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ffc993a09dcd8adaf5b3bd3143d6c65b8b0f48da
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Install the exact release candidate and exercise both reader changes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'omi-setup-1212'
+          $null=New-Item -Path $dir -ItemType Directory -Force
+          gh release download v1.2.12 -R lorcinv/OmiComic -p 'OmiComic-Setup-1.2.12-x64.exe' -D $dir
+          if($LASTEXITCODE){throw 'The verified installer is missing from the draft'}
+          $setup=Join-Path $dir 'OmiComic-Setup-1.2.12-x64.exe'
+          if((Get-FileHash -LiteralPath $setup).Hash -ne 'C11B7D8EEC2E30BFFA12592ACFE3C99AF90E70B7DD0AFBE9C716344C15A9DA93'){throw 'The installed file must match the delivered Windows installer'}
+          $location=Join-Path $dir 'installed'
+          $guid=(node -e 'const {UUID}=require("builder-util-runtime");process.stdout.write(UUID.v5("io.github.lorcinv.omicomic",UUID.parse("50e065bc-3134-11e6-9bab-38c9862bdaf3")))').Trim()
+          $key="HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$guid"
+          if(Test-Path -LiteralPath $key){throw 'The clean test machine already has an OmiComic installation'}
+          try {
+            $proc=Start-Process -FilePath $setup -ArgumentList "/S /currentuser /D=$location" -WindowStyle Hidden -PassThru
+            if(!$proc.WaitForExit(45000) -or $proc.ExitCode){throw 'Silent installation failed'}
+            $display=Get-ItemProperty -LiteralPath $key
+            if($display.DisplayVersion -ne '1.2.12'){throw 'Windows registry version mismatch'}
+            $env:OMICOMIC_PACKAGED_EXE=Join-Path $location 'OmiComic.exe'
+            if(!(Test-Path -LiteralPath $env:OMICOMIC_PACKAGED_EXE)){throw 'Installed executable missing'}
+            node --test --test-concurrency=1 tests/desktop-cover-setting.electron.cjs tests/long-pdf-entry.electron.cjs
+            if($LASTEXITCODE){throw 'Installed app regression failed'}
+          } finally {
+            $uninstall=Join-Path $location 'Uninstall OmiComic.exe'
+            if(Test-Path -LiteralPath $uninstall){
+              $remove=Start-Process -FilePath $uninstall -ArgumentList '/S /currentuser' -WindowStyle Hidden -PassThru
+              if(!$remove.WaitForExit(45000) -or $remove.ExitCode){throw 'Silent uninstallation failed'}
+            }
+          }
+          if(Test-Path -LiteralPath $key){throw 'Uninstall entry is still present'}
+          Write-Output 'Released Windows installer bytes, installation metadata, both reader fixes and uninstallation verified.'
