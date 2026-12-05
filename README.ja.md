@@ -19,21 +19,21 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・macOS が **1.2.11**、Android が **1.2.10** です。
+Windows・macOS・Android の最新版はすべて **1.2.12** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.11/OmiComic-Setup-1.2.11-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.11/OmiComic-Portable-1.2.11-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.10 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.10/OmiComic-1.2.10-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.11/OmiComic-1.2.11-mac-arm64.zip) |
-| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.11/OmiComic-1.2.11-mac-x64.zip) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-Setup-1.2.12-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-Portable-1.2.12-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.12 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-android.apk) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-mac-arm64.zip) |
+| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
 - **Android**：APK をインストールすると、そのまま上書き更新できます。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.11 の主な更新**：名前変更ダイアログ内でマウスの左ボタンを押し、外側で離しても、ダイアログは開いたままで入力内容も保持されます。 [更新内容](docs/releases/v1.2.11.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.12 の主な更新**：MOBI/KF8 漫画のページ抜け、ページ順の乱れ、一部画像の読み込み失敗を修正しました。Android のパノラマ閲覧で下部のナビゲーションバーが表示を妨げる問題も修正しました。 [更新内容](docs/releases/v1.2.12.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 
