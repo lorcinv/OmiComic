@@ -33,7 +33,7 @@ Windows、macOS 和 Android 最新版均为 **1.2.12**。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.12 更新亮点**：修复 MOBI/KF8 漫画缺页、页序错乱和部分图片加载失败。修复 Android 全景连环画底部导航条遮挡。桌面版新增「封面单独显示」选项，默认关闭。 [本次更新](docs/releases/v1.2.12.md) · [版本记录](docs/releases/README.md)
+> **1.2.12 更新亮点**：修复 MOBI/KF8 漫画缺页、页序错乱和部分图片加载失败。修复 Android 全景连环画底部导航条遮挡。桌面版新增「封面单独显示」选项，默认关闭。长图 PDF 在竖向全景模式打开时从页顶开始。 [本次更新](docs/releases/v1.2.12.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

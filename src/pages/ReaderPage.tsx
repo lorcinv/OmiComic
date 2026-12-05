@@ -504,6 +504,7 @@ function ReaderPage({
   const 全景跳转幽灵 = useRef<HTMLElement | null>(null);
   const 阅读区尺寸刷新动画帧 = useRef<number | null>(null);
   const 全景偏移引用 = useRef(0);
+  const PDF全景待对齐页顶 = useRef<number | null>(null);
   const 全景当前锚点引用 = useRef(0);
   const 全景屏幕原点 = useRef({ x: 0, y: 0 });
   const 全景窗口中心索引引用 = useRef(0);
@@ -858,6 +859,17 @@ function ReaderPage({
         全景拖动.current.startOffset += 补偿差值;
       }
     }
+  }
+  // The selected page may be taller than the vertical panorama viewport.
+  // Wait for its actual dimensions and align before computing the visible pages.
+  if (
+    模式2 && 垂直阅读 && !阅读视图初始化中
+    && PDF全景待对齐页顶.current === 安全索引
+    && 可用区域.width > 0 && 可用区域.height > 0
+    && 页面尺寸表[获取页面尺寸Key(安全索引)]
+  ) {
+    全景偏移引用.current = Math.max(0, (模式2页面几何.页面长度[安全索引] - 模式2可用高度) / 2);
+    PDF全景待对齐页顶.current = null;
   }
   模式2页面几何引用.current = 模式2页面几何;
   上次全景几何缩放.current = 自由缩放.scale;
@@ -2971,6 +2983,7 @@ function ReaderPage({
     if (模式2) 提交模式2自由位置();
     设置阅读流向(新流向);
     if (模式2) {
+      PDF全景待对齐页顶.current = resource?.sourceType === "pdf" && 新流向 === "vertical" ? 安全索引引用.current : null;
       暂停全景动画();
       设置全景偏移值(0);
       延后启用全景动画();
@@ -2979,6 +2992,7 @@ function ReaderPage({
 
   function 提交启用模式2(进入索引: number): void {
     全景偏移引用.current = 0;
+    PDF全景待对齐页顶.current = resource?.sourceType === "pdf" && 垂直阅读 ? 进入索引 : null;
     安全索引引用.current = 进入索引;
     全景窗口中心索引引用.current = 进入索引;
     设置全景窗口中心索引(进入索引);
@@ -3319,6 +3333,7 @@ function ReaderPage({
     应用沉浸界面状态(初始阅读状态.视图.immersive);
     暂停全景动画();
     全景偏移引用.current = 0;
+    PDF全景待对齐页顶.current = null;
     全景窗口中心索引引用.current = 起始索引;
     设置全景窗口中心索引(起始索引);
     设置全景可见索引(起始索引);
@@ -3394,6 +3409,9 @@ function ReaderPage({
         设置当前索引(恢复索引);
         设置页码输入(String(恢复索引 + 1));
         全景偏移引用.current = 0;
+        PDF全景待对齐页顶.current = resource.sourceType === "pdf" && 阅读视图.panorama && 阅读视图.flow === "vertical"
+          ? 恢复索引
+          : null;
         全景窗口中心索引引用.current = 恢复索引;
         设置全景窗口中心索引(恢复索引);
         设置全景可见索引(恢复索引);
@@ -3532,6 +3550,7 @@ function ReaderPage({
       清理全景切换定时器();
       清理全景滚轮结束定时器();
       全景偏移引用.current = 0;
+      PDF全景待对齐页顶.current = null;
     }
   }, [全景模式]);
 
