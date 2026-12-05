@@ -1,4 +1,4 @@
-name: Verify and package OmiComic desktop 1.2.12
+name: Verify and package final OmiComic 1.2.12
 on:
   push:
     branches: ['codex/verify-intel-1.2.12']
@@ -15,35 +15,35 @@ jobs:
           - runner: macos-15-intel
             arch: x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 22
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a642e4255dc3ff74060a792ae8a915849fb161ff
+          ref: ffc993a09dcd8adaf5b3bd3143d6c65b8b0f48da
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - run: npm ci
       - name: Build the distributable package
         run: |
-          test "$(git rev-parse HEAD)" = "a642e4255dc3ff74060a792ae8a915849fb161ff"
+          test "$(git rev-parse HEAD)" = "ffc993a09dcd8adaf5b3bd3143d6c65b8b0f48da"
           node -e "if (process.arch !== '${{ matrix.arch }}') process.exit(1)"
           node node_modules/electron/install.js
           npm run package:prepare
-          npx electron-builder --config electron-builder.mac.json --mac zip
-      - name: Test the cover checkbox and packaged macOS reader
+          npx electron-builder --config electron-builder.mac.json --mac zip --publish never
+      - name: Test the desktop settings, long PDF entry and packaged macOS reader
         run: |
           APP="$(find release -path '*/OmiComic.app/Contents/MacOS/OmiComic' -type f -print -quit)"
           test -n "$APP"
           export OMICOMIC_PACKAGED_EXE="$PWD/$APP"
-          node --test tests/desktop-cover-setting.electron.cjs
+          node --test --test-concurrency=1 tests/desktop-cover-setting.electron.cjs tests/long-pdf-entry.electron.cjs
           node --test --test-name-pattern='^packaged Apple reader:' tests/apple-desktop.electron.cjs
           git rev-parse HEAD > test-results/apple-desktop/source-revision.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: OmiComic-mac-${{ matrix.arch }}-cover
+          name: OmiComic-mac-${{ matrix.arch }}-final
           path: |
             release/OmiComic-1.2.12-mac-${{ matrix.arch }}.zip
             test-results/apple-desktop/result.json
@@ -55,12 +55,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a642e4255dc3ff74060a792ae8a915849fb161ff
+          ref: ffc993a09dcd8adaf5b3bd3143d6c65b8b0f48da
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - run: npm ci
+      - run: node node_modules/electron/install.js
       - run: npm run dist:win
       - name: Exercise installation and uninstallation on a clean Windows profile
         shell: pwsh
         run: .\scripts\test-installer.ps1
+      - name: Test the desktop settings and long PDF entry
+        shell: pwsh
+        run: |
+          $env:OMICOMIC_PACKAGED_EXE="$PWD/release/win-unpacked/OmiComic.exe"
+          node --test --test-concurrency=1 tests/desktop-cover-setting.electron.cjs tests/long-pdf-entry.electron.cjs
