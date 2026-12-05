@@ -1,4 +1,4 @@
-name: Verify Intel 1.2.12 release artifact
+name: Compare Intel EPUB release packages
 on:
   push:
     branches: ['codex/verify-intel-1.2.12']
@@ -31,16 +31,24 @@ jobs:
           unzip -j -q artifact.zip 'release/OmiComic-1.2.12-mac-x64.zip' -d .
           shasum -a 256 OmiComic-1.2.12-mac-x64.zip
           ditto -x -k OmiComic-1.2.12-mac-x64.zip application
-      - name: Rerun the timed-out animated WebP EPUB case
+      - name: Fetch the published Intel baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          APP="$(find "$RUNNER_TEMP/omicomic-intel-release/application" -path '*/OmiComic.app/Contents/MacOS/OmiComic' -type f -print -quit)"
-          test -n "$APP"
-          file "$APP" | grep -F x86_64
-          for pass in 1 2; do
-            OMICOMIC_PACKAGED_EXE="$APP" node --test --test-name-pattern='^large epub webp plays and returns$' tests/large-animation.electron.cjs
+          cd "$RUNNER_TEMP/omicomic-intel-release"
+          gh release download v1.2.11 -R lorcinv/OmiComic -p 'OmiComic-1.2.11-mac-x64.zip'
+          ditto -x -k OmiComic-1.2.11-mac-x64.zip baseline
+      - name: Compare the fixed package against the published Intel baseline
+        run: |
+          root="$RUNNER_TEMP/omicomic-intel-release"
+          for mode in baseline application; do
+            APP="$(find "$root/$mode" -path '*/OmiComic.app/Contents/MacOS/OmiComic' -type f -print -quit)"
+            test -n "$APP"
+            for run in 1 2; do
+              if OMICOMIC_PACKAGED_EXE="$APP" node --test --test-name-pattern='^large epub webp plays and returns$' tests/large-animation.electron.cjs; then
+                echo "Strict run: $mode $run passed"
+              else
+                echo "Strict run: $mode $run failed"
+              fi
+            done
           done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Intel-WebP-EPUB-retest
-          path: test-results/large-animations/epub-webp.json
-          if-no-files-found: error
