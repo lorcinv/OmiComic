@@ -33,7 +33,7 @@ Windows, macOS, and Android are all at **1.2.12**.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.12**: Fixed missing and out-of-order MOBI/KF8 comic pages and image loading failures. Fixed the Android navigation bar overlapping panorama reading. [Release notes](docs/releases/v1.2.12.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.12**: Fixed missing and out-of-order MOBI/KF8 comic pages and image loading failures. Fixed the Android navigation bar overlapping panorama reading. Added a desktop option to show the cover on its own in double-page mode, off by default. [Release notes](docs/releases/v1.2.12.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

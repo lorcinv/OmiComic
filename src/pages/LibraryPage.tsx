@@ -9537,6 +9537,14 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       }}
                     />
                   </div>
+                  <label className="settings-toggle">
+                    <input
+                      type="checkbox"
+                      checked={手机显示设置.doublePageFirstSingle ?? 默认设置.doublePageFirstSingle}
+                      onChange={(事件) => 保存界面设置({ doublePageFirstSingle: 事件.target.checked })}
+                    />
+                    <span>{t("封面单独显示")}</span>
+                  </label>
                   <div className="settings-row">
                     <span>{t("默认翻页方向")}</span>
                     <GlassSelect
