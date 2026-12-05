@@ -1,85 +1,192 @@
 name: Verify packaged Intel KF8 reading
 on:
-  push:
-    branches: ['codex/verify-intel-1.2.12']
+ 
+ push:
+    branches: ['codex/verify-intel-1.2
+.12']
 permissions:
   actions: read
-  contents: read
+  contents
+: read
 jobs:
   intel-retest:
-    runs-on: macos-15-intel
+    runs-on: mac
+os-15-intel
     timeout-minutes: 12
-    steps:
+    steps
+:
       - uses: actions/checkout@v4
+        w
+ith:
+          ref: 38b5cc4bebfa411b2aa7ed92b
+61d5e4f44debb62
+      - uses: actions/setup-n
+ode@v4
         with:
-          ref: 38b5cc4bebfa411b2aa7ed92b61d5e4f44debb62
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
+          node-version: 
+'24'
       - run: npm ci
-      - name: Verify the archived release package
+
+      - name: Verify the archived release pa
+ckage
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ gi
+thub.token }}
         run: |
-          test "$(git rev-parse HEAD)" = '38b5cc4bebfa411b2aa7ed92b61d5e4f44debb62'
-          test "$(uname -m)" = x86_64
-          mkdir -p "$RUNNER_TEMP/omicomic-intel-release"
-          cd "$RUNNER_TEMP/omicomic-intel-release"
-          gh api repos/lorcinv/OmiComic/actions/artifacts/15923518419/zip > artifact.zip
-          echo '8e42307f5d6bfae213c9014b68f61dca32343e50dc525cc11eff4e093869c89b  artifact.zip' | shasum -a 256 -c -
-          unzip -j -q artifact.zip 'release/OmiComic-1.2.12-mac-x64.zip' -d .
-          shasum -a 256 OmiComic-1.2.12-mac-x64.zip
-          ditto -x -k OmiComic-1.2.12-mac-x64.zip application
-      - name: Read a three-page KF8 comic from the packaged Intel app
+          test "
+$(git rev-parse HEAD)" = '38b5cc4bebfa411b2aa
+7ed92b61d5e4f44debb62'
+          test "$(unam
+e -m)" = x86_64
+          mkdir -p "$RUNNER_T
+EMP/omicomic-intel-release"
+          cd "$RU
+NNER_TEMP/omicomic-intel-release"
+          g
+h api repos/lorcinv/OmiComic/actions/artifact
+s/15923518419/zip > artifact.zip
+          ec
+ho '8e42307f5d6bfae213c9014b68f61dca32343e50d
+c525cc11eff4e093869c89b  artifact.zip' | shas
+um -a 256 -c -
+          unzip -j -q artifact
+.zip 'release/OmiComic-1.2.12-mac-x64.zip' -d
+ .
+          shasum -a 256 OmiComic-1.2.12-ma
+c-x64.zip
+          ditto -x -k OmiComic-1.2.
+12-mac-x64.zip application
+      - name: Read
+ a three-page KF8 comic from the packaged Int
+el app
         run: |
-          APP="$(find "$RUNNER_TEMP/omicomic-intel-release/application" -path '*/OmiComic.app/Contents/MacOS/OmiComic' -type f -print -quit)"
-          test -n "$APP"
-          file "$APP" | grep -F x86_64
-          OMICOMIC_PACKAGED_EXE="$APP" node <<'NODE'
-          const assert = require('node:assert/strict');
-          const fs = require('node:fs/promises');
-          const os = require('node:os');
-          const path = require('node:path');
-          const { _electron, expect } = require('@playwright/test');
-          const { Resvg } = require('@resvg/resvg-js');
-          const { kf8Fixture } = require('./tests/helpers/mobiFixture.cjs');
+          APP="$(find "
+$RUNNER_TEMP/omicomic-intel-release/applicati
+on" -path '*/OmiComic.app/Contents/MacOS/OmiC
+omic' -type f -print -quit)"
+          test -
+n "$APP"
+          file "$APP" | grep -F x86_
+64
+          OMICOMIC_PACKAGED_EXE="$APP" nod
+e <<'NODE'
+          const assert = require('
+node:assert/strict');
+          const fs = re
+quire('node:fs/promises');
+          const os
+ = require('node:os');
+          const path =
+ require('node:path');
+          const { _ele
+ctron, expect } = require('@playwright/test')
+;
+          const { Resvg } = require('@resvg
+/resvg-js');
+          const { kf8Fixture } =
+ require('./tests/helpers/mobiFixture.cjs');
+
           (async () => {
-            const png = color => new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="30"><rect width="20" height="30" fill="' + color + '"/></svg>').render().asPng();
-            const [red, green, blue] = ['red', 'green', 'blue'].map(png);
-            const records = Array.from({length:36}, () => Buffer.from('NULL'));
+            const pn
+g = color => new Resvg('<svg xmlns="http://ww
+w.w3.org/2000/svg" width="20" height="30"><re
+ct width="20" height="30" fill="' + color + '
+"/></svg>').render().asPng();
+            con
+st [red, green, blue] = ['red', 'green', 'blu
+e'].map(png);
+            const records = Arr
+ay.from({length:36}, () => Buffer.from('NULL'
+));
             records[0] = red;
-            records[1] = blue;
-            records[31] = Buffer.concat([Buffer.from('CRES'), Buffer.alloc(8), green]);
-            records[35] = blue;
+           
+ records[1] = blue;
+            records[31] =
+ Buffer.concat([Buffer.from('CRES'), Buffer.a
+lloc(8), green]);
+            records[35] = b
+lue;
             const bytes = kf8Fixture([
-              '<img src="kindle:embed:0001?mime=image/png"/>',
-              '<img src="kindle:flow:0001?mime=image/svg+xml"/>',
-              '<svg xmlns="http://www.w3.org/2000/svg"><image href="kindle:embed:0010?mime=image/png"/></svg>',
-            ], [0,2,1], records, '<svg xmlns="http://www.w3.org/2000/svg"><image href="kindle:embed:0002?mime=image/png"/></svg>');
-            const scratch = await fs.mkdtemp(path.join(os.tmpdir(),'omicomic-intel-kf8-'));
-            const file = path.join(scratch,'Spine.mobi');
-            await fs.writeFile(file, bytes);
-            const app = await _electron.launch({
-              executablePath:process.env.OMICOMIC_PACKAGED_EXE, args:[file],
-              env:{...process.env, OMICOMIC_TEST_HEADLESS:'1', OMICOMIC_TEST_PROFILE:path.join(scratch,'profile')},
-            });
+ 
+             '<img src="kindle:embed:0001?mim
+e=image/png"/>',
+              '<img src="kin
+dle:flow:0001?mime=image/svg+xml"/>',
+       
+       '<svg xmlns="http://www.w3.org/2000/sv
+g"><image href="kindle:embed:0010?mime=image/
+png"/></svg>',
+            ], [0,2,1], record
+s, '<svg xmlns="http://www.w3.org/2000/svg"><
+image href="kindle:embed:0002?mime=image/png"
+/></svg>');
+            const scratch = await
+ fs.mkdtemp(path.join(os.tmpdir(),'omicomic-i
+ntel-kf8-'));
+            const file = path.j
+oin(scratch,'Spine.mobi');
+            await 
+fs.writeFile(file, bytes);
+            const 
+app = await _electron.launch({
+              
+executablePath:process.env.OMICOMIC_PACKAGED_
+EXE, args:[file],
+              env:{...proce
+ss.env, OMICOMIC_TEST_HEADLESS:'1', OMICOMIC_
+TEST_PROFILE:path.join(scratch,'profile')},
+ 
+           });
             try {
-              const meta=await app.evaluate(({app})=>({version:app.getVersion(),arch:process.arch,packaged:app.isPackaged}));
-              assert.deepEqual(meta,{version:'1.2.12',arch:'x64',packaged:true});
-              const page=await app.firstWindow();
-              await page.emulateMedia({reducedMotion:'reduce'});
-              const image=page.locator('.reader-page-frame:not([aria-hidden]) img.reader-image');
-              const input=page.getByRole('textbox',{name:/跳转到(?:页码|章节)/});
-              const slider=page.getByRole('slider',{name:'阅读进度'});
-              await expect(slider).toHaveAttribute('aria-valuemax','3',{timeout:20000});
-              for(const [i,png] of [red,green,blue].entries()){
-                if(i>0){await input.fill(String(i+1));await input.press('Enter');}
-                await expect(image).toHaveAttribute('src','data:image/png;base64,'+png.toString('base64'),{timeout:20000});
-                await expect.poll(()=>image.evaluate(img=>img.naturalWidth)).toBe(20);
+            
+  const meta=await app.evaluate(({app})=>({ve
+rsion:app.getVersion(),arch:process.arch,pack
+aged:app.isPackaged}));
+              assert.
+deepEqual(meta,{version:'1.2.12',arch:'x64',p
+ackaged:true});
+              const page=awai
+t app.firstWindow();
+              await page
+.emulateMedia({reducedMotion:'reduce'});
+    
+          const image=page.locator('.reader-p
+age-frame:not([aria-hidden]) img.reader-image
+');
+              const input=page.getByRole(
+'textbox',{name:/跳转到(?:页码|章节)/}
+);
+              const slider=page.getByRole(
+'slider',{name:'阅读进度'});
+            
+  await expect(slider).toHaveAttribute('aria-
+valuemax','3',{timeout:20000});
+             
+ for(const [i,png] of [red,green,blue].entrie
+s()){
+                if(i>0){await input.fil
+l(String(i+1));await input.press('Enter');}
+ 
+               await expect(image).toHaveAttr
+ibute('src','data:image/png;base64,'+png.toSt
+ring('base64'),{timeout:20000});
+            
+    await expect.poll(()=>image.evaluate(img=
+>img.naturalWidth)).toBe(20);
               }
-              await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeDisabled();
-              console.log('KF8 packaged Intel reader passed: 3 unique images in stored spine order, including base-32 CRES and SVG flow');
-            } finally {await app.close();}
-          })().catch(e=>{console.error(e);process.exitCode=1;});
-          NODE
+
+              await expect(page.getByRole('b
+utton',{name:'下一页',exact:true})).toBeDi
+sabled();
+              console.log('KF8 pack
+aged Intel reader passed: 3 unique images in 
+stored spine order, including base-32 CRES an
+d SVG flow');
+            } finally {await ap
+p.close();}
+          })().catch(e=>{console.
+error(e);process.exitCode=1;});
+          NOD
+E
+
+
