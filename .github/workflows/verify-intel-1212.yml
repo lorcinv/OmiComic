@@ -1,0 +1,46 @@
+name: Verify Intel 1.2.12 release artifact
+on:
+  push:
+    branches: ['codex/verify-intel-1.2.12']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  intel-retest:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 38b5cc4bebfa411b2aa7ed92b61d5e4f44debb62
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Verify the archived release package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = '38b5cc4bebfa411b2aa7ed92b61d5e4f44debb62'
+          test "$(uname -m)" = x86_64
+          mkdir -p "$RUNNER_TEMP/omicomic-intel-release"
+          cd "$RUNNER_TEMP/omicomic-intel-release"
+          gh api repos/lorcinv/OmiComic/actions/artifacts/15923518419/zip > artifact.zip
+          echo '8e42307f5d6bfae213c9014b68f61dca32343e50dc525cc11eff4e093869c89b  artifact.zip' | shasum -a 256 -c -
+          unzip -j -q artifact.zip 'release/OmiComic-1.2.12-mac-x64.zip' -d .
+          shasum -a 256 OmiComic-1.2.12-mac-x64.zip
+          ditto -x -k OmiComic-1.2.12-mac-x64.zip application
+      - name: Rerun the timed-out animated WebP EPUB case
+        run: |
+          APP="$(find "$RUNNER_TEMP/omicomic-intel-release/application" -path '*/OmiComic.app/Contents/MacOS/OmiComic' -type f -print -quit)"
+          test -n "$APP"
+          file "$APP" | grep -F x86_64
+          for pass in 1 2; do
+            OMICOMIC_PACKAGED_EXE="$APP" node --test --test-name-pattern='^large epub webp plays and returns$' tests/large-animation.electron.cjs
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Intel-WebP-EPUB-retest
+          path: test-results/large-animations/epub-webp.json
+          if-no-files-found: error
