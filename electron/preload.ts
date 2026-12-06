@@ -1,4 +1,4 @@
-import type { ReaderPreferences, PageSort } from "./shared/readerPreferences";
+import type { ImageAdjustments, ReaderPreferences, PageSort } from "./shared/readerPreferences";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { DataImportOptions } from './shared/dataBackup';
 
@@ -39,6 +39,7 @@ export interface LibraryRoot {
 }
 
 export interface AppSettings {
+  readerImageAdjustments?: ImageAdjustments;
   language?: 'zh-CN' | 'en' | 'ja';
   desktopInfoFontSize?: number;
   desktopGlobalFontSize?: number;

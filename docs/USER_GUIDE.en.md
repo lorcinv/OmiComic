@@ -269,11 +269,7 @@ Press play to start and pause to stop. Normal mode advances at intervals; panora
 
 No. Brightness, contrast, gamma and color effects change display only; Reset restores the original view. Sharpening and denoising do not apply to EPUB; set both to zero if details look soft.
 
-**Windows**: Adjustments are saved per comic.
-
-**macOS**: Adjustments are saved per comic.
-
-**Android**: Adjustments apply globally.
+- **Scope**: Image adjustments apply to every comic and persist when switching books or restarting.
 
 </details>
 

@@ -33,7 +33,7 @@ Windows、macOS 和 Android 最新版均为 **1.2.13**。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.13 更新亮点**：章节按小数章号排序，支持前中后篇、上中下和 Part 编号。单个内层压缩包上限提高至 512 MiB。 [本次更新](docs/releases/v1.2.13.md) · [版本记录](docs/releases/README.md)
+> **1.2.13 更新亮点**：章节按小数章号排序，支持前中后篇、上中下和 Part 编号。单个内层压缩包上限提高至 512 MiB。桌面画面调整应用于所有漫画。 [本次更新](docs/releases/v1.2.13.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

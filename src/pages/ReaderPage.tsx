@@ -428,20 +428,29 @@ function ReaderPage({
   const [页面排序, 设置页面排序] = useState<PageSort>(normalizePageSort(初始阅读状态.视图.pageSort));
   const [画面调整, 设置画面调整] = useState(() => 手机布局
     ? { ...normalizeAdjustments(resource?.readerInit?.settings.mobileImageAdjustments), enabled: true }
-    : normalizeAdjustments(初始阅读状态.视图.adjustments));
+    : normalizeAdjustments(resource?.readerInit?.settings.readerImageAdjustments));
+  const 手机阅读进度调整 = 手机布局 ? 画面调整 : undefined;
   const 全局调整待保存 = useRef<typeof DEFAULT_ADJUSTMENTS | null>(null);
   const 全局调整保存计时 = useRef<ReturnType<typeof setTimeout>>();
-  function 保存全局调整(): void {
+  const 全局调整写入任务 = useRef<Promise<void>>();
+  function 保存全局调整(): Promise<void> | undefined {
     clearTimeout(全局调整保存计时.current);
     const value = 全局调整待保存.current;
     全局调整待保存.current = null;
-    if (value) void window.omicomic.updateSettings({mobileImageAdjustments:value}).then(result => {
+    if (value) 全局调整写入任务.current = window.omicomic.updateSettings(手机布局
+      ? { mobileImageAdjustments: value } : { readerImageAdjustments: value }).then(result => {
       if (!result.ok) 设置进度保存错误(result.error.message);
     }).catch(() => 设置进度保存错误("画面设置保存失败，请重试。"));
+    return 全局调整写入任务.current;
   }
   useEffect(() => {
     window.addEventListener('omi-pause',保存全局调整);
-    return () => { window.removeEventListener('omi-pause',保存全局调整); 保存全局调整(); };
+    window.addEventListener('pagehide',保存全局调整);
+    return () => {
+      window.removeEventListener('omi-pause',保存全局调整);
+      window.removeEventListener('pagehide',保存全局调整);
+      void 保存全局调整();
+    };
   }, []);
   const [自动阅读设置, 设置自动阅读设置] = useState(normalizeAutoRead(初始阅读状态.视图.autoRead));
   const 阅读面板打开 = useRef(false);
@@ -1024,11 +1033,9 @@ function ReaderPage({
   function 调整画面(value: typeof 画面调整) {
     const next = 手机布局 ? { ...value, enabled: true } : value;
     设置画面调整(next);
-    if (手机布局) {
-      全局调整待保存.current = next;
-      clearTimeout(全局调整保存计时.current);
-      全局调整保存计时.current = setTimeout(保存全局调整,250);
-    }
+    全局调整待保存.current = next;
+    clearTimeout(全局调整保存计时.current);
+    全局调整保存计时.current = setTimeout(保存全局调整,250);
   }
 
   function 计算模式2页面尺寸(页面索引: number): { width: number; height: number } {
@@ -1230,7 +1237,7 @@ function ReaderPage({
         pairingAnchor: 双页配对起点,
         pairingAnchorId: resource.pages[双页配对起点] ? pageIdentity(resource.pages[双页配对起点]) : undefined,
         pageSort: 页面排序,
-        adjustments: 画面调整,
+        adjustments: 手机阅读进度调整,
         autoRead: 自动阅读设置,
         pageDirection: 阅读器设置.doublePageDirection,
         flow: 阅读流向,
@@ -1281,7 +1288,7 @@ function ReaderPage({
     }
   }
 
-  function 返回资源库(): void {
+  async function 返回资源库(): Promise<void> {
     立即保存待保存进度(false);
     取消全景异步导航(true);
     取消模式2预热调度();
@@ -1289,6 +1296,8 @@ function ReaderPage({
       沉浸全屏同步序号.current += 1;
       void window.omicomic.setFullscreen(false);
     }
+    const 写入 = 保存全局调整();
+    if (写入) await 写入;
     onBack();
   }
 
@@ -3397,7 +3406,7 @@ function ReaderPage({
         设置拆分宽页(阅读视图.splitWidePages === true);
         设置拆页位置({[恢复索引]:splitPart(阅读视图.splitPageHalf,阅读视图.pageDirection==='right-to-left')});
         设置页面排序(normalizePageSort(阅读视图.pageSort));
-        设置画面调整(手机布局 ? { ...normalizeAdjustments(应用设置.mobileImageAdjustments), enabled: true } : normalizeAdjustments(阅读视图.adjustments));
+        设置画面调整(手机布局 ? { ...normalizeAdjustments(应用设置.mobileImageAdjustments), enabled: true } : normalizeAdjustments(应用设置.readerImageAdjustments));
         设置自动阅读设置(normalizeAutoRead(阅读视图.autoRead));
         设置双页配对起点(配对起点);
         // Keep the saved page until dimensions decide whether it can pair.
@@ -3468,7 +3477,7 @@ function ReaderPage({
     当前页组包含尾页,
     双页配对起点,
     页面排序,
-    画面调整,
+    手机阅读进度调整,
     自动阅读设置,
     缩放模式,
     阅读器设置.readerPageMode,
@@ -4087,6 +4096,8 @@ function ReaderPage({
     try {
       立即保存待保存进度();
       设置错误信息(null);
+      const 写入 = 保存全局调整();
+      if (写入) await 写入;
       const 结果 = await window.omicomic.getResourcePages({
         path: 目标资源.path,
         type: 目标资源.type,

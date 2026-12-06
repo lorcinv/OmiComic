@@ -82,6 +82,7 @@ export default function ReaderTools(props: Props) {
 export function ReaderAdjustmentControls(props: Pick<Props,'adjustments'|'onAdjustments'|'epub'>) {
   const adjust = <K extends keyof ImageAdjustments>(key: K, value: ImageAdjustments[K]) => props.onAdjustments({ ...props.adjustments, enabled: true, [key]: value });
   return <>
+        <div className="reader-tool-section"><strong>{t("全局画面调整 · 应用于所有漫画")}</strong></div>
         <div className="reader-tool-section"><strong>{t("基础调整")}</strong>
           <Slider label={t("亮度")} value={props.adjustments.brightness} min={50} max={150} unit="%" onChange={v => adjust('brightness', v)} />
           <Slider label={t("对比度")} value={props.adjustments.contrast} min={50} max={150} unit="%" onChange={v => adjust('contrast', v)} />

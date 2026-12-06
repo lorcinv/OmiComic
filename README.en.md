@@ -33,7 +33,7 @@ Windows, macOS, and Android are all at **1.2.13**.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.13**: Sort chapters by decimal numbers and handle written chapter parts, including Part 1 and Part 2. Each inner archive can now be up to 512 MiB. [Release notes](docs/releases/v1.2.13.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.13**: Sort chapters by decimal numbers and handle written chapter parts, including Part 1 and Part 2. Each inner archive can now be up to 512 MiB. Desktop image adjustments carry over between comics. [Release notes](docs/releases/v1.2.13.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

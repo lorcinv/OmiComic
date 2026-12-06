@@ -219,8 +219,7 @@
           "android": ["播放在进度条最右侧，速度在“漫画阅读设置”中调整；手动操作时临时停留，完成后继续。", "Play is at the right end of the progress bar. Set speed in Comic reading settings; manual actions pause temporarily, then resume.", "再生は進捗バー右端です。漫画の読書設定で速度を変更。手動操作中は一時停止し、完了後に再開します。"] },
         { "id": "adjust", "title": ["画面调整会改原图吗？", "Do image adjustments change my files?", "画面調整は元画像を変更しますか？"],
           "body": ["不会。亮度、对比度、伽马和颜色效果直接用于显示，“恢复默认”还原。锐化与降噪不适用于 EPUB；觉得画面变软可将两项归零。", "No. Brightness, contrast, gamma and color effects change display only; Reset restores the original view. Sharpening and denoising do not apply to EPUB; set both to zero if details look soft.", "変更しません。明るさ・コントラスト・ガンマ・色は表示だけに適用し、初期値に戻せます。EPUB はシャープ化とノイズ除去の対象外です。ぼやける場合は両方をゼロにします。"],
-          "pc": ["调整参数按漫画保存。", "Adjustments are saved per comic.", "調整は漫画ごとに保存されます。"], "mac": ["调整参数按漫画保存。","Adjustments are saved per comic.","調整は漫画ごとに保存されます。"],
-          "android": ["调整参数为全局设置。", "Adjustments apply globally.", "調整は全作品に共通です。"] }
+          "rows": [{"label":["应用范围","Scope","適用範囲"],"text":["画面调整应用于所有漫画，换书和重启后会沿用。","Image adjustments apply to every comic and persist when switching books or restarting.","画面調整は全作品に共通し、作品を切り替えたり再起動したりしても保持されます。"]}] }
       ]
     },
     {

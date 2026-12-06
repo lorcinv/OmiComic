@@ -33,6 +33,24 @@ function resource(dir, name, sourceType = 'archive') {
   return { resourceKey: `${sourceType}:${sourcePath}`, sourcePath, sourceType, title: name };
 }
 
+test('the newest enabled desktop image settings migrate once and a global reset persists', async t => {
+  const { DEFAULT_ADJUSTMENTS } = require('../dist-electron/shared/readerPreferences.js');
+  const book = resource(os.tmpdir(), 'old.cbz'), newer = resource(os.tmpdir(), 'newer.cbz');
+  const read = (item, updatedAt, brightness) => ({
+    ...progress(item, 1), updatedAt,
+    readerViewState: { fitMode:'fit-window', pageMode:'single', pageDirection:'left-to-right', flow:'horizontal', panorama:false, immersive:false, adjustments:{ enabled:true, brightness } },
+  });
+  const f = await fixture(t, { readingProgress: {
+    [book.resourceKey]: read(book, 100, 125),
+    [newer.resourceKey]: read(newer, 200, 82),
+  } });
+  assert.equal((await f.service.读取应用数据()).settings.readerImageAdjustments.brightness, 82);
+  await f.service.更新设置({ readerImageAdjustments: DEFAULT_ADJUSTMENTS });
+  const reopened = await f.load().读取应用数据();
+  assert.deepEqual(reopened.settings.readerImageAdjustments, DEFAULT_ADJUSTMENTS);
+  assert.equal(reopened.readingProgress[book.resourceKey].readerViewState.adjustments.brightness, 125);
+});
+
 test('desktop startup tabs persist across service restarts and invalid values retain legacy behavior', async t => {
   const { effectiveStartupPage } = require('../dist-electron/shared/startupPage.js');
   const f = await fixture(t, { settings: { showHomePage: false } });

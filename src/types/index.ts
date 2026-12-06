@@ -50,6 +50,7 @@ export interface AppSettings {
   mobileLibraryLayout?: "grid" | "list";
   mobileGridColumns?: number;
   mobileListCoverSize?: number;
+  readerImageAdjustments?: ImageAdjustments;
   mobileImageAdjustments?: ImageAdjustments;
   readerVolumeKeys?: boolean;
   readerVolumeKeysReversed?: boolean;

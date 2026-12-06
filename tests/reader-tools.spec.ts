@@ -8,7 +8,7 @@ async function open(page: Page, options: { count?: number; delay?: number; tall?
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.addInitScript(installMock, { count: options.count ?? 6 });
   await page.addInitScript(({ count = 6, delay = 0, tall = false, large = false }) => {
-    const api = (window as any).omicomic, baseData = api.getAppData;
+    const api = (window as any).omicomic, baseData = api.getAppData, baseUpdate = api.updateSettings;
     const state = JSON.parse(localStorage.getItem('reader-test-state') ?? '{"progress":{},"marks":[]}');
     const persist = () => localStorage.setItem('reader-test-state', JSON.stringify(state));
     const prefs = () => import('/electron/shared/readerPreferences.ts');
@@ -21,7 +21,8 @@ async function open(page: Page, options: { count?: number; delay?: number; tall?
     ctx.putImageData(pixels,0,0); ctx.fillStyle='#8e9dac';ctx.fillRect(100,0,100,100);
     const picture = {url:canvas.toDataURL(),width:canvas.width,height:canvas.height};
     (window as any).__requests=[];
-    api.getAppData = async()=>{const result=await baseData();result.data.readingProgress=state.progress;result.data.bookmarks=state.marks;result.data.settings.readerDefaultFitMode='fit-window';result.data.settings.readerPreloadPages=0;return result;};
+    api.getAppData = async()=>{const result=await baseData();result.data.readingProgress=state.progress;result.data.bookmarks=state.marks;result.data.settings.readerDefaultFitMode='fit-window';result.data.settings.readerPreloadPages=0;result.data.settings.readerImageAdjustments=state.readerImageAdjustments;return result;};
+    api.updateSettings = async(input:any)=>{const result=await baseUpdate(input);if(result.ok&&input.readerImageAdjustments){state.readerImageAdjustments=result.data.readerImageAdjustments;persist();}return result;};
     api.getRecentOpened = async()=>({ok:true,data:Object.values(state.progress).sort((a:any,b:any)=>b.updatedAt-a.updatedAt)});
     api.getReadingProgress = async(key:string)=>({ok:true,data:state.progress[key]??null});
     api.saveReadingProgress = async(input:any)=>{const saved={...input,updatedAt:Date.now(),readerViewState:input.readerViewState??state.progress[input.resourceKey]?.readerViewState};state.progress[input.resourceKey]=saved;persist();(window as any).__saved.push(saved);return {ok:true,data:saved};};

@@ -33,7 +33,7 @@ Windows・macOS・Android の最新版はすべて **1.2.13** です。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.13 の主な更新**：小数の章番号や前編・中編・後編、上・中・下、Part 番号の順に並べられます。内側の圧縮ファイルは 1 個あたり 512 MiB まで対応します。 [更新内容](docs/releases/v1.2.13.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.13 の主な更新**：小数の章番号や前編・中編・後編、上・中・下、Part 番号の順に並べられます。内側の圧縮ファイルは 1 個あたり 512 MiB まで対応します。デスクトップの画面調整はすべての作品に共通です。 [更新内容](docs/releases/v1.2.13.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

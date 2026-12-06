@@ -4,8 +4,8 @@ import { normalizeThemePreferences } from '../shared/colorTheme';
 import { normalizeStartupPage, type StartupPage } from '../shared/startupPage';
 import os from 'node:os';
 import { desktopPerformance, type DesktopPerformanceProfile } from '../shared/desktopPerformance';
-import type { ReaderPreferences, PageSort } from "../shared/readerPreferences";
-import { normalizeReaderPreferences, normalizePageSort, sortReaderPages, pageIdentity, resolvePageIndex, bookmarkMatches, type IdentifiedPage } from "../shared/readerPreferences";
+import type { ImageAdjustments, ReaderPreferences, PageSort } from "../shared/readerPreferences";
+import { normalizeAdjustments, normalizeReaderPreferences, normalizePageSort, sortReaderPages, pageIdentity, resolvePageIndex, bookmarkMatches, type IdentifiedPage } from "../shared/readerPreferences";
 import { app } from "electron";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { promises as 文件系统 } from "node:fs";
@@ -44,6 +44,7 @@ export interface LibraryRoot {
 }
 
 export interface AppSettings {
+  readerImageAdjustments?: ImageAdjustments;
   showHomePage?: boolean;
   startupPage?: StartupPage;
   language?: 'zh-CN' | 'en' | 'ja';
@@ -534,6 +535,7 @@ function 修正设置(输入: unknown): AppSettings {
     readerHideImmersiveProgress: typeof 设置.readerHideImmersiveProgress === "boolean"
       ? 设置.readerHideImmersiveProgress
       : 默认设置.readerHideImmersiveProgress,
+    readerImageAdjustments: 是对象(设置.readerImageAdjustments) ? normalizeAdjustments(设置.readerImageAdjustments) : undefined,
     readerMemoryCacheSizeMb,
     readerPreloadPages,
     readerImageLoadConcurrency,
@@ -1046,6 +1048,16 @@ function 修正应用数据(输入: unknown): OmiComicAppData {
   const bookshelves = 修正书架列表(输入.bookshelves);
   const virtualFolders = 修正虚拟文件夹列表(输入.virtualFolders, bookshelves);
   const settings = 修正设置(输入.settings);
+  if (!settings.readerImageAdjustments) {
+    let latest = -Infinity;
+    for (const progress of Object.values(进度表)) {
+      const adjustments = progress.readerViewState?.adjustments;
+      if (adjustments?.enabled && progress.updatedAt > latest) {
+        latest = progress.updatedAt;
+        settings.readerImageAdjustments = adjustments;
+      }
+    }
+  }
   const removedRecentResourceKeys = 修正标签列表(输入.removedRecentResourceKeys);
   const 已移除最近资源Key集合 = new Set(removedRecentResourceKeys);
 
