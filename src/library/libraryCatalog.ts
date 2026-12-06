@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { withinPath } from '../../electron/services/resourceRecords';
 import type { LibraryCatalog, 目录结果, 文件条目 } from '../types';
 import { recordCatalogDelta } from './catalogSnapshot';
 
@@ -22,7 +23,7 @@ function storeFor(root: string): Store {
   if (!store) {
     store = { records: new Map(), data: empty, listeners: new Set(), consumers: 0, invalid: new Set(), restart: true, epoch: 0, metadata: false, error: '', published: 0, dirty: false, changed: new Map(), removed: new Set() };
     stores.set(root, store);
-    // Eviction is an explicit inactive-root budget. Detaching a consumer never
+    // Eviction is an explicit inactive-catalog budget. Detaching a consumer never
     // clears another library; evicted summaries can be streamed from native disk.
     for (const [path, candidate] of stores) {
       if (stores.size <= 4) break;
@@ -68,8 +69,7 @@ function merge(store: Store, result: LibraryCatalog) {
     else if (!store.notification) store.notification = window.setTimeout(() => { store.notification = undefined; publish(store); }, 100);
   }
 }
-export function observeLibraryDirectory(root: string, directory: 目录结果) {
-  const store = storeFor(root);
+function observeDirectory(store: Store, directory: 目录结果) {
   const folder: 文件条目 = { id: directory.path, path: directory.path, name: directory.path.split(/[\\/]/).filter(Boolean).at(-1) ?? directory.path,
     type: 'folder', extension: '', containsImages: directory.items.some(item => item.type === 'image') };
   const live = new Set(directory.items.filter(item => ['folder','archive','pdf','epub','mobi'].includes(item.type)).map(item => canonical(item.path)));
@@ -79,6 +79,12 @@ export function observeLibraryDirectory(root: string, directory: 目录结果) {
     return canonical(item.path).startsWith(parent) && !relative.includes('/') && !live.has(canonical(item.path));
   }).map(item => item.path);
   merge(store, { ...store.data, items: [folder, ...directory.items], removedPaths });
+}
+export function observeLibraryDirectory(root: string, directory: 目录结果) {
+  const store = storeFor(root);
+  observeDirectory(store, directory);
+  const scoped = stores.get(directory.path);
+  if (scoped && scoped !== store) observeDirectory(scoped, directory);
 }
 export function cancelLibraryCatalog(root?: string) {
   // A departing search consumer does not own the shared discovery task.
@@ -101,8 +107,13 @@ export function excludeLibraryCatalogPaths(paths: string[]) {
 }
 export function invalidateLibraryCatalog(root?: string, directories?: string[]) {
   for (const [path, store] of stores) {
-    if (root && path !== root) continue;
-    for (const directory of directories ?? [path]) store.invalid.add(directory);
+    if (root && !withinPath(path, root)) continue;
+    const affected = (directories ?? [path]).flatMap(directory => {
+      if (withinPath(directory, path)) return [directory];
+      return withinPath(path, directory) ? [path] : [];
+    });
+    if (!affected.length) continue;
+    for (const directory of affected) store.invalid.add(directory);
     store.data = { ...store.data, complete: false }; store.error = '';
     for (const listener of store.listeners) listener();
     if (store.consumers) void run(path, store);
@@ -140,7 +151,7 @@ async function run(root: string, store: Store, explicit = false): Promise<Librar
 export async function loadLibraryCatalog(root: string, _booksOnly = false): Promise<LibraryCatalog> {
   initialize(); return run(root, storeFor(root), true);
 }
-export function useLibraryCatalog(root: string | null, enabled: boolean, metadata = false) {
+export function useLibraryCatalog(root: string | null, enabled: boolean, metadata = false, seed?: 目录结果) {
   const [, update] = useState(0);
   useEffect(() => {
     initialize(); if (!root) return;
@@ -153,6 +164,7 @@ export function useLibraryCatalog(root: string | null, enabled: boolean, metadat
     store.listeners.add(changed);
     if (enabled) {
       store.consumers++;
+      if (seed?.path === root && !store.records.size && !store.data.complete) observeDirectory(store, seed);
       // Refresh stale summaries when entering a search, never periodically
       // while the user is paging through an already displayed result session.
       revalidate();
@@ -160,7 +172,7 @@ export function useLibraryCatalog(root: string | null, enabled: boolean, metadat
       void run(root, store);
     }
     return () => { store.listeners.delete(changed); if (enabled) store.consumers--; };
-  }, [root, enabled, metadata]);
+  }, [root, enabled, metadata, seed]);
   const store = root ? storeFor(root) : null;
   return { ...(store?.data ?? empty), loading: !!enabled && !store?.data.complete && !store?.error, error: store?.error || (store?.data.skipped ? '部分目录读取失败，已发现结果仍可用。' : '') };
 }

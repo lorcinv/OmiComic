@@ -85,3 +85,46 @@ test('an explicit full rebuild checks directories outside the bounded hot cache'
   const reads=catalogMetrics.readdir;const rebuilt=await scanLibraryCatalog(library,library,true);
   assert.ok(rebuilt.items.some(item=>item.path===added));assert.equal(catalogMetrics.readdir-reads,73);
 });
+
+test('a scoped native inventory reads only its subtree and reuses those directory blocks for wider scopes', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'omi-catalog-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  configureLibraryCatalog(path.join(root, 'derived'));
+  const library = path.join(root, 'library');
+  const one = path.join(library, '1'), two = path.join(one, '2'), three = path.join(two, '3');
+  const outsideOne = path.join(library, '10'), outsideTwo = path.join(one, '20'), empty = path.join(one, 'empty');
+  const book = directory => path.join(directory, 'book.cbz');
+  for (const directory of [library, one, two, three, outsideOne, outsideTwo, empty]) {
+    await fs.mkdir(directory);
+    if (directory !== empty) await fs.writeFile(book(directory), 'metadata only');
+  }
+  await fs.writeFile(path.join(three, 'page.png'), 'metadata only');
+
+  async function candidates(directory) {
+    const before = { ...catalogMetrics };
+    let batch = await scanLibraryCatalogBatch(directory, library, { restart: true });
+    const items = new Map();
+    while (true) {
+      for (const item of batch.items) {
+        assert.ok(item.path === directory || item.path.startsWith(directory + path.sep), item.path);
+        items.set(item.path, { ...items.get(item.path), ...item });
+      }
+      if (batch.complete) break;
+      batch = await scanLibraryCatalogBatch(directory, library);
+    }
+    assert.equal(catalogMetrics.stat - before.stat, 0);
+    return { entries: [...items.values()].filter(item => item.type === 'archive' || item.containsImages).map(item => item.path).sort(),
+      reads: catalogMetrics.readdir - before.readdir, hits: catalogMetrics.hotHits - before.hotHits };
+  }
+
+  assert.deepEqual(await candidates(two), { entries: [book(two), three, book(three)].sort(), reads: 2, hits: 0 });
+  assert.deepEqual(await candidates(two), { entries: [book(two), three, book(three)].sort(), reads: 0, hits: 2 });
+  assert.deepEqual(await candidates(three), { entries: [three, book(three)].sort(), reads: 0, hits: 1 });
+  assert.deepEqual(await candidates(empty), { entries: [], reads: 1, hits: 0 });
+  const oneBooks = [book(one), book(two), three, book(three), book(outsideTwo)];
+  assert.deepEqual(await candidates(one), { entries: oneBooks.sort(), reads: 2, hits: 3 });
+  assert.deepEqual(await candidates(library), { entries: [...oneBooks, book(library), book(outsideOne)].sort(), reads: 2, hits: 5 });
+  const reads = catalogMetrics.readdir;
+  await scanLibraryCatalog(library, library, true);
+  assert.equal(catalogMetrics.readdir - reads, 7);
+});

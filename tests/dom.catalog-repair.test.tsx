@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { useLibraryCatalog, cancelLibraryCatalog, observeLibraryDirectory } from '../src/library/libraryCatalog';
+import { useLibraryCatalog, cancelLibraryCatalog, invalidateLibraryCatalog, observeLibraryDirectory } from '../src/library/libraryCatalog';
 import { useRandomBrowse } from '../src/hooks/useRandomBrowse';
 import { useLibraryQuery } from '../src/hooks/useLibraryQuery';
 import { installMock } from './mock';
@@ -47,6 +47,22 @@ describe('shared discovery and query generations', () => {
     const again = renderHook(() => useLibraryCatalog('/other-1142', true));
     expect(again.result.current.items[0].path).toBe('/other-1142/0');
     expect(scan.mock.calls.filter(([root]) => root === '/other-1142')).toHaveLength(1);
+  });
+  it('invalidates scoped catalogs along directory boundaries without restarting a prefix sibling', async () => {
+    installMock({count: 0});
+    const root = 'C:\\Scoped', child = `${root}\\2`, sibling = `${root}\\20`;
+    const scan = vi.spyOn(window.omicomic, 'scanLibrary').mockImplementation(async path => ({
+      ok: true, data: { items: [file(path, 'Book.cbz')], directories: 1, skipped: 0, scannedAt: Date.now(), complete: true },
+    }));
+    const view = renderHook(() => [useLibraryCatalog(root, true), useLibraryCatalog(child, true), useLibraryCatalog(sibling, true)]);
+    await waitFor(() => expect(view.result.current.every(catalog => catalog.complete)).toBe(true));
+    scan.mockClear();
+
+    act(() => invalidateLibraryCatalog(root, ['c:/scoped/2/child']));
+    await waitFor(() => expect(view.result.current.every(catalog => catalog.complete)).toBe(true));
+    expect(scan.mock.calls.map(([path, , , options]) => [path, options?.invalidatePaths])).toEqual([
+      [root, ['c:/scoped/2/child']], [child, ['c:/scoped/2/child']],
+    ]);
   });
   it('keeps a random prefix through capacity changes and ignores discoveries until redraw', () => {
     const items = Array.from({length:100},(_,id) => ({id:String(id)}));

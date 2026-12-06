@@ -1,22 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { secureRandomIndex } from '../library/randomBrowse';
 type Order = { keys: string[]; ids: Uint32Array; selected: number; drawn: Map<string, unknown> };
 function newOrder<T>(items: T[], key: (item: T) => string): Order {
   const keys = [...new Set(items.map(key))];
   return { keys, ids: Uint32Array.from({ length: keys.length }, (_, index) => index), selected: 0, drawn: new Map() };
 }
-export function useRandomBrowse(scope: string | null, count: number, filter = '') {
+export function useRandomBrowse(scope: string | null, count: number, filter = '', candidateScope = scope) {
   const [session, setSession] = useState<{ scope: string; revision: number } | null>(null);
   const order = useRef<{ signature: string; value: Order } | null>(null);
-  const rejected = useRef(new Set<string>());
+  const rejected = useMemo(() => new Set<string>(), [scope, candidateScope]);
   const [selectionRevision, setSelectionRevision] = useState(0);
   const active = !!scope && session?.scope === scope;
-  const signature = JSON.stringify([scope, session?.revision, filter]);
-  function stop() { order.current = null; rejected.current.clear(); setSession(null); }
+  // Folder navigation starts a fresh order within the active library session.
+  const signature = JSON.stringify([scope, candidateScope, session?.revision, filter]);
+  function stop() { order.current = null; rejected.clear(); setSession(null); }
   function redraw() {
     if (!scope) return;
     order.current = null;
-    rejected.current.clear();
+    rejected.clear();
     setSession(old => ({ scope, revision: (old?.revision ?? 0) + 1 }));
   }
   useEffect(() => { stop(); }, [scope]);
@@ -27,7 +28,7 @@ export function useRandomBrowse(scope: string | null, count: number, filter = ''
     }
     const eligible = (item: T) => {
       const source = item as { path?: string; sourcePath?: string };
-      return !rejected.current.has(source.path ?? source.sourcePath ?? key(item));
+      return !rejected.has(source.path ?? source.sourcePath ?? key(item));
     };
     const value = order.current.value, available = new Map(items.filter(eligible).map(item => [key(item), item]));
     // Replacement queries also publish partial arrays, which may temporarily
@@ -63,8 +64,8 @@ export function useRandomBrowse(scope: string | null, count: number, filter = ''
   }
   return { active, busy: false, scanned: 0, revision: active ? session!.revision : 0, selectionRevision,
     rejectPath: (path: string) => {
-      if (!active || rejected.current.has(path) || rejected.current.size >= 4) return;
-      rejected.current.add(path); setSelectionRevision(value => value + 1);
+      if (!active || rejected.has(path) || rejected.size >= 4) return;
+      rejected.add(path); setSelectionRevision(value => value + 1);
     },
     toggle: () => active ? stop() : redraw(), stop, redraw, select,
     capture: () => ({ session, order: order.current }),

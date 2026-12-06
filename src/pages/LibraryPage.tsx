@@ -1064,20 +1064,24 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [数据已加载, 设置数据已加载] = useState(false);
   const [当前视图, 设置当前视图] = useState<资源库视图>(initialView === 'temporary' ? 'recent' : initialView);
   const [导航会话, 设置导航会话] = useState(0);
-  const 当前随机范围 = 当前视图 === "directory" ? 当前根目录 ? `directory:${当前根目录}` : null
+  const 随机目录 = 当前视图 === "directory" ? 当前目录?.path ?? null : null;
+  const 当前随机范围 = 当前视图 === "directory" ? 当前根目录 && 随机目录 ? `directory:${当前根目录}` : null
     : 当前视图 === "favorites" || 当前视图 === "bookmarks" ? 当前视图 : null;
   const 随机浏览 = useRandomBrowse(当前随机范围, 手机布局 ? 手机每页数量 : 每页数量,
-    JSON.stringify([搜索内容, 收藏搜索内容, 书签搜索内容, 已选标签列表, 搜索模式, 空格分隔搜索条件]));
+    JSON.stringify([搜索内容, 收藏搜索内容, 书签搜索内容, 已选标签列表, 搜索模式, 空格分隔搜索条件]), 随机目录);
   const 随机模式 = 随机浏览.active;
-  const 浏览排序选项: readonly GlassSelectOption<排序方式 | 'random'>[] = 当前随机范围 ? [...排序方式选项, { value: 'random', label: '随机排序' }] : 排序方式选项;
+  const 随机目录切换中 = 当前视图 === "directory" && 正在读取;
+  const 浏览排序选项: readonly GlassSelectOption<排序方式 | 'random'>[] = 当前随机范围
+    ? [...排序方式选项, { value: 'random', label: '随机排序', disabled: 随机目录切换中 }] : 排序方式选项;
   function 应用浏览排序(value: 排序方式 | 'random') {
-    if (value === 'random') { if (!随机模式) 随机浏览.toggle(); return; }
+    if (value === 'random') { if (!随机模式 && !随机目录切换中) 随机浏览.toggle(); return; }
     随机浏览.stop(); 设置排序(value); 保存界面设置({ sortMode: value }); 回到第一页();
   }
   const 目录穿透搜索 = 当前视图 === "directory" && Boolean(搜索内容.trim() || 已选标签列表.length);
-  const 全库索引 = useLibraryCatalog(当前根目录, 当前视图 === "directory" && (目录穿透搜索 || 随机模式) && isActive && !正在打开资源路径 && !backgroundPaused,
-    !随机模式 && 排序.startsWith('time-'));
   useEffect(() => { if (当前根目录 && 当前目录) observeLibraryDirectory(当前根目录, 当前目录); }, [当前根目录, 当前目录]);
+  const 目录索引范围 = 随机模式 && 当前视图 === "directory" ? 随机目录 : 当前根目录;
+  const 目录索引 = useLibraryCatalog(目录索引范围, 当前视图 === "directory" && (目录穿透搜索 || 随机模式) && isActive && !正在打开资源路径 && !backgroundPaused,
+    !随机模式 && 排序.startsWith('time-'), 目录索引范围 !== 当前根目录 ? 当前目录 ?? undefined : undefined);
   const 搜索返回会话 = useRef<{ entrance: string; root: string; directory: 目录结果; query: string; tags: string[];
     sort: 排序方式; searchOpen: boolean; scrollTop: number; history: 历史状态; random: ReturnType<typeof 随机浏览.capture> } | null>(null);
   useEffect(() => { if (当前视图 !== 'directory') 搜索返回会话.current = null; }, [当前视图]);
@@ -1630,8 +1634,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   }, [虚拟文件夹列表]);
 
   const 目录查询签名 = JSON.stringify([导航会话, 当前根目录, 当前目录?.path, 搜索内容, 已选标签列表, 搜索模式, 空格分隔搜索条件, 排序, 文件夹优先, 隐藏已加入书架资源, 随机模式]);
-  const 目录查询来源 = useMemo(() => ((目录穿透搜索 || 随机模式) ? 全库索引.items : 当前目录?.items ?? []).filter(file=>!空目录.isHidden(file)),
-    [目录穿透搜索, 随机模式, 全库索引.items, 当前目录, 空目录.isHidden]);
+  const 目录查询来源 = useMemo(() => ((目录穿透搜索 || 随机模式) ? 目录索引.items : 当前目录?.items ?? []).filter(file=>!空目录.isHidden(file)),
+    [目录穿透搜索, 随机模式, 目录索引.items, 当前目录, 空目录.isHidden]);
   const 目录查询条件 = useMemo(() => (文件: 文件条目) => {
     if (!['folder','image','archive','pdf','epub','mobi'].includes(文件.type)) return false;
     if ((目录穿透搜索 || 随机模式) && 文件.path === 当前根目录 && !文件.containsImages) return false;
@@ -1653,7 +1657,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   } : undefined, [目录穿透搜索, 随机模式]);
   const 目录查询结果 = useLibraryQueryResult(目录查询来源, 目录查询条件, 目录比较, 目录查询签名, 稳定搜索选项);
   const 目录匹配项目 = 目录查询结果.items;
-  const 随机候选已完整 = 目录查询结果.complete && 全库索引.complete;
+  const 随机候选已完整 = 目录查询结果.complete && 目录索引.complete;
   const 筛选排序后项目 = useMemo(() => 随机模式 && 当前视图 === 'directory' ? 随机浏览.select(目录匹配项目, item => item.path, 随机候选已完整) : 目录匹配项目,
     [目录匹配项目, 随机候选已完整, 随机模式, 随机浏览.revision, 随机浏览.selectionRevision, 手机每页数量, 每页数量]);
 
@@ -7724,7 +7728,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         <label className="mobile-option-row"><span>{t("网格列数 ")}<b>{手机基础列数}</b></span><input aria-label={t("网格列数")} type="range" min="2" max="6" step="1" value={手机基础列数} onChange={event => 保存界面设置(patchMobileDisplay(界面设置快照.current, 手机显示范围, {columns:Number(event.target.value)}))} /></label>
         {手机自适应.wide && <small className="mobile-adaptive-hint">{t("宽屏自动适配")} · {手机列数} {t("列")}</small>}
         <label className="mobile-option-row"><span>{t("列表封面尺寸 ")}<b>{手机封面尺寸}</b></span><input aria-label={t("列表封面尺寸")} type="range" min="64" max="132" step="4" value={手机封面尺寸} onChange={event => 保存界面设置(patchMobileDisplay(界面设置快照.current, 手机显示范围, {coverSize:Number(event.target.value)}))} /></label>
-        <div className="mobile-option-row mobile-sort-row"><span>{t("排序")}</span><GlassSelect value={随机模式 ? 'random' : 排序} options={uiOptions(浏览排序选项)} ariaLabel={t("资源库默认排序")} onChange={应用浏览排序} />{当前随机范围 && <RandomBrowseToggle active={随机模式} onChange={随机浏览.toggle}/>}</div>
+        <div className="mobile-option-row mobile-sort-row"><span>{t("排序")}</span><GlassSelect value={随机模式 ? 'random' : 排序} options={uiOptions(浏览排序选项)} ariaLabel={t("资源库默认排序")} onChange={应用浏览排序} />{当前随机范围 && <RandomBrowseToggle active={随机模式} onChange={随机浏览.toggle} disabled={随机目录切换中}/>}</div>
         <div className="mobile-display-actions">
         <button className="mobile-settings-link" disabled={正在读取 || 正在检查全局无效资源} onClick={() => { 设置手机显示选项(false); void 处理刷新按钮(); }}>{t("刷新资源库 ")}<MobileIcon name="refresh"/></button>
         {移除索引数量 > 0 && <button className="mobile-settings-link" onClick={async () => { const result = await window.omicomic.restoreResourceIndex(); if (result.ok) { await 同步文件操作(result.data); 设置手机显示选项(false); } else 设置错误信息(result.error.message); }}>{t("恢复文件索引 (")}{移除索引数量})</button>}
@@ -8004,11 +8008,11 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         </div>}
         {资源信息目标 ? 渲染资源详情工作区() : <>
         <div className="library-body">
-          {当前视图 === 'directory' && (目录穿透搜索 || 随机模式) && 全库索引.error && <div className="library-opening-status" role="status">{全库索引.error}</div>}
-          {随机模式 && 当前分页项目总数 === 0 ? <div className="empty-library compact-empty" role="status" aria-busy={全库索引.loading}>
+          {当前视图 === 'directory' && (目录穿透搜索 || 随机模式) && 目录索引.error && <div className="library-opening-status" role="status">{目录索引.error}</div>}
+          {随机模式 && 当前分页项目总数 === 0 ? <div className="empty-library compact-empty" role="status" aria-busy={目录索引.loading}>
             <div className="empty-illustration" aria-hidden="true"><RandomRefreshIcon/></div>
-            <h2>{t(全库索引.loading && 当前视图 === 'directory' ? "正在补全资源清单…" : "暂无可随机阅读的资源")}</h2>
-            <p>{全库索引.loading && 当前视图 === 'directory' ? t("发现漫画后立即显示，完整范围会继续补全。") : t("切换资源库或添加资源后再试。")}</p>
+            <h2>{t(目录索引.loading && 当前视图 === 'directory' ? "正在补全资源清单…" : "暂无可随机阅读的资源")}</h2>
+            <p>{目录索引.loading && 当前视图 === 'directory' ? t("发现漫画后立即显示，完整范围会继续补全。") : t("切换资源库或添加资源后再试。")}</p>
           </div> : 正在显示最近打开 ? (
             最近打开卡片项目.length === 0 ? (
               <div className="empty-library compact-empty">
@@ -8835,8 +8839,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                 </div>
               </div>
             )
-          ) : 目录穿透搜索 && 筛选排序后项目.length === 0 && (全库索引.loading || 全库索引.error) ? (
-            <div className="empty-library compact-empty" role="status"><div className="empty-illustration" aria-hidden="true"><AppIcon name="search"/></div><h2>{t(全库索引.error || "正在搜索资源库…")}</h2><p>{t("搜索范围包括当前资源库的全部子目录。")}</p></div>
+          ) : 目录穿透搜索 && 筛选排序后项目.length === 0 && (目录索引.loading || 目录索引.error) ? (
+            <div className="empty-library compact-empty" role="status"><div className="empty-illustration" aria-hidden="true"><AppIcon name="search"/></div><h2>{t(目录索引.error || "正在搜索资源库…")}</h2><p>{t("搜索范围包括当前资源库的全部子目录。")}</p></div>
           ) : 正在读取 && (!手机布局 || !当前目录) ? (
             手机布局 ? null : <div className="empty-library compact-empty">
               <div className="loading-mark" aria-hidden="true">…</div>
@@ -9020,8 +9024,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                 <span aria-hidden="true">＋</span>{t("添加目录")}</button>
             )}
             {!手机布局 && 当前随机范围 && <div className="random-browse-actions">
-              <RandomBrowseToggle active={随机模式} onChange={随机浏览.toggle}/>
-              {随机模式 && <button type="button" className="random-redraw-button" aria-label={t("重随机")} title={t("重随机")} disabled={随机浏览.busy} onClick={() => void 随机浏览.redraw()}><RandomRefreshIcon busy={随机浏览.busy}/></button>}
+              <RandomBrowseToggle active={随机模式} onChange={随机浏览.toggle} disabled={随机目录切换中}/>
+              {随机模式 && <button type="button" className="random-redraw-button" aria-label={t("重随机")} title={t("重随机")} disabled={随机浏览.busy || 随机目录切换中} onClick={() => void 随机浏览.redraw()}><RandomRefreshIcon busy={随机浏览.busy}/></button>}
             </div>}
             {当前视图 === "directory" && (
               <div className="root-library-dropdown" ref={根目录下拉容器}>
@@ -9092,7 +9096,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
               </div>
             )}
           </div>
-          {手机布局 && 随机模式 && !手机操作目标 && !手机书架管理 && <nav className="mobile-page-pill is-random-pager" aria-label={t("随机阅读")}><button type="button" aria-label={t("重随机")} title={t("重随机")} disabled={随机浏览.busy} onClick={() => void 随机浏览.redraw()}>{t("重随机")}</button></nav>}
+          {手机布局 && 随机模式 && !手机操作目标 && !手机书架管理 && <nav className="mobile-page-pill is-random-pager" aria-label={t("随机阅读")}><button type="button" aria-label={t("重随机")} title={t("重随机")} disabled={随机浏览.busy || 随机目录切换中} onClick={() => void 随机浏览.redraw()}>{t("重随机")}</button></nav>}
           {手机布局 && 是否显示分页 && !手机操作目标 && !手机书架管理 && <MobilePagePager current={安全当前页} total={总页数} onPage={跳转页码}/>}
           {!手机布局 && 是否显示分页 && (
             <div className="pagination-bar" aria-label={t("分页")}>
