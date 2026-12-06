@@ -113,14 +113,14 @@ test('18.2 MP / >12 MiB archive cover keeps priority over a smaller later page a
   const data = image(3500, 5200, 13 * 1024 * 1024);
   const reads = [];
   const service = serviceWith({
-    读取压缩包图片列表: async () => [{virtualPath:'001-cover.png',size:data.length},{virtualPath:'002.png',size:100}],
+    读取压缩包图片列表: async () => [{virtualPath:'001.png',size:data.length},{virtualPath:'002-cover.png',size:100}],
     读取压缩包单张图片: async (_file, name, limit) => { reads.push(name); assert.ok(limit >= data.length); return data; },
   }, decoder());
   assert.equal((await service.获取缩略图({path:file,type:'archive'})).url, 'resized:242x360');
-  assert.deepEqual(reads, ['001-cover.png']);
+  assert.deepEqual(reads, ['001.png']);
 });
 
-test('broken small candidate falls back to a readable large scan; oversized surfaces never decode', async t => {
+test('an unreadable first archive page shows a placeholder instead of another page', async t => {
   const file = await source(t);
   let decoded = 0;
   const reads = [];
@@ -134,8 +134,8 @@ test('broken small candidate falls back to a readable large scan; oversized surf
       return name === '001.png' ? image(8192,8192) : name === '002.png' ? Buffer.from('bad image') : image(3500,5200);
     },
   }, decoder(() => decoded++));
-  assert.equal((await service.获取缩略图({path:file,type:'archive'})).url, 'resized:242x360');
-  assert.deepEqual(reads,['001.png','002.png','003.png']); assert.equal(decoded,1);
+  assert.equal((await service.获取缩略图({path:file,type:'archive'})).url, null);
+  assert.deepEqual(reads,['001.png']); assert.equal(decoded,0);
 });
 
 test('concurrent cover requests share decoding; transient empty result is not cached', async t => {

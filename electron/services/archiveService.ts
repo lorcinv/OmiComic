@@ -1,6 +1,7 @@
 import yauzl from "yauzl";
 import path from "node:path";
 import { createReadStream, createWriteStream, promises as fs } from "node:fs";
+import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -9,7 +10,7 @@ import { ARCHIVE_LIMITS, createEntryGuard, failLimit, isImage, normalizeArchiveE
 import { copySevenZip, listSevenZip, readSevenZip } from "./archiveSevenZip";
 import { isNestedArchive, nestedVirtualPath, withNestedArchive } from './nestedArchiveCache';
 import { foregroundWork } from './foregroundWork';
-import { compareComicPagePaths } from '../shared/comicPageSort';
+import { compareComicPagePaths, firstComicArchivePage, type ComicArchivePage } from '../shared/comicPageSort';
 export { 压缩包服务错误, type 压缩包错误代码 } from "./archiveSafety";
 export type 压缩包图片条目 = ArchiveEntry;
 export const 压缩包单张图片最大字节数 = ARCHIVE_LIMITS.imageBytes;
@@ -49,7 +50,37 @@ const sourceFile = (source: ArchiveSource) => typeof source === 'string' ? sourc
 const sourceId = (source: ArchiveSource) => typeof source === 'string' ? source : JSON.stringify([source.file, source.offset, source.length]);
 
 class ZipRangeReader extends yauzl.RandomAccessReader {
-  constructor(private readonly slice: ZipSlice) { super(); }
+  private block?: { start: number; bytes: Buffer };
+  constructor(private readonly slice: ZipSlice, private readonly handle: FileHandle) { super(); }
+
+  override read(buffer: Buffer, offset: number, length: number, position: number, done: (err: Error | null) => void) {
+    void this.readMetadata(buffer, offset, length, position).then(() => done(null), error => done(error));
+  }
+
+  private async readMetadata(target: Buffer, offset: number, length: number, position: number) {
+    if (position < 0 || position > this.slice.length - length) throw new Error('Invalid nested ZIP range');
+    let block = this.block;
+    if (!block || position < block.start || position + length > block.start + block.bytes.length) {
+      // ZIP's end record and central directory usually share this small window.
+      // Reusing it avoids opening a new file stream for every entry header.
+      const start = Math.min(position, Math.max(0, this.slice.length - 128 * 1024));
+      const bytes = Buffer.allocUnsafe(Math.min(this.slice.length - start, Math.max(128 * 1024, position - start + length)));
+      let read = 0;
+      while (read < bytes.length) {
+        const result = await this.handle.read(bytes, read, bytes.length - read, this.slice.offset + start + read);
+        if (!result.bytesRead) throw new Error('Unexpected EOF in nested ZIP');
+        read += result.bytesRead;
+      }
+      block = this.block = { start, bytes };
+    }
+    block.bytes.copy(target, offset, position - block.start, position - block.start + length);
+  }
+
+  override close(done: (err: Error | null) => void) {
+    this.block = undefined;
+    void this.handle.close().then(() => done(null), error => done(error));
+  }
+
   _readStreamForRange(start: number, end: number) {
     const { file, offset, length } = this.slice;
     if (start < 0 || end > length || end <= start) throw new Error('Invalid nested ZIP range');
@@ -68,7 +99,9 @@ function format(file: ArchiveSource): "zip" | "rar" | "7z" {
 async function openZip(file: ArchiveSource) {
   const options = { autoClose: true, decodeStrings: true, validateEntrySizes: true, strictFileNames: false };
   if (typeof file === 'string') return yauzl.openPromise(file, options);
-  return yauzl.fromRandomAccessReaderPromise(new ZipRangeReader(file), file.length, options);
+  const handle = await fs.open(file.file, 'r');
+  try { return await yauzl.fromRandomAccessReaderPromise(new ZipRangeReader(file, handle), file.length, options); }
+  catch (error) { await handle.close(); throw error; }
 }
 function checkZip(entry: yauzl.Entry, guard: ReturnType<typeof createEntryGuard>) {
   guard({ virtualPath: entry.fileName, size: entry.uncompressedSize }, entry.compressedSize);
@@ -268,22 +301,19 @@ async function list(file: ArchiveSource, depth = 0, priority: Priority = 'backgr
 export async function 读取压缩包图片列表(file: string): Promise<ArchiveEntry[]> {
   try { return await bounded(() => list(file, 0, 'foreground'), 'foreground', format(file) !== 'zip'); } catch (error) { throw normalizeArchiveError(error); }
 }
-async function coverCandidates(file: ArchiveSource, depth = 0): Promise<ArchiveEntry[]> {
-  const raw = await rawList(file), direct = raw.filter(entry => isImage(entry.virtualPath)).sort(compareEntries);
-  if (direct.length) return direct;
-  if (depth >= 3) return [];
-  let failures = 0, attempts = 0;
-  for (const entry of raw.filter(entry => isNestedArchive(entry.virtualPath)).sort(compareEntries)) {
-    if (++attempts > 4) break;
-    try {
-      const inner = await withArchiveChild(file, entry, child => coverCandidates(child, depth + 1), 'background');
-      if (inner.length) return inner.map(page => {
-        const chain = [entry.virtualPath, ...(page.archiveChain ?? [page.virtualPath])];
-        return { ...page, virtualPath: nestedVirtualPath(chain), archiveChain: chain };
-      });
-    } catch (error) { if (++failures >= 4) throw error; }
-  }
-  return [];
+async function firstArchivePage(file: ArchiveSource, depth = 0): Promise<ComicArchivePage<ArchiveEntry> | undefined> {
+  return firstComicArchivePage(await rawList(file), entry => entry.virtualPath, entry => {
+    if (depth >= 3) throw new 压缩包服务错误('ARCHIVE_LIMIT_EXCEEDED', '压缩包嵌套超过 3 层，请解压一层后打开。');
+    return withArchiveChild(file, entry, child => firstArchivePage(child, depth + 1), 'background');
+  });
+}
+
+async function coverCandidates(file: string): Promise<ArchiveEntry[]> {
+  const saved = cache.get(file);
+  if (saved?.signature === statSignature(await fs.stat(file))) return saved.entries.slice(0, 1);
+  const first = await firstArchivePage(file);
+  if (!first) return [];
+  return [first.chain.length === 1 ? first.entry : { ...first.entry, virtualPath: nestedVirtualPath(first.chain), archiveChain: first.chain }];
 }
 export async function 读取压缩包封面列表(file: string): Promise<ArchiveEntry[]> {
   try { return await bounded(() => coverCandidates(file), 'background', format(file) !== 'zip'); } catch (error) { throw normalizeArchiveError(error); }

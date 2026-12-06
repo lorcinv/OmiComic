@@ -19,21 +19,21 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-Windows・macOS・Android の最新版はすべて **1.2.14** です。
+Windows・macOS・Android の最新版はすべて **1.2.15** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-Setup-1.2.14-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-Portable-1.2.14-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.14 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-1.2.14-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-1.2.14-mac-arm64.zip) |
-| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-1.2.14-mac-x64.zip) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-Setup-1.2.15-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-Portable-1.2.15-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.15 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-1.2.15-android.apk) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-1.2.15-mac-arm64.zip) |
+| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-1.2.15-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
 - **Android**：APK をインストールすると、そのまま上書き更新できます。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.14 の主な更新**　高解像度画像のシャープ化で細部がぼやける問題と、Android のフォルダー表紙の順序を修正しました。入れ子の ZIP もより速く開けます。 [更新内容](docs/releases/v1.2.14.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.15 の主な更新**　エクスプローラーから漫画を開くとホーム画面を経由せず、入れ子の ZIP をより速く開けます。圧縮ファイルの表紙はリーダーの最初のページに揃えました。 [更新内容](docs/releases/v1.2.15.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

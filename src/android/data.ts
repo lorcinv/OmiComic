@@ -10,8 +10,12 @@ import { mobileTypography } from '../../electron/shared/desktopTypography';
 import { normalizeThemePreferences } from '../../electron/shared/colorTheme';
 import { normalizeStartupPage } from '../../electron/shared/startupPage';
 import { compareDirectoryNames } from '../library/directoryOrder';
+import { firstComicArchivePage, type ComicArchivePage } from '../../electron/shared/comicPageSort';
 
-type AndroidThumbnail = 缩略图结果 & { coverCandidates?: string[]; coverCandidatesAreImages?: boolean; coverSelection?: string };
+type AndroidThumbnail = 缩略图结果 & {
+  coverCandidates?: string[]; coverCandidatesAreImages?: boolean; coverSelection?: string;
+  archiveCoverPath?: string; archiveCoverVersion?: string;
+};
 
 const defaults: AppSettings = {
   showHomePage: true,
@@ -275,15 +279,29 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     }),
     getPageImage: input=>call("getPageImage",input),
     getThumbnail: async input=>{
-      const result = await call<AndroidThumbnail>('getThumbnail', input);
-      if (!result.ok || !result.data.coverCandidates?.length) return result;
-      const { coverCandidates, coverCandidatesAreImages, coverSelection } = result.data;
-      const coverName = coverCandidatesAreImages
-        ? sortReaderPages(coverCandidates.map((name, index) => ({ name, index, type: 'folder-image', sourcePath: input.path })), 'name-asc')[0].name
-        : coverCandidates.sort(compareDirectoryNames)[0];
-      const selected = await call<AndroidThumbnail>('getThumbnail', { ...input, coverName, coverSelection });
-      // A refresh can replace a scan while its selection is crossing the bridge.
-      return selected.ok && selected.data.coverCandidates ? ok({ url: null, pending: true }) : selected;
+      let result = await call<AndroidThumbnail>('getThumbnail', input);
+      if (result.ok && result.data.coverCandidates?.length) {
+        const { coverCandidates, coverCandidatesAreImages, coverSelection } = result.data;
+        const coverName = coverCandidatesAreImages
+          ? sortReaderPages(coverCandidates.map((name, index) => ({ name, index, type: 'folder-image', sourcePath: input.path })), 'name-asc')[0].name
+          : coverCandidates.sort(compareDirectoryNames)[0];
+        result = await call<AndroidThumbnail>('getThumbnail', { ...input, coverName, coverSelection });
+        // A refresh can replace a scan while its selection is crossing the bridge.
+        if (result.ok && result.data.coverCandidates) return ok({ url: null, pending: true });
+      }
+      if (!result.ok || !result.data.archiveCoverPath) return result;
+
+      const { archiveCoverPath: path, archiveCoverVersion, ...metadata } = result.data;
+      const findCover = async (archiveCoverChain: string[]): Promise<ComicArchivePage<string> | undefined> => {
+        const level = await native<{ entries: string[] }>('getThumbnail', { path, archiveCoverVersion, archiveCoverChain });
+        return firstComicArchivePage(level.entries, name => name, child => findCover([...archiveCoverChain, child]));
+      };
+      try {
+        const first = await findCover([]);
+        if (!first) return ok(metadata);
+        const cover = await native<{ url: string }>('getThumbnail', { path, archiveCoverVersion, archiveCoverChain: first.chain, selectArchiveCover: true });
+        return ok({ ...metadata, url: cover.url });
+      } catch (error) { return failure(error); }
     },
     refreshThumbnails: ()=>call("refreshThumbnails"),
     getReadablePageCount: input=>call("getReadablePageCount",input),
@@ -315,8 +333,9 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
       return incoming.data?openExternalPath(incoming.data):ok(null);
     },
     onExternalOpen: callback=>{
-      listeners.add(callback);window.addEventListener('omi-external-open',callback);
-      return()=>{listeners.delete(callback);window.removeEventListener('omi-external-open',callback);};
+      const listener = () => callback();
+      listeners.add(listener);window.addEventListener('omi-external-open',listener);
+      return()=>{listeners.delete(listener);window.removeEventListener('omi-external-open',listener);};
     },
     chooseExternalFiles: async()=>{
       const result=await call<string|null>("chooseFile");if(!result.ok)return result;if(!result.data)return ok(null);

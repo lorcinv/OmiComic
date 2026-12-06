@@ -21,7 +21,8 @@ import { cancelMobileNavigation, mobileNavigate, mobileNavigationEpoch, observeM
 import type { AppSettings, OmiComicAppData, ReadingProgress, 操作结果, 阅读打开上下文, 阅读资源结果, 页面名称 } from "./types";
 import "./styles/pageTransitions.css";
 
-function App() {
+function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
+  const initialFileOpen = externalOpenRequestId !== undefined;
   const mobile = useMobileLayout();
   useEffect(() => { document.documentElement.dataset.omiLayout = mobile ? 'mobile' : 'desktop'; }, [mobile]);
   useEffect(() => mobile ? observeMobileNavigationLifecycle() : undefined, [mobile]);
@@ -71,13 +72,14 @@ function App() {
   }, [mobile]);
   useEffect(()=>{
     const prepare = () => warmReader();
+    if (initialFileOpen) { prepare(); return; }
     if (!isAndroid() && window.requestIdleCallback) {
       const idle = window.requestIdleCallback(prepare, { timeout: 1500 });
       return () => window.cancelIdleCallback(idle);
     }
     const timer=window.setTimeout(prepare,350);
     return()=>clearTimeout(timer);
-  },[]);
+  },[initialFileOpen]);
   const [LibraryPage, 设置资源库组件] = useState<(typeof import("./pages/LibraryPage"))["default"] | null>(null);
   const [ReaderPage, 设置阅读器组件] = useState<(typeof import("./pages/ReaderPage"))["default"] | null>(null);
   const [当前页面, 设置当前页面] = useState<页面名称>("首页");
@@ -91,6 +93,7 @@ function App() {
   const 外部请求处理中 = useRef(false);
   const 外部请求待处理 = useRef(false);
   const 外部启动检查 = useRef<Promise<void>>();
+  const [外部打开画面, 设置外部打开画面] = useState(() => ({ id: externalOpenRequestId, loading: initialFileOpen }));
   const 应用已挂载 = useRef(false);
   const [阅读器准备中, 设置阅读器准备中] = useState(false);
   const [手机阅读转场中, 设置手机阅读转场中] = useState(false);
@@ -239,12 +242,28 @@ function App() {
           }
         }
       } catch { if (应用已挂载.current) 设置外部打开错误("接收外部文件失败，请重新打开。"); }
-      finally { 外部请求处理中.current = false; }
+      finally {
+        外部请求处理中.current = false;
+        if (应用已挂载.current) 设置外部打开画面(画面 => 画面.loading ? { ...画面, loading: false } : 画面);
+      }
     };
-    const 取消监听 = window.omicomic.onExternalOpen(() => void 接收文件());
+    const 取消监听 = window.omicomic.onExternalOpen(id => {
+      if (id !== undefined) 设置外部打开画面(画面 => 画面.id === id ? 画面 : { id, loading: true });
+      void 接收文件();
+    });
     外部启动检查.current ??= 接收文件();
     return () => { 应用已挂载.current = false; 等待阅读画面.current?.finish(false); 取消监听(); };
   }, []);
+
+  useEffect(() => {
+    const id = 外部打开画面.id;
+    if (id === undefined) return;
+    // Let Chromium paint the new screen before bringing the window forward.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => window.omicomic.showExternalOpen?.(id));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [外部打开画面]);
 
   useEffect(() => {
     let cancelled = false;
@@ -256,7 +275,8 @@ function App() {
       if (!result.ok) throw new Error(result.error.message);
       应用主题设置(result.data.settings); applyDesktopTypography(result.data.settings);
       setUiLanguage(result.data.settings.language);
-      if (isAndroid()) await 外部启动检查.current;
+      // An external file owns the startup screen until it opens or reports an error.
+      if (initialFileOpen || isAndroid()) await 外部启动检查.current;
       if (cancelled) return;
       const enabled = result.data.settings.showHomePage !== false;
       const startup = effectiveStartupPage(result.data.settings);
@@ -270,7 +290,7 @@ function App() {
       设置外部打开错误(error instanceof Error ? error.message : '设置读取失败，请重试。');
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [initialFileOpen]);
 
   async function 直接进入资源库(initialData?: OmiComicAppData, navigation = 启动导航序号.current, live = () => true, initialView: LibraryStartupPage = 'directory'): Promise<void> {
     const readerRequest = 阅读打开请求.current;
@@ -463,8 +483,9 @@ function App() {
 
   return (
     <div className="app-shell">
-      <main className="app-content" aria-busy={!启动设置就绪 || undefined}>
-        {启动设置就绪 && 显示主界面 && (启动页 === 'home' || LibraryPage) && 当前页面 === "首页" && <HomePage initialData={!LibraryPage && !ReaderPage ? 启动资料 ?? undefined : undefined} refreshToken={进度刷新令牌} onBrowse={() => 切换主界面("资源库")} onSettings={openHomeSettings} onOpenReader={打开阅读器页面} />}
+      <main className="app-content" aria-busy={!启动设置就绪 || 外部打开画面.loading || undefined}>
+        {外部打开画面.loading && 当前页面 === '首页' && <div className="reader-placeholder" role="status"><h3>{t('正在打开…')}</h3></div>}
+        {启动设置就绪 && !外部打开画面.loading && 显示主界面 && (启动页 === 'home' || LibraryPage) && 当前页面 === "首页" && <HomePage initialData={!LibraryPage && !ReaderPage ? 启动资料 ?? undefined : undefined} refreshToken={进度刷新令牌} onBrowse={() => 切换主界面("资源库")} onSettings={openHomeSettings} onOpenReader={打开阅读器页面} />}
 
         <div className={`page-panel ${当前页面 === "资源库" ? "is-visible" : "is-hidden"}`}>
           {LibraryPage && <LibraryPage

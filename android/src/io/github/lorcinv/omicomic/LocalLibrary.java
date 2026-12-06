@@ -66,7 +66,7 @@ final class LocalLibrary {
   private static final long MAX_FILE=1024L*1024*1024,MAX_IMAGE=64L*1024*1024;
   private static final String[] COLUMNS={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED};
   private static final class Entry {String name,path,mime;Uri uri;long size,modified,cachedAt;boolean directory;}
-  private static final class Media {Doc pdfDoc;int pdfPage;String fitAxis;File encodedFile;String encodedKey,bodyUrl;android.graphics.Rect region;int targetWidth;String path,inner,identity;boolean preview;Media(String p,String i,boolean t,String id){path=p;inner=i;preview=t;identity=id;}}
+  private static final class Media {Doc pdfDoc;int pdfPage;String fitAxis;File encodedFile;String encodedKey,bodyUrl;android.graphics.Rect region;int targetWidth;String path,inner,identity;boolean preview;List<String> archiveCover;Media(String p,String i,boolean t,String id){path=p;inner=i;preview=t;identity=id;}}
   private static final class Doc {String path;SeekableSource source;ZipArchive epubZip;PdfRenderer pdf;PdfRenderer.Page detailPage;int detailPageIndex=-1;long detailPageUse;int pdfPageCount;final Map<Integer,int[]> pdfSizes=new java.util.concurrent.ConcurrentHashMap<>();boolean closed;File imageDirectory;List<String> chapters=new ArrayList<>();final Map<String,String> epubNavigation=new LinkedHashMap<>();}
   private static final class CoverScan {
     final Deque<Entry> remaining=new ArrayDeque<>();
@@ -485,8 +485,12 @@ final class LocalLibrary {
     return registerMedia(resolve(path),inner,preview);
   }
   private String registerMedia(Entry entry,String inner,boolean preview)throws Exception{
-    String path=entry.path,identity=identity(entry),key=hash(identity+"\n"+inner+"\n"+preview);
-    synchronized(media){media.put(key,new Media(path,inner,preview,identity));while(media.size()>4000)media.remove(media.keySet().iterator().next());}
+    return registerMedia(entry,inner,preview,null);
+  }
+  private String registerMedia(Entry entry,String inner,boolean preview,List<String> archiveCover)throws Exception{
+    String path=entry.path,identity=identity(entry),key=hash(identity+"\n"+inner+"\n"+preview+(archiveCover==null?"":"\nordered-cover"));
+    Media item=new Media(path,inner,preview,identity);item.archiveCover=archiveCover;
+    synchronized(media){media.put(key,item);while(media.size()>4000)media.remove(media.keySet().iterator().next());}
     return "https://omi.local/media/"+key+"?v="+mediaEpoch;
   }
   void setReaderPreviewSource(ReaderPreviewSource source){readerPreviewSource=source;}
@@ -728,7 +732,9 @@ final class LocalLibrary {
       if(m.inner!=null||type(entry).equals("archive")||type(entry).equals("epub")){
         try(SeekableSource source=source(entry,!m.preview)){
           if(type(entry).equals("epub"))bytes=(m.preview?previewArchives:nativeArchives).read(source,m.identity,m.inner==null?epubCover(source):m.inner);
-          else bytes=m.inner==null?previewArchives.cover(source,m.identity):(m.preview?previewArchives:nativeArchives).read(source,m.identity,m.inner);
+          else if(m.archiveCover!=null)bytes=previewArchives.readCover(source,m.identity,m.archiveCover);
+          else if(m.inner!=null)bytes=(m.preview?previewArchives:nativeArchives).read(source,m.identity,m.inner);
+          else throw new FileNotFoundException("缺少压缩包页码。");
         }
       }else {
         if(entry.directory){
@@ -769,6 +775,7 @@ final class LocalLibrary {
   }
   private JSONObject thumbnail(JSONObject input)throws Exception{
     Entry root=resolve(input.getString("path"));
+    if(input.has("archiveCoverChain"))return archiveCover(root,input);
     if(!root.directory)return coverResult(root,null).put("byteSize",root.size);
     synchronized(coverLock){
       // Folder hints remain valid across process restarts, including providers
@@ -862,6 +869,15 @@ final class LocalLibrary {
     if(entry.cachedAt==0)entry=resolve(entry.path);
     JSONObject result=new JSONObject().put("url",JSONObject.NULL).put("itemCount",count);
     String type=type(entry);
+    if(type.equals("archive")){
+      String version=identity(entry);
+      byte[] stored=folderCovers.get(archiveCoverKey(version));
+      if(stored!=null)try{
+        List<String> chain=archiveCoverChain(new JSONArray(new String(stored,StandardCharsets.UTF_8)),true);
+        return result.put("url",registerMedia(entry,NativeArchives.coverIdentity(chain),true,chain));
+      }catch(JSONException|IOException stale){/* Recompute an unreadable cover hint. */}
+      return result.put("archiveCoverPath",entry.path).put("archiveCoverVersion",version);
+    }
     if(type.equals("pdf")){
       result.put("pdfPath",entry.path).put("sourceVersion",identity(entry));
       String key=hash("pdf-cover-v1:"+identity(entry)+":"+mediaEpoch);
@@ -883,6 +899,33 @@ final class LocalLibrary {
     }
     if(type.equals("unknown"))return result;
     return result.put("url",registerMedia(entry,null,true));
+  }
+  private static String archiveCoverKey(String version){return "ordered-archive-cover-v1\n"+version;}
+  private static List<String> archiveCoverChain(JSONArray parts,boolean page)throws JSONException,IOException{
+    int containers=parts.length()-(page?1:0);
+    if(containers<0||containers>3)throw new IOException("压缩包封面路径无效。");
+    List<String> chain=new ArrayList<>();
+    for(int i=0;i<parts.length();i++){
+      String name=parts.getString(i);
+      if(name.length()>4096||!(i<containers?NativeArchives.archive(name):NativeArchives.image(name)))throw new IOException("压缩包封面路径无效。");
+      chain.add(name);
+    }
+    return chain;
+  }
+  private JSONObject archiveCover(Entry entry,JSONObject input)throws Exception{
+    String version=identity(entry);
+    if(!type(entry).equals("archive")||!version.equals(input.optString("archiveCoverVersion")))throw new IOException("压缩包已改变，请刷新封面。");
+    boolean page=input.optBoolean("selectArchiveCover");
+    JSONArray parts=input.getJSONArray("archiveCoverChain");
+    List<String> chain=archiveCoverChain(parts,page);
+    if(page){
+      String url=registerMedia(entry,NativeArchives.coverIdentity(chain),true,chain);
+      folderCovers.put(archiveCoverKey(version),parts.toString().getBytes(StandardCharsets.UTF_8));
+      return new JSONObject().put("url",url);
+    }
+    try(SeekableSource archive=source(entry,false)){
+      return new JSONObject().put("entries",new JSONArray(previewArchives.coverEntries(archive,version,chain)));
+    }
   }
   private void refreshThumbnails(){
     invalidateMedia();cacheSession=UUID.randomUUID().toString();

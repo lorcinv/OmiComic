@@ -15,6 +15,7 @@ import { startViewMemorySession } from './library/viewMemory';
 
 async function start() {
   startViewMemorySession();
+  let externalOpenRequestId: number | undefined;
   if (import.meta.env.MODE === "android") {
     document.documentElement.dataset.platform = "android";
     // Reader pinch zoom is handled by its own gesture layer. Keep the app
@@ -28,12 +29,14 @@ async function start() {
     window.omicomic = await createAndroidApi(native);
   }
   if (import.meta.env.MODE !== "android") {
-    document.documentElement.dataset.platform = (await window.omicomic.getAppInfo()).platform;
+    const info = await window.omicomic.getAppInfo();
+    document.documentElement.dataset.platform = info.platform;
+    externalOpenRequestId = info.externalOpenRequestId;
   }
   await initializeSystemTheme();
   ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <App externalOpenRequestId={externalOpenRequestId} />
   </React.StrictMode>,
 );
 }

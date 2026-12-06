@@ -259,6 +259,7 @@ export interface OmiComicAppData {
 export interface 应用信息 {
   name: string;
   version: string;
+  externalOpenRequestId?: number;
   platform: string;
   arch?: string;
 }
@@ -428,7 +429,8 @@ export interface OmiComicApi {
   changeLocalResource(input: { path: string; action: "rename" | "trash" | "index"; name?: string }): Promise<操作结果<{ appData: OmiComicAppData; newPath: string | null }>>;
   restoreResourceIndex(): Promise<操作结果<OmiComicAppData>>;
   takeExternalOpen(): Promise<操作结果<{ resource: 阅读资源结果; initialPageIndex: number } | null>>;
-  onExternalOpen(callback: () => void): () => void;
+  onExternalOpen(callback: (requestId?: number) => void): () => void;
+  showExternalOpen?(requestId: number): void;
   chooseExternalFiles(): Promise<操作结果<null>>;
   removeTemporaryOpened(resourceKey: string): Promise<操作结果<null>>;
   promoteTemporaryOpened(resourceKey: string): Promise<操作结果<OmiComicAppData>>;

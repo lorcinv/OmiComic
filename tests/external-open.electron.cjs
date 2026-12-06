@@ -14,7 +14,7 @@ test('external opens persist and route to the running app; temporary actions pre
   const profile = path.join(dir, 'profile');
   await fs.mkdir(profile);
   const loader = path.join(dir, 'launch.cjs');
-  await fs.writeFile(loader, `const { app } = require('electron'); app.setPath('userData', ${JSON.stringify(profile)}); require(${JSON.stringify(path.resolve('dist-electron/main.js'))});`);
+  await fs.writeFile(loader, `const { app } = require('electron'); app.setPath('userData', ${JSON.stringify(profile)}); app.setAppPath(${JSON.stringify(process.cwd())}); require(${JSON.stringify(path.resolve('dist-electron/main.js'))});`);
   const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNQ8yoBAAF+AOUqTs0pAAAAAElFTkSuQmCC', 'base64');
   const folder = path.join(dir, '漫画 A'), other = path.join(dir, '漫画 B');
   await fs.mkdir(folder); await fs.mkdir(other);

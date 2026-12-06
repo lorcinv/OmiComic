@@ -12,7 +12,6 @@ import {
   读取压缩包单张图片,
   读取压缩包封面列表,
   是压缩包服务错误,
-  type 压缩包图片条目,
 } from "./archiveService";
 
 const 图片扩展名 = new Set(["jpg", "jpeg", "png", "apng", "webp", "bmp", "gif"]);
@@ -425,15 +424,6 @@ function 生成封面候选<T extends { name: string }>(图片列表: T[]): T[] 
   return 候选列表;
 }
 
-function 生成压缩包封面候选(图片列表: 压缩包图片条目[]): 压缩包图片条目[] {
-  return 生成封面候选(图片列表.map((图片) => ({ ...图片, name: 图片.virtualPath })));
-}
-
-function 限制封面候选<T extends { size?: number }>(候选列表: T[]): T[] {
-  // Keep the cover/first-page order: a smaller later image is not a better cover,
-  // and broken small images must not exclude readable high-resolution candidates.
-  return 候选列表.filter((项目) => 项目.size === undefined || 项目.size <= 缩略图最大字节数).slice(0, 缩略图候选最大数量);
-}
 
 async function 读取图片为DataUrl(图片路径: string, 显示名称 = 图片路径): Promise<string | null> {
   const 状态 = await 文件系统.stat(图片路径);
@@ -560,25 +550,10 @@ export async function 获取压缩包封面缩略图(压缩包路径: string): P
   if (!是支持的压缩包(压缩包路径)) return { url: null };
 
   try {
-    const 图片列表 = await 读取压缩包封面列表(压缩包路径);
-    let retryable = false;
-    for (const 封面 of 限制封面候选(生成压缩包封面候选(图片列表))) {
-      try {
-        const 图片数据 = await 读取压缩包单张图片(
-          压缩包路径,
-          封面.virtualPath,
-          缩略图最大字节数,
-          'background', true,
-        );
-        const 缩略图 = await 图片数据转缩略图DataUrl(图片数据, 封面.virtualPath);
-        if (缩略图) return { url: 缩略图 };
-      } catch (错误) {
-        if (是压缩包服务错误(错误) && 错误.code === "ARCHIVE_ENCRYPTED") return { url: null };
-        retryable ||= !是压缩包服务错误(错误) || 错误.code === "ARCHIVE_READ_FAILED";
-        continue;
-      }
-    }
-    return { url: null, retryable };
+    const [封面] = await 读取压缩包封面列表(压缩包路径);
+    if (!封面 || 封面.size > 缩略图最大字节数) return { url: null };
+    const 图片数据 = await 读取压缩包单张图片(压缩包路径, 封面.virtualPath, 缩略图最大字节数, 'background', true);
+    return { url: await 图片数据转缩略图DataUrl(图片数据, 封面.virtualPath) };
   } catch (错误) {
     return { url: null, retryable: !是压缩包服务错误(错误) || 错误.code === "ARCHIVE_READ_FAILED" };
   }
@@ -586,8 +561,8 @@ export async function 获取压缩包封面缩略图(压缩包路径: string): P
 
 export async function 获取缩略图(输入: 缩略图输入): Promise<缩略图结果> {
   if (输入.type === "image") return 使用缩略图缓存(`image:${输入.path}`, 输入.path, () => 获取图片缩略图(输入.path));
-  if (输入.type === "folder") return 使用缩略图缓存(`folder:${输入.path}`, 输入.path, () => 获取文件夹封面缩略图(输入.path));
-  if (输入.type === "archive") return 使用缩略图缓存(`archive:${输入.path}`, 输入.path, () => 获取压缩包封面缩略图(输入.path));
+  if (输入.type === "folder") return 使用缩略图缓存(`folder-v2:${输入.path}`, 输入.path, () => 获取文件夹封面缩略图(输入.path));
+  if (输入.type === "archive") return 使用缩略图缓存(`archive-v2:${输入.path}`, 输入.path, () => 获取压缩包封面缩略图(输入.path));
   if (输入.type === "pdf") return { url: null, pdfPath: 输入.path, sourceVersion: await 获取路径签名(输入.path) };
   if (输入.type === "epub") return 使用缩略图缓存(`epub:${输入.path}`, 输入.path, () => 读取EPUB封面(输入.path));
   if (输入.type === "mobi") return 使用缩略图缓存(`mobi:${输入.path}`, 输入.path, () => 读取MOBI封面(输入.path));

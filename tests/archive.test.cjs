@@ -100,6 +100,25 @@ test('nested covers open stored ZIP ranges and stage only a deflated child', asy
  assert.equal(nestedArchiveMetrics.extractions-before,1);
 });
 
+test('cover order matches the reader across folders and recursively nested archives', async t => {
+ const first=Buffer.from('first chapter');
+ const middle=zip([{name:'004.png',data:first},{name:'015-cover.png',data:Buffer.from('later page')}]);
+ const p=await fixture(t,'chapter-cover.zip',[
+   {name:'第2话/cover.png',data:Buffer.from('later folder')},
+   {name:'第1.9话.cbz',data:zip([{name:'01.png'}])},
+   {name:'第1.2话.cbz',data:zip([{name:'Part 1.zip',data:middle}])},
+ ]);
+ const [cover]=await archive.读取压缩包封面列表(p);
+ assert.deepEqual(cover.archiveChain,['第1.2话.cbz','Part 1.zip','004.png']);
+ assert.deepEqual(await archive.读取压缩包单张图片(p,cover.virtualPath,undefined,'background',true),first);
+ const [readerFirst]=await archive.读取压缩包图片列表(p);
+ assert.equal(cover.virtualPath,readerFirst.virtualPath);
+
+ const flat=await fixture(t,'folder-cover.cbz',[{name:'第2话/cover.png'},{name:'第1.2话/2.png'}]);
+ const [folderCover]=await archive.读取压缩包封面列表(flat);
+ assert.equal(folderCover.virtualPath,'第1.2话/2.png');
+});
+
 test('requested nested staging bypasses queued cover staging and shares an existing extraction', async t => {
  const { withNestedArchive }=require('../dist-electron/services/nestedArchiveCache');
  const parent=await fixture(t,'priority.zip',[{name:'1.png'}]),order=[];

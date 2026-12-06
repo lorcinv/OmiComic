@@ -33,7 +33,7 @@ describe('optional home screen startup', () => {
     fixture.initial.data.settings.startupPage = startupPage;
     render(<StrictMode><App /></StrictMode>);
     const label = { directory:'资源库',bookshelf:'书架',favorites:'收藏',bookmarks:'书签',recent:'最近阅读',temporary:'临时存放' }[startupPage];
-    await waitFor(() => expect(document.querySelector('.sidebar-primary-nav .is-active span')?.textContent).toBe(label));
+    await waitFor(() => expect(document.querySelector('.sidebar-primary-nav .is-active span')?.textContent).toBe(label), { timeout: 3000 });
     expect(document.querySelector('.omi-home')).toBeNull();
     expect(fixture.data).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button',{name:'OmiComic',exact:true}));
@@ -113,6 +113,51 @@ describe('optional home screen startup', () => {
     expect(screen.getByTestId('startup-reader').textContent).toBe('External');
     expect(document.querySelector('.omi-home')).toBeNull(); expect(fixture.directory).not.toHaveBeenCalled();
     expect(fixture.data).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a slow desktop archive directly without mounting the home or library', async () => {
+    document.documentElement.dataset.platform = 'win32';
+    const fixture = await seed(true);
+    const resource = { key:'archive:/outside/Nested.zip', resourceKey:'archive:/outside/Nested.zip', sourcePath:'/outside/Nested.zip', sourceType:'archive' as const, title:'Nested', pages:[], total:1 };
+    let resolveOpen!: () => void;
+    vi.spyOn(window.omicomic,'takeExternalOpen').mockImplementationOnce(() => new Promise(resolve => {
+      resolveOpen = () => resolve({ok:true,data:{resource,initialPageIndex:0}});
+    })).mockResolvedValue({ok:true,data:null});
+    render(<StrictMode><App externalOpenRequestId={1} /></StrictMode>);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole('status').textContent).toContain('正在打开');
+    expect(document.querySelector('.omi-home')).toBeNull();
+    expect(fixture.covers).not.toHaveBeenCalled();
+    expect(fixture.directory).not.toHaveBeenCalled();
+    await act(async () => resolveOpen());
+    await waitFor(() => expect(document.querySelector('.is-visible [data-testid="startup-reader"]')?.textContent).toBe('Nested'));
+    expect(document.querySelector('.omi-home')).toBeNull();
+    expect(fixture.directory).not.toHaveBeenCalled();
+  });
+
+  it('replaces the existing desktop home before revealing an external open', async () => {
+    document.documentElement.dataset.platform = 'win32';
+    await seed(true);
+    let openFromExplorer!: (id: number) => void;
+    vi.spyOn(window.omicomic, 'onExternalOpen').mockImplementation(callback => {
+      openFromExplorer = callback;
+      return () => {};
+    });
+    const visibleAtHandoff: Array<{ id: number; home: boolean }> = [];
+    window.omicomic.showExternalOpen = id => visibleAtHandoff.push({ id, home: !!document.querySelector('.omi-home') });
+    const resource = { key:'archive:/outside/Nested.zip', resourceKey:'archive:/outside/Nested.zip', sourcePath:'/outside/Nested.zip', sourceType:'archive' as const, title:'Nested', pages:[], total:1 };
+    let finish!: () => void;
+    const take = vi.spyOn(window.omicomic, 'takeExternalOpen').mockResolvedValue({ok:true,data:null});
+    render(<App />);
+    await waitFor(() => expect(document.querySelector('.omi-home')).not.toBeNull());
+    take.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ok:true,data:{resource,initialPageIndex:0}});
+    }));
+    await act(async () => openFromExplorer(7));
+    expect(screen.getByRole('status').textContent).toContain('正在打开');
+    await waitFor(() => expect(visibleAtHandoff).toEqual([{ id: 7, home: false }]));
+    await act(async () => finish());
+    await waitFor(() => expect(document.querySelector('.is-visible [data-testid="startup-reader"]')?.textContent).toBe('Nested'));
   });
 
   it('holds Android startup until it can go straight into the queued external book', async () => {

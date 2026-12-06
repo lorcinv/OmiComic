@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-Windows, macOS, and Android are all at **1.2.14**.
+Windows, macOS, and Android are all at **1.2.15**.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-Setup-1.2.14-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-Portable-1.2.14-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.14 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-1.2.14-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-1.2.14-mac-arm64.zip) |
-| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.14/OmiComic-1.2.14-mac-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-Setup-1.2.15-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-Portable-1.2.15-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.15 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-1.2.15-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-1.2.15-mac-arm64.zip) |
+| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-1.2.15-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.14**　Sharpening preserves detail on high-resolution images, nested ZIPs open faster, and Android folder covers follow the correct order. [Release notes](docs/releases/v1.2.14.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.15**　Opening a comic from File Explorer skips the home screen, nested ZIPs open faster, and archive covers match the first page in the reader. [Release notes](docs/releases/v1.2.15.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

@@ -347,11 +347,13 @@ contextBridge.exposeInMainWorld("omicomic", {
   changeLocalResource: (input: { path: string; action: "rename" | "trash" | "index"; name?: string }) => ipcRenderer.invoke("资源:文件操作", input),
   restoreResourceIndex: () => ipcRenderer.invoke("资源:恢复索引"),
   takeExternalOpen: (): Promise<操作结果<{ resource: 阅读资源结果; initialPageIndex: number } | null>> => ipcRenderer.invoke("外部文件:领取"),
-  onExternalOpen: (callback: () => void): (() => void) => {
-    const listener = () => callback();
+  onExternalOpen: (callback: (requestId?: number) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, requestId: number) => callback(requestId);
     ipcRenderer.on("外部文件:待打开", listener);
+    ipcRenderer.send("外部文件:监听就绪");
     return () => ipcRenderer.removeListener("外部文件:待打开", listener);
   },
+  showExternalOpen: (requestId: number) => ipcRenderer.send("外部文件:画面就绪", requestId),
   chooseExternalFiles: (): Promise<操作结果<null>> => ipcRenderer.invoke("外部文件:选择"),
   removeTemporaryOpened: (key: string): Promise<操作结果<null>> => ipcRenderer.invoke("外部文件:移除引用", key),
   promoteTemporaryOpened: (key: string): Promise<操作结果<OmiComicAppData>> => ipcRenderer.invoke("外部文件:加入资源库", key),

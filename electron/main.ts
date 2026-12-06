@@ -95,17 +95,34 @@ let 当前阅读器会话Id = 0;
 const readerImageRequests = new ReaderImageRequests();
 const 待打开外部文件: string[] = [];
 let 正在领取外部文件 = false;
+let 外部打开序号 = 0;
+let 等待外部打开画面: number | undefined;
+let 外部打开前的后台限速: boolean | undefined;
+
+function 前置主窗口(窗口: BrowserWindow): void {
+  if (后台验证 || 等待外部打开画面 !== undefined) return;
+  if (窗口.isMinimized()) 窗口.restore();
+  窗口.show();
+  窗口.focus();
+}
+
+function 准备外部打开画面(窗口: BrowserWindow): void {
+  // A minimized window must still be able to paint before being restored.
+  外部打开前的后台限速 ??= 窗口.webContents.getBackgroundThrottling();
+  窗口.webContents.setBackgroundThrottling(false);
+}
 
 function 接收外部文件(文件列表: string[]): void {
   for (const 文件 of 文件列表) {
     if (文件 && !待打开外部文件.includes(文件)) 待打开外部文件.push(文件);
   }
-  if (!app.isReady()) return;
-  for (const 窗口 of BrowserWindow.getAllWindows()) {
-    if (窗口.getParentWindow()) continue; // Background decoders never receive user navigation.
-    if (窗口.isMinimized()) 窗口.restore();
-    if (!后台验证) { 窗口.show(); 窗口.focus(); }
-    窗口.webContents.send("外部文件:待打开");
+  if (文件列表.length) 等待外部打开画面 = ++外部打开序号;
+  if (!app.isReady() || !mainWindow || mainWindow.isDestroyed()) return;
+  if (文件列表.length) {
+    准备外部打开画面(mainWindow);
+    mainWindow.webContents.send("外部文件:待打开", 等待外部打开画面);
+  } else {
+    前置主窗口(mainWindow);
   }
 }
 
@@ -670,6 +687,18 @@ function 注册安全通道(): void {
       正在领取外部文件 = false;
     }
   });
+  ipcMain.on("外部文件:监听就绪", 事件 => {
+    if (事件.sender === mainWindow?.webContents && 等待外部打开画面 !== undefined) {
+      事件.sender.send("外部文件:待打开", 等待外部打开画面);
+    }
+  });
+  ipcMain.on("外部文件:画面就绪", (事件, 序号: unknown) => {
+    if (!mainWindow || 事件.sender !== mainWindow.webContents || 等待外部打开画面 === undefined || 序号 !== 等待外部打开画面) return;
+    等待外部打开画面 = undefined;
+    前置主窗口(mainWindow);
+    if (外部打开前的后台限速 !== undefined) mainWindow.webContents.setBackgroundThrottling(外部打开前的后台限速);
+    外部打开前的后台限速 = undefined;
+  });
   ipcMain.handle('主界面:获取图案', async () => ({ ok: true, data: await getHomeArtwork() }));
   ipcMain.handle('主界面:选择图案', async event => {
     try {
@@ -754,7 +783,7 @@ function 注册安全通道(): void {
   });
   ipcMain.handle("应用:获取信息", async () => {
     const metadata = JSON.parse(await 文件系统.readFile(path.join(app.getAppPath(), "package.json"), "utf8"));
-    return { name: "OmiComic", version: metadata.desktopVersion || app.getVersion(), platform: process.platform, arch: process.arch };
+    return { name: "OmiComic", version: metadata.desktopVersion || app.getVersion(), platform: process.platform, arch: process.arch, externalOpenRequestId: 等待外部打开画面 };
   });
 
   ipcMain.handle("窗口:设置全屏", (事件, enabled: unknown) => {
@@ -2389,8 +2418,15 @@ function 创建主窗口(): void {
   });
 
   mainWindow = 主窗口;
-  主窗口.on('closed', () => { if (mainWindow === 主窗口) mainWindow = null; });
-  主窗口.once("ready-to-show", () => { if (!后台验证) 主窗口.show(); });
+  主窗口.on('closed', () => {
+    if (mainWindow !== 主窗口) return;
+    mainWindow = null;
+    外部打开前的后台限速 = undefined;
+    if (!待打开外部文件.length) 等待外部打开画面 = undefined;
+  });
+  主窗口.once("ready-to-show", () => {
+    if (!后台验证 && 等待外部打开画面 === undefined) 主窗口.show();
+  });
 
   主窗口.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("https://")) {
@@ -2406,7 +2442,8 @@ function 创建主窗口(): void {
     }
   });
 
-  主窗口.webContents.once('did-finish-load', warmThumbnailDecoder);
+  if (等待外部打开画面 === undefined) 主窗口.webContents.once('did-finish-load', warmThumbnailDecoder);
+  else 准备外部打开画面(主窗口);
   if (开发服务地址) {
     void 主窗口.loadURL(开发服务地址);
   } else {
@@ -2435,7 +2472,7 @@ app.whenReady().then(() => {
   app.on("activate", () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
       创建主窗口();
-    } else { mainWindow.show(); mainWindow.focus(); }
+    } else { 前置主窗口(mainWindow); }
   });
 });
 }

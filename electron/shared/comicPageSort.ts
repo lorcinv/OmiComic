@@ -160,16 +160,45 @@ function leafKey(name: string) {
 
 /** Keep directories together, then calibrate mixed scan prefixes by page number.
  * This is a total order: cover / numbered / other names have explicit ranks. */
-export function compareComicPagePaths(left: string, right: string): number {
+export function compareComicPagePaths(left: string, right: string, leftArchive = false, rightArchive = false): number {
   const separator = / \/ |[\\/]/;
   const a = left.split(separator), b = right.split(separator);
-  const ap = a.slice(0, -1), bp = b.slice(0, -1);
+  const ap = leftArchive ? a : a.slice(0, -1), bp = rightArchive ? b : b.slice(0, -1);
   for (let i = 0; i < Math.min(ap.length, bp.length); i++) {
     const order = compareChapterNames(ap[i], bp[i]); if (order) return order;
   }
   if (ap.length !== bp.length) return ap.length - bp.length;
+  // An unopened child archive sorts before any possible page in that subtree.
+  if (leftArchive || rightArchive) return Number(rightArchive) - Number(leftArchive);
   const an = a.at(-1)!, bn = b.at(-1)!, ak = leafKey(an), bk = leafKey(bn);
   return ak.rank - bk.rank || (ak.rank === 1
     ? compareNumbers(ak.number, bk.number) || natural(ak.suffix, bk.suffix)
     : 0) || (archiveExtension.test(an) && archiveExtension.test(bn) ? compareChapterNames(an, bn) : natural(an, bn)) || ordinal(left, right);
+}
+
+export type ComicArchivePage<T> = { chain: string[]; entry: T };
+
+/** Resolve the same first page as the reader without indexing later volumes. */
+export async function firstComicArchivePage<T>(entries: T[], name: (entry: T) => string,
+  openChild: (entry: T) => Promise<ComicArchivePage<T> | undefined>): Promise<ComicArchivePage<T> | undefined> {
+  const ordered = entries.map(entry => ({ entry, path: name(entry), archive: archiveExtension.test(name(entry)) }));
+  ordered.sort((a, b) => compareComicPagePaths(a.path, b.path, a.archive, b.archive));
+  let first: ComicArchivePage<T> | undefined;
+  let firstPath = '';
+  let failure: unknown;
+  for (const candidate of ordered) {
+    if (first && compareComicPagePaths(candidate.path, firstPath, candidate.archive) > 0) break;
+    let page: ComicArchivePage<T>;
+    if (candidate.archive) {
+      try {
+        const child = await openChild(candidate.entry);
+        if (!child) continue;
+        page = { entry: child.entry, chain: [candidate.path, ...child.chain] };
+      } catch (error) { failure ??= error; continue; }
+    } else page = { entry: candidate.entry, chain: [candidate.path] };
+    const path = page.chain.join('/');
+    if (!first || compareComicPagePaths(path, firstPath) < 0) { first = page; firstPath = path; }
+  }
+  if (!first && failure) throw failure;
+  return first;
 }

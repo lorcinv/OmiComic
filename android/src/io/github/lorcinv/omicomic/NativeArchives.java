@@ -17,7 +17,6 @@ final class NativeArchives implements Closeable {
   private static final long MAX_IMAGE=64L*1024*1024, MAX_TOTAL=8L*1024*1024*1024;
   private static final int MAX_ENTRIES=30000, CACHE_BYTES=24*1024*1024;
   private static final long MAX_NESTED=512L*1024*1024;
-  private static final long MAX_COVER_SCAN=256L*1024*1024;
   private static final String NESTED_PREFIX="__omi_nested_v1__/";
   /** Bound retained metadata too: entry count and decoded image bytes alone do not bound names. */
   static final class MetadataBudget {
@@ -165,6 +164,45 @@ final class NativeArchives implements Closeable {
     while(nestedFiles.size()>1&&(bytes>512L*1024*1024||nestedFiles.size()>12)){Map.Entry<String,File> oldest=it.next();long size=oldest.getValue().length();if(oldest.getValue().delete())bytes-=size;it.remove();}
     return file;
   }
+  private LinkedHashMap<String,PageEntry> rawIndex(SeekableSource source,String key)throws IOException{
+    ZipArchive zip=zipIndex(source,key);
+    if(zip!=null){
+      LinkedHashMap<String,PageEntry> index=new LinkedHashMap<>();
+      int ordinal=0;
+      for(ZipArchive.Entry entry:zip.entries.values())index.put(entry.name,new PageEntry(ordinal++,entry.modified));
+      return index;
+    }
+    LinkedHashMap<String,PageEntry> saved=loadIndex(key);
+    if(saved!=null)return saved;
+
+    closeReader();
+    indexBuilds++;
+    LinkedHashMap<String,PageEntry> index=new LinkedHashMap<>();
+    long total=0;MetadataBudget names=new MetadataBudget();
+    try(Handle handle=open(source)){
+      long entry;int ordinal=0;
+      while((entry=Archive.readNextHeader(handle.archive))!=0){
+        if(ordinal>=MAX_ENTRIES)throw new IOException("压缩包条目过多。");
+        checkEncryption(entry);
+        long size=ArchiveEntry.size(entry);
+        if(size<0||size>MAX_TOTAL-total)throw new IOException("压缩包展开内容超过手机端读取上限。");
+        total+=size;
+        String name=name(entry);
+        names.add(name);
+        if(ArchiveEntry.filetype(entry)==ArchiveEntry.AE_IFREG&&(image(name)||archive(name))){
+          Long modifiedAt=null;
+          if(ArchiveEntry.mtimeIsSet(entry)){
+            try{modifiedAt=Math.addExact(Math.multiplyExact(ArchiveEntry.mtime(entry),1000),ArchiveEntry.mtimeNsec(entry)/1000000);}
+            catch(ArithmeticException invalidTime){/* Invalid timestamps remain absent. */}
+          }
+          if(index.put(name,new PageEntry(ordinal,modifiedAt))!=null)throw new IOException("压缩包中存在重复的图片路径。");
+        }
+        ordinal++;
+      }
+    }catch(IOException error){throw friendly(error);}
+    saveIndex(key,index);
+    return index;
+  }
   private static void checkEncryption(long entry)throws IOException {
     if(ArchiveEntry.isEncrypted(entry))throw new IOException("此压缩包已加密，暂不支持密码漫画。");
   }
@@ -174,44 +212,7 @@ final class NativeArchives implements Closeable {
   private synchronized List<String> images(SeekableSource source,String key,int depth)throws IOException {
     try {
     LinkedHashMap<String,PageEntry> index=indexes.get(key);
-    if(index==null){
-      ZipArchive zip=zipIndex(source,key);
-      if(zip!=null){
-        index=new LinkedHashMap<>();int ordinal=0;
-        for(ZipArchive.Entry entry:zip.entries.values())index.put(entry.name,new PageEntry(ordinal++,entry.modified));
-      }
-    }
-    if(index==null)index=loadIndex(key);
-    if(index==null) {
-      // Limit native decoder memory to one archive (solid RAR/7z can have large dictionaries).
-      closeReader();
-      indexBuilds++;
-      index=new LinkedHashMap<>();
-      Handle handle=open(source);long total=0;MetadataBudget names=new MetadataBudget();
-      try {
-        long entry;int ordinal=0;
-        while((entry=Archive.readNextHeader(handle.archive))!=0) {
-          if(ordinal>=MAX_ENTRIES)throw new IOException("压缩包条目过多。");
-          checkEncryption(entry);
-          long size=ArchiveEntry.size(entry);
-          if(size<0||size>MAX_TOTAL-total)throw new IOException("压缩包展开内容超过手机端读取上限。");
-          total+=size;
-          String name=name(entry);
-          names.add(name);
-          if(ArchiveEntry.filetype(entry)==ArchiveEntry.AE_IFREG&&(image(name)||archive(name))) {
-            Long modifiedAt=null;
-            if(ArchiveEntry.mtimeIsSet(entry)) {
-              try { modifiedAt=Math.addExact(Math.multiplyExact(ArchiveEntry.mtime(entry),1000),ArchiveEntry.mtimeNsec(entry)/1000000); }
-              catch(ArithmeticException invalidTime) { /* Invalid timestamps remain absent. */ }
-            }
-            if(index.put(name,new PageEntry(ordinal,modifiedAt))!=null)throw new IOException("压缩包中存在重复的图片路径。");
-          }
-          ordinal++;
-        }
-      } catch(IOException error) { throw friendly(error); }
-      finally { handle.close(); }
-      saveIndex(key,index);
-    }
+    if(index==null)index=rawIndex(source,key);
     // Raw indexes retain containers; public page indexes flatten their images.
     if(!indexes.containsKey(key)){
       LinkedHashMap<String,PageEntry> flattened=new LinkedHashMap<>();MetadataBudget names=new MetadataBudget();
@@ -342,43 +343,31 @@ final class NativeArchives implements Closeable {
     JSONArray rows=new JSONArray();for(Map.Entry<String,PageEntry> entry:index.entrySet())rows.put(new JSONArray().put(entry.getKey()).put(entry.getValue().ordinal).put(entry.getValue().modifiedAt==null?JSONObject.NULL:entry.getValue().modifiedAt));
     disk.put("raw4\n"+key,rows.toString().getBytes(StandardCharsets.UTF_8));
   }
-  /** Covers do not build a whole-book index or disturb the active reader. */
-  byte[] cover(SeekableSource source,String key)throws IOException {
-    return cover(source,key,0);
-  }
-  private byte[] cover(SeekableSource source,String key,int depth)throws IOException {
-    ZipArchive zip;
-    synchronized(this){zip=zipIndex(source,key);}
-    List<String> nested=new ArrayList<>();
-    if(zip!=null){
-      List<String> names=new ArrayList<>();for(String name:zip.entries.keySet()){if(image(name))names.add(name);else if(archive(name))nested.add(name);}
-      names.sort(LocalLibrary::natural);if(!names.isEmpty())return zip.read(source,names.get(0),MAX_IMAGE);
-      return nestedCover(source,key,nested,depth);
-    }
-    Handle handle=open(source);
-    try {
-      long entry,skipped=0;int count=0;
-      while((entry=Archive.readNextHeader(handle.archive))!=0){
-        if(++count>MAX_ENTRIES)throw new IOException("压缩包条目过多。");
-        checkEncryption(entry);
-        if(archive(name(entry)))nested.add(name(entry));
-        long size=ArchiveEntry.size(entry);
-        if(size<0||size>MAX_COVER_SCAN-skipped)throw new IOException("此压缩包需要先打开漫画才能生成封面。");
-        if(ArchiveEntry.filetype(entry)==ArchiveEntry.AE_IFREG&&image(name(entry)))return readEntry(handle.archive,entry);
-        skipped+=size;
-      }
-    }catch(IOException error){throw friendly(error);}finally{handle.close();}
-    return nestedCover(source,key,nested,depth);
-  }
-  private byte[] nestedCover(SeekableSource source,String key,List<String> names,int depth)throws IOException{
+  private interface CoverRead<T>{T read(SeekableSource source,String key)throws IOException;}
+  private <T> T readCoverLevel(SeekableSource source,String key,List<String> containers,int depth,CoverRead<T> read)throws IOException{
+    if(depth==containers.size())return read.read(source,key);
     if(depth>=3)throw new IOException("压缩包嵌套超过 3 层，请解压一层后打开。");
-    names.sort(LocalLibrary::natural);int attempts=0;IOException last=null;
-    for(String name:names){
-      if(++attempts>4)break;
-      try(SeekableSource child=nestedSource(source,key,name)){return cover(child,childKey(key,name),depth+1);}
-      catch(IOException failed){last=failed;}
+    String child=containers.get(depth);
+    if(!archive(child)||!rawIndex(source,key).containsKey(child))throw new FileNotFoundException("内层压缩包已不存在。");
+    try(SeekableSource nested=nestedSource(source,key,child)){
+      return readCoverLevel(nested,childKey(key,child),containers,depth+1,read);
     }
-    if(last!=null)throw last;throw new IOException("压缩包没有可阅读图片。");
+  }
+  synchronized List<String> coverEntries(SeekableSource source,String key,List<String> containers)throws IOException{
+    return readCoverLevel(source,key,containers,0,(level,id)->new ArrayList<>(rawIndex(level,id).keySet()));
+  }
+  synchronized byte[] readCover(SeekableSource source,String key,List<String> chain)throws IOException{
+    String image=chain.get(chain.size()-1);
+    return readCoverLevel(source,key,chain.subList(0,chain.size()-1),0,(level,id)->{
+      ZipArchive zip=zipIndex(level,id);
+      return zip==null?entry(level,image,MAX_IMAGE):zip.read(level,image,MAX_IMAGE);
+    });
+  }
+  static String coverIdentity(List<String> chain){
+    if(chain.size()==1)return chain.get(0);
+    List<String> encoded=new ArrayList<>();
+    for(String name:chain)encoded.add(encoded(name));
+    return NESTED_PREFIX+String.join("/",encoded);
   }
   static byte[] entry(SeekableSource source,String name,long limit)throws IOException {
     try(Handle handle=open(source)){
