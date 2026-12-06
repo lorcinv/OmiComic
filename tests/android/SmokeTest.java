@@ -982,10 +982,10 @@ public final class SmokeTest extends Instrumentation {
               Object raster=field(slot,"raster");android.graphics.Bitmap bitmap=(android.graphics.Bitmap)field(raster,"bitmap");
               String url=(String)field(raster,"url"),settings=(String)field(surface,"effectsKey");Object sample=field(raster,"sample"),preview=field(raster,"preview");
               String key=url+":"+(Boolean.TRUE.equals(preview)?"preview":"body")+":"+sample+":"+bitmap.getWidth()+"x"+bitmap.getHeight();
-              Object result=adjustments.get(key);
-              if(result==null)result=adjustments.get(key+settings);
-              if(result==null)result=adjustments.get(url+":"+sample+settings);
-              android.graphics.Bitmap adjusted=result==null||result instanceof android.graphics.Bitmap?(android.graphics.Bitmap)result:(android.graphics.Bitmap)field(result,"bitmap");
+              Object adjustedEntry=adjustments.get(key);
+              if(adjustedEntry==null)adjustedEntry=adjustments.get(key+settings);
+              if(adjustedEntry==null)adjustedEntry=adjustments.get(url+":"+sample+settings);
+              android.graphics.Bitmap adjusted=adjustedEntry==null||adjustedEntry instanceof android.graphics.Bitmap?(android.graphics.Bitmap)adjustedEntry:(android.graphics.Bitmap)field(adjustedEntry,"bitmap");
               rasters.put(new JSONObject().put("left",((android.graphics.RectF)field(slot,"rect")).left).put("top",((android.graphics.RectF)field(slot,"rect")).top).put("url",url).put("width",field(raster,"width")).put("height",field(raster,"height")).put("sample",sample).put("orientation",field(raster,"orientation")).put("preview",preview).put("bitmapWidth",bitmap.getWidth()).put("bitmapHeight",bitmap.getHeight()).put("color",bitmap.getPixel(bitmap.getWidth()/4,bitmap.getHeight()/4)).put("adjustedColor",adjusted==null?JSONObject.NULL:adjusted.getPixel(adjusted.getWidth()/4,adjusted.getHeight()/4)));
             }
             state.put("rasters",rasters).put("adjustedCount",((java.util.Map<?,?>)field(surface,"adjusted")).size());
