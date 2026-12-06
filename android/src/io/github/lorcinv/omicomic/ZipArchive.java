@@ -92,12 +92,23 @@ final class ZipArchive {
     if(date==0)return null;
     Calendar calendar=new GregorianCalendar();calendar.clear();calendar.set(1980+(date>>9),((date>>5)&15)-1,date&31,(time>>11)&31,(time>>5)&63,(time&31)*2);return calendar.getTimeInMillis();
   }
+  private long dataStart(SeekableSource source,Entry entry)throws IOException{
+    byte[] header=source.readAt(entry.offset,30);
+    if(u32(header,0)!=0x04034b50L||u16(header,8)!=entry.method||(u16(header,6)&1)!=0)throw new IOException("ZIP 索引已失效，请刷新目录。");
+    long start=entry.offset+30+u16(header,26)+u16(header,28);
+    check(start,entry.packed,source.size());
+    return start;
+  }
+  SeekableSource storedArchive(SeekableSource source,String name,long limit)throws IOException{
+    Entry entry=entries.get(name);
+    if(entry==null||entry.method!=0||entry.size!=entry.packed)return null;
+    if(entry.size>limit)throw new IOException("内层压缩包超过 "+(limit/(1024*1024))+" MiB，请先解压后打开。");
+    return source.slice(dataStart(source,entry),entry.size);
+  }
   byte[] read(SeekableSource source,String name,long limit)throws IOException{
     Entry e=entries.get(name);if(e==null)throw new FileNotFoundException("压缩包图片已不存在。");
     if(e.size>limit||e.size>Integer.MAX_VALUE)throw new IOException("文件内容超过手机端读取上限。");
-    byte[] header=source.readAt(e.offset,30);
-    if(u32(header,0)!=0x04034b50L||u16(header,8)!=e.method||(u16(header,6)&1)!=0)throw new IOException("ZIP 图片索引已失效，请刷新目录。");
-    long start=e.offset+30+u16(header,26)+u16(header,28);check(start,e.packed,source.size());
+    long start=dataStart(source,e);
     byte[] data=new byte[(int)e.size];Inflater inflater=e.method==8?new Inflater(true):null;
     try(InputStream raw=source.stream(start,e.packed);InputStream input=inflater==null?raw:new InflaterInputStream(raw,inflater,65536)){
       int done=0;while(done<data.length){int n=input.read(data,done,data.length-done);if(n<0)throw new EOFException("ZIP 图片数据不完整。");done+=n;}
@@ -108,9 +119,7 @@ final class ZipArchive {
   ImageInput stream(SeekableSource source,String name,long limit)throws IOException{
     Entry e=entries.get(name);if(e==null)throw new FileNotFoundException("压缩包图片已不存在。");
     if(e.size>limit)throw new IOException("动图超过 256 MiB 读取上限，请缩小后打开。");
-    byte[] header=source.readAt(e.offset,30);
-    if(u32(header,0)!=0x04034b50L||u16(header,8)!=e.method||(u16(header,6)&1)!=0)throw new IOException("ZIP 图片索引已失效，请刷新目录。");
-    long start=e.offset+30+u16(header,26)+u16(header,28);check(start,e.packed,source.size());
+    long start=dataStart(source,e);
     InputStream raw=source.stream(start,e.packed);
     if(e.method==0)return new ImageInput(raw,e.size,limit,e.crc);
     Inflater inflater=new Inflater(true);
@@ -120,9 +129,7 @@ final class ZipArchive {
   void copyTo(SeekableSource source,String name,OutputStream output,long limit)throws IOException{
     Entry e=entries.get(name);if(e==null)throw new FileNotFoundException("内层压缩包已不存在。");
     if(e.size>limit)throw new IOException("内层压缩包超过 "+(limit/(1024*1024))+" MiB，请先解压后打开。");
-    byte[] header=source.readAt(e.offset,30);
-    if(u32(header,0)!=0x04034b50L||u16(header,8)!=e.method||(u16(header,6)&1)!=0)throw new IOException("ZIP 索引已失效，请刷新目录。");
-    long start=e.offset+30+u16(header,26)+u16(header,28);check(start,e.packed,source.size());
+    long start=dataStart(source,e);
     Inflater inflater=e.method==8?new Inflater(true):null;
     try(InputStream raw=source.stream(start,e.packed);InputStream input=inflater==null?raw:new InflaterInputStream(raw,inflater,65536)){
       CRC32 crc=new CRC32();byte[] buffer=new byte[65536];long done=0;int n;

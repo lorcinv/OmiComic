@@ -8,6 +8,8 @@ import android.webkit.WebView;
 import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 
 /** Separate, same-signer instrumentation APK. The shipped app needs no debug bridge. */
@@ -895,7 +897,7 @@ public final class SmokeTest extends Instrumentation {
         if("hold".equals(zoomGate)){
           if(zoomDetailGate!=null)zoomDetailGate.countDown();
           CountDownLatch release=new CountDownLatch(1),started=new CountDownLatch(1);zoomDetailGate=release;
-          Object queue=field(field(activity,"readerSurface"),"details");java.lang.reflect.Method execute=queue.getClass().getDeclaredMethod("execute",int.class,Runnable.class);execute.setAccessible(true);
+          Object queue=field(field(activity,"readerSurface"),mode.equals("nested-effects")?"prefetch":"details");java.lang.reflect.Method execute=queue.getClass().getDeclaredMethod("execute",int.class,Runnable.class);execute.setAccessible(true);
           execute.invoke(queue,-100,(Runnable)()->{started.countDown();try{release.await(20,TimeUnit.SECONDS);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}});
           if(!started.await(5,TimeUnit.SECONDS))throw new IOException("Detail test gate did not start");
           eval("window.__omiDetailGateStarted="+SystemClock.uptimeMillis()+";window.__omiDetailGate=null");
@@ -975,8 +977,29 @@ public final class SmokeTest extends Instrumentation {
           final java.lang.reflect.Method hasRaster=stored;
           String[] snapshot={null};runOnMainSync(()->{try{
             JSONObject state=(JSONObject)stats.invoke(surface);Object current=field(surface,"current");JSONArray rasters=new JSONArray();
-            if(current!=null)for(Object slot:(java.util.List<?>)field(current,"slots")){Object raster=field(slot,"raster");android.graphics.Bitmap bitmap=(android.graphics.Bitmap)field(raster,"bitmap"),adjusted=(android.graphics.Bitmap)((java.util.Map<?,?>)field(surface,"adjusted")).get((String)field(raster,"url")+":"+field(raster,"sample")+(String)field(surface,"effectsKey"));rasters.put(new JSONObject().put("left",((android.graphics.RectF)field(slot,"rect")).left).put("top",((android.graphics.RectF)field(slot,"rect")).top).put("url",field(raster,"url")).put("width",field(raster,"width")).put("height",field(raster,"height")).put("sample",field(raster,"sample")).put("orientation",field(raster,"orientation")).put("preview",field(raster,"preview")).put("bitmapWidth",bitmap.getWidth()).put("bitmapHeight",bitmap.getHeight()).put("color",bitmap.getPixel(bitmap.getWidth()/4,bitmap.getHeight()/4)).put("adjustedColor",adjusted==null?JSONObject.NULL:adjusted.getPixel(adjusted.getWidth()/4,adjusted.getHeight()/4)));}
+            Map<?,?> adjustments=(Map<?,?>)field(surface,"adjusted");
+            if(current!=null)for(Object slot:(java.util.List<?>)field(current,"slots")){
+              Object raster=field(slot,"raster");android.graphics.Bitmap bitmap=(android.graphics.Bitmap)field(raster,"bitmap");
+              String url=(String)field(raster,"url"),settings=(String)field(surface,"effectsKey");Object sample=field(raster,"sample"),preview=field(raster,"preview");
+              String key=url+":"+(Boolean.TRUE.equals(preview)?"preview":"body")+":"+sample+":"+bitmap.getWidth()+"x"+bitmap.getHeight();
+              Object result=adjustments.get(key);
+              if(result==null)result=adjustments.get(key+settings);
+              if(result==null)result=adjustments.get(url+":"+sample+settings);
+              android.graphics.Bitmap adjusted=result==null||result instanceof android.graphics.Bitmap?(android.graphics.Bitmap)result:(android.graphics.Bitmap)field(result,"bitmap");
+              rasters.put(new JSONObject().put("left",((android.graphics.RectF)field(slot,"rect")).left).put("top",((android.graphics.RectF)field(slot,"rect")).top).put("url",url).put("width",field(raster,"width")).put("height",field(raster,"height")).put("sample",sample).put("orientation",field(raster,"orientation")).put("preview",preview).put("bitmapWidth",bitmap.getWidth()).put("bitmapHeight",bitmap.getHeight()).put("color",bitmap.getPixel(bitmap.getWidth()/4,bitmap.getHeight()/4)).put("adjustedColor",adjusted==null?JSONObject.NULL:adjusted.getPixel(adjusted.getWidth()/4,adjusted.getHeight()/4)));
+            }
             state.put("rasters",rasters).put("adjustedCount",((java.util.Map<?,?>)field(surface,"adjusted")).size());
+            if(mode.equals("nested-effects")){
+              JSONArray tileStrengths=new JSONArray();
+              for(Object plan:((Map<?,?>)field(surface,"completeTilePlans")).values())for(Object key:(List<?>)field(plan,"keys")){
+                Object tile=adjustments.get(key);
+                tileStrengths.put(tile==null||tile instanceof android.graphics.Bitmap?-1:new JSONObject((String)field(tile,"effectsKey")).optInt("sharpen"));
+              }
+              Object archives=field(library,"nativeArchives");
+              long temporaryBytes=0;
+              synchronized(archives){for(Object file:((Map<?,?>)field(archives,"nestedFiles")).values())temporaryBytes+=((File)file).length();}
+              state.put("tileStrengths",tileStrengths).put("drawSharp",field(surface,"lastDrawSharp")).put("requestedSharpen",((JSONObject)field(surface,"effects")).optInt("sharpen")).put("nestedTemporaryBytes",temporaryBytes);
+            }
             Object scene=field(activity,"sceneTransition");state.put("sceneCovered",field(scene,"snapshot")!=null||field(scene,"reveal")!=null||(Boolean)field(scene,"readerCapturing"));
             WindowInsets insets=web.getRootWindowInsets();
             if(Build.VERSION.SDK_INT>=30&&insets!=null)state.put("statusBarVisible",insets.isVisible(WindowInsets.Type.statusBars())).put("systemBarsBehavior",web.getWindowInsetsController().getSystemBarsBehavior());

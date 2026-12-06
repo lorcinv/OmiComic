@@ -54,9 +54,14 @@ final class NativeReaderSurface extends View {
   private volatile Frame pendingFrame;
   private boolean active,readerOpen;
   private int background=0xffefefed;
-  private String effectsKey="";
+  private volatile String effectsKey="";
   private JSONObject effects=new JSONObject();
-  private final Map<String,Bitmap> adjusted=new LinkedHashMap<>(8,.75f,true);
+  private static final class AdjustedRaster {
+    final String effectsKey;
+    final Bitmap bitmap;
+    AdjustedRaster(String effectsKey,Bitmap bitmap){this.effectsKey=effectsKey;this.bitmap=bitmap;}
+  }
+  private final Map<String,AdjustedRaster> adjusted=new LinkedHashMap<>(8,.75f,true);
   private final Map<String,Long> adjusting=new HashMap<>();
   private final Set<String> failedTiles=new HashSet<>();
   private long adjustedBytes;
@@ -154,7 +159,10 @@ final class NativeReaderSurface extends View {
     int workers=Math.max(1,concurrency-1);prefetch.setCorePoolSize(Math.min(prefetch.getCorePoolSize(),workers));prefetch.setMaximumPoolSize(workers);prefetch.setCorePoolSize(workers);
     try{background=Color.parseColor(args.optString("background","#efefed"));}catch(Exception ignored){}
     JSONObject value=args.optJSONObject("effects");String key=value==null?"":value.toString();
-    if(!key.equals(effectsKey)){effectsKey=key;effects=value==null?new JSONObject():value;adjusted.clear();adjustedBytes=0;tilePresentations.clear();}
+    if(!key.equals(effectsKey)){
+      effectsKey=key;effects=value==null?new JSONObject():value;
+      if(!NativeImageAdjustments.changed(effects)){adjusted.clear();adjustedBytes=0;}
+    }
     boolean wasActive=active;active=args.optBoolean("active");
     boolean wasReading=readerOpen;readerOpen=args.optBoolean("reading",active);
     synchronized(cacheLock){if(readerOpen&&!wasReading)library.beginReaderSession();else if(!readerOpen&&wasReading)library.endReaderSession();}
@@ -702,13 +710,13 @@ final class NativeReaderSurface extends View {
       TilePresentation shown=tilePresentations.get(viewKey(slot));
       if(shown==null){shown=new TilePresentation();tilePresentations.put(viewKey(slot),shown);}
       TilePlan plan=holdQuality?atSlotOrNull(shown.current,slot):tilePlan(slot,frame.clip,tileBudget()/Math.max(1,frame.slots.size()));
-      plans.add(plan);if(plan!=null)wanted.addAll(plan.keys);if(slot.raster!=null)visibleAdjustments.add(rasterAdjustmentKey(slot.raster)+effectsKey);
+      plans.add(plan);if(plan!=null)wanted.addAll(plan.keys);if(slot.raster!=null)visibleAdjustments.add(rasterAdjustmentKey(slot.raster));
       if(shown.current!=null)wanted.addAll(shown.current.keys);
       if(shown.previous!=null)wanted.addAll(shown.previous.keys);
       TilePlan ahead=plannedDetails.get(viewKey(slot));if(!holdQuality&&plan!=null&&ahead!=null)wanted.addAll(ahead.keys);
     }
     tilePresentations.keySet().retainAll(pageUrls);completeTilePlans.keySet().retainAll(pageUrls);
-    for(String key:wanted)visibleAdjustments.add(key+effectsKey);
+    visibleAdjustments.addAll(wanted);
     synchronized(cacheLock){visibleTiles.clear();visibleTiles.addAll(wanted);visibleTiles.addAll(pendingDetailKeys);trim();}
     // Decode the next complete sharp region while the current one still covers
     // the viewport. Its keys share the existing two-region memory reservation.
@@ -834,11 +842,18 @@ final class NativeReaderSurface extends View {
     List<Rect> missing=new ArrayList<>();List<String> keys=new ArrayList<>();List<Tile> ready=new ArrayList<>();boolean complete=true;
     synchronized(cacheLock){for(int i=0;i<plan.keys.size();i++){String key=plan.keys.get(i);Tile tile=tiles.get(key);ready.add(tile);if(tile==null){complete=false;if(requestMissing&&!tilesPending.containsKey(key)&&!failedTiles.contains(key)){tilesPending.put(key,generation);missing.add(plan.regions.get(i));keys.add(key);}}}}
     List<Bitmap> processed=new ArrayList<>();
-    if(complete)for(int i=0;i<ready.size();i++){String key=plan.keys.get(i);processed.add(adjust(key,ready.get(i).bitmap));if(NativeImageAdjustments.changed(effects)&&!adjusted.containsKey(key+effectsKey))complete=false;}
-    // Replace the visible region as one complete quality level, never a mosaic
-    // of old/new tiles. The filtered base stays intact while any tile is missing.
+    String settings=null;boolean matching=true;
+    if(complete)for(int i=0;i<ready.size();i++){
+      String key=plan.keys.get(i);Bitmap raw=ready.get(i).bitmap;
+      Bitmap bitmap=adjust(key,raw);processed.add(bitmap);
+      AdjustedRaster result=bitmap==raw?null:adjusted.get(key);
+      String revision=result==null?"":result.effectsKey;
+      if(i==0)settings=revision;else matching&=Objects.equals(settings,revision);
+    }
+    // Geometry and decoding determine the pixel density. Changes to the
+    // filters must never send a complete detail region back to the base bitmap.
     if(complete&&canvas!=null)for(int i=0;i<ready.size();i++){
-      Rect region=plan.regions.get(i);RectF dst=new RectF(slot.rect.left+(float)region.left/raster.width*slot.rect.width(),slot.rect.top+(float)region.top/raster.height*slot.rect.height(),slot.rect.left+(float)region.right/raster.width*slot.rect.width(),slot.rect.top+(float)region.bottom/raster.height*slot.rect.height());canvas.drawBitmap(processed.get(i),null,dst,paint);
+      Rect region=plan.regions.get(i);RectF dst=new RectF(slot.rect.left+(float)region.left/raster.width*slot.rect.width(),slot.rect.top+(float)region.top/raster.height*slot.rect.height(),slot.rect.left+(float)region.right/raster.width*slot.rect.width(),slot.rect.top+(float)region.bottom/raster.height*slot.rect.height());canvas.drawBitmap(matching?processed.get(i):ready.get(i).bitmap,null,dst,paint);
     }
     if(missing.isEmpty()||!requestMissing)return complete;
     final int resolution=plan.sample;final float density=plan.density;final long expected=generation;
@@ -883,7 +898,7 @@ final class NativeReaderSurface extends View {
       RectF dst=new RectF(preview.rect);float fit=Math.min(dst.width()/raster.width,dst.height()/raster.height),w=raster.width*fit,h=raster.height*fit;
       float x=dst.centerX(),y=dst.centerY();dst.set(x-w/2,y-h/2,x+w/2,y+h/2);
       canvas.save();canvas.clipRect(preview.clip);Path rounded=new Path();rounded.addRoundRect(preview.rect,4*getResources().getDisplayMetrics().density,4*getResources().getDisplayMetrics().density,Path.Direction.CW);canvas.clipPath(rounded);
-      paint.setAlpha(255);Bitmap bitmap=adjusted.get(rasterAdjustmentKey(raster)+effectsKey);canvas.drawBitmap(bitmap==null?raster.bitmap:bitmap,null,dst,paint);canvas.restore();sharedPreviewDraws++;previewRasterUrls.add(raster.url);
+      paint.setAlpha(255);AdjustedRaster bitmap=adjusted.get(rasterAdjustmentKey(raster));canvas.drawBitmap(bitmap==null?raster.bitmap:bitmap.bitmap,null,dst,paint);canvas.restore();sharedPreviewDraws++;previewRasterUrls.add(raster.url);
     }
     if(missing)restoreVisiblePreviews();
   }
@@ -934,17 +949,30 @@ final class NativeReaderSurface extends View {
   }
   private Bitmap adjust(String key,Bitmap source){
     if(!NativeImageAdjustments.changed(effects))return source;
-    String cacheKey=key+effectsKey;Bitmap ready=adjusted.get(cacheKey);if(ready!=null)return ready;
+    AdjustedRaster ready=adjusted.get(key);
+    if(ready!=null&&ready.effectsKey.equals(effectsKey))return ready.bitmap;
+    String cacheKey=key+"\n"+effectsKey;
     if(!adjusting.containsKey(cacheKey)){
       final String settingsKey=effectsKey;final JSONObject settings=effects;final long expected=generation;
       adjusting.put(cacheKey,expected);
       prefetch.execute(2,()->{
-        Bitmap processed=null;try{if(expected==generation)processed=NativeImageAdjustments.apply(source,settings);}catch(OutOfMemoryError ignored){}
+        Bitmap processed=null;try{if(expected==generation&&settingsKey.equals(effectsKey))processed=NativeImageAdjustments.apply(source,settings);}catch(OutOfMemoryError ignored){}
         final Bitmap result=processed;
-        post(()->{if(Objects.equals(adjusting.get(cacheKey),expected))adjusting.remove(cacheKey);if(result==null||expected!=generation||!settingsKey.equals(effectsKey))return;adjusted.put(cacheKey,result);adjustedBytes+=result.getAllocationByteCount();Iterator<Map.Entry<String,Bitmap>> it=adjusted.entrySet().iterator();while(adjustedBytes>Math.max(8L*1024*1024,budget/3)&&it.hasNext()){Map.Entry<String,Bitmap> entry=it.next();if(visibleAdjustments.contains(entry.getKey()))continue;adjustedBytes-=entry.getValue().getAllocationByteCount();it.remove();}invalidate();});
+        post(()->{
+          if(Objects.equals(adjusting.get(cacheKey),expected))adjusting.remove(cacheKey);
+          if(result==null||expected!=generation||!settingsKey.equals(effectsKey))return;
+          AdjustedRaster previous=adjusted.put(key,new AdjustedRaster(settingsKey,result));
+          adjustedBytes+=result.getAllocationByteCount()-(previous==null?0:previous.bitmap.getAllocationByteCount());
+          Iterator<Map.Entry<String,AdjustedRaster>> it=adjusted.entrySet().iterator();
+          while(adjustedBytes>Math.max(8L*1024*1024,budget/3)&&it.hasNext()){
+            Map.Entry<String,AdjustedRaster> entry=it.next();if(visibleAdjustments.contains(entry.getKey()))continue;
+            adjustedBytes-=entry.getValue().bitmap.getAllocationByteCount();it.remove();
+          }
+          invalidate();
+        });
       });
     }
-    return source;
+    return ready==null?source:ready.bitmap;
   }
   void trimMemory(){library.releaseReaderDetails();synchronized(cacheLock){Iterator<Map.Entry<String,Raster>> it=cache.entrySet().iterator();while(it.hasNext()){Map.Entry<String,Raster> e=it.next();if(!pinned.contains(e.getKey())){bytes-=e.getValue().bitmap.getAllocationByteCount();it.remove();}}tiles.clear();tileBytes=0;}tilePresentations.clear();completeTilePlans.clear();restoreTilePlans.clear();plannedDetails.clear();adjusted.clear();adjustedBytes=0;}
   JSONObject stats()throws JSONException{synchronized(cacheLock){return new JSONObject().put("active",active).put("drawnFrames",drawnFrames).put("emptyFrames",emptyFrames).put("retainedFrames",retainedFrames).put("bitmapDecodes",bitmapDecodes).put("bitmapHits",bitmapHits).put("nativeBitmapDecodes",nativeBitmapDecodes).put("nativeTileDecodes",nativeTileDecodes).put("tileDecodes",tileDecodes).put("decodeMs",decodeMs).put("readMs",readMs).put("bitmapBytes",bytes).put("tileBytes",tileBytes).put("displayRasterBytes",displayBytes).put("displayRasterBuilds",displayBuilds).put("displayRasterHits",displayHits).put("displayRasterBuildMs",displayBuildMs).put("tileFilterBuilds",tileFilterBuilds).put("budget",budget).put("visiblePages",current==null?0:current.slots.size()).put("previewHits",previewHits).put("sharedPreviewDraws",sharedPreviewDraws).put("rasterDiskHits",rasterDiskHits).put("rasterSourceSkips",rasterSourceSkips).put("refinements",refinements).put("refinementFailures",refinementFailures).put("refinementCancellations",refinementCancellations).put("previewRestores",previewRestores).put("previewSlots",previews.size()).put("previewRasterUrls",new JSONArray(previewRasterUrls)).put("tileBudget",tileBudget()).put("cancelledLoads",cancelledLoads).put("retiredBytes",retiredBytes).put("coalescedFrames",coalescedFrames).put("retainedLoads",retainedLoads).put("clearPrefetches",clearPrefetches).put("rasterWriteCount",rasterWriteCount).put("deferredRasterWrites",deferredRasterWrites).put("pendingRasterWrites",pendingWrites.size());}}

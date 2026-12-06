@@ -27,7 +27,9 @@ export function queueImageProcessing(prepare: Work['prepare'], denoise: number, 
   waiting.push(task); next();
   return () => { task.cancelled = true; const index = waiting.indexOf(task); if (index >= 0) waiting.splice(index, 1); };
 }
+export const processingPreviewPixels = 4_000_000;
+export const processingPreviewEdge = 8192;
 export function processingPreviewSize(width: number, height: number, shownWidth: number, shownHeight: number, dpr: number) {
-  const scale = Math.min(1, Math.max(shownWidth * dpr / width, shownHeight * dpr / height), Math.sqrt(4_000_000 / (width * height)), 8192 / Math.max(width, height));
+  const scale = Math.min(1, Math.max(shownWidth * dpr / width, shownHeight * dpr / height), Math.sqrt(processingPreviewPixels / (width * height)), processingPreviewEdge / Math.max(width, height));
   return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) };
 }

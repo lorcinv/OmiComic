@@ -19,7 +19,9 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows、macOS 和 Android 最新版均为 **1.2.13**。
+当前源码版本为 **1.2.14**，包含高清画面调整、嵌套 ZIP 打开速度和 Android 文件夹封面的修复。[更新记录](CHANGELOG.md)
+
+Windows、macOS 和 Android 已发布下载版均为 **1.2.13**。
 
 | 平台 | 安装包 |
 | --- | --- |

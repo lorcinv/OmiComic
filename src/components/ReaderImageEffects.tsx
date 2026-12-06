@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ImageAdjustments } from '../../electron/shared/readerPreferences';
-import { queueImageProcessing, processingPreviewSize } from '../reader/processingClient';
+import { queueImageProcessing, processingPreviewSize, processingPreviewEdge, processingPreviewPixels } from '../reader/processingClient';
 import useReaderDisplaySampling from '../hooks/useReaderDisplaySampling';
 import { alignDisplayRaster } from '../reader/displayGeometry';
 import useReaderViewportRaster from '../hooks/useReaderViewportRaster';
@@ -23,17 +23,32 @@ export default function ReaderImageEffects({ children, settings, gammaId, source
   const [visible, setVisible] = useState(false), [sizeKey, setSizeKey] = useState('');
   const [processed, setProcessed] = useState<{ url: string; key: string } | null>(null), [status, setStatus] = useState('');
   const [decodedProcessed, setDecodedProcessed] = useState<string | null>(null);
-  // A fit-size effect preview cannot supply source pixels at native zoom.
-  const processing = settings.enabled && processable && (settings.denoise > 0 || settings.sharpen > 0);
+  const desktopImage = !isAndroid() && sampleable && processable;
+  const [width = 0, height = 0] = sizeKey.split(':').map(Number);
+  const needsViewport = desktopImage && (nativeZoom || width * height > processingPreviewPixels || Math.max(width, height) > processingPreviewEdge);
+  // Use the visible source region when a complete preview would undersample it.
+  const processing = !needsViewport && settings.enabled && processable && (settings.denoise > 0 || settings.sharpen > 0);
   const processingKey = JSON.stringify([sourceKey, layoutKey, sizeKey, settings.denoise, settings.sharpen]);
   const processedUrl = processed?.key === processingKey ? processed.url : null;
   useEffect(() => {
     const element = host.current;
+    if (!element || !processable || (!desktopImage && !processing)) return;
+    const measure = () => {
+      const box = element.getBoundingClientRect(), density = window.devicePixelRatio || 1;
+      const w = Math.min(sourceWidth || Infinity, Math.round(box.width * density));
+      const h = Math.min(sourceHeight || Infinity, Math.round(box.height * density));
+      setSizeKey(`${w}:${h}`);
+    };
+    const resize = new ResizeObserver(measure);
+    resize.observe(element); window.addEventListener('resize', measure); measure();
+    return () => { resize.disconnect(); window.removeEventListener('resize', measure); };
+  }, [desktopImage, processable, processing, sourceWidth, sourceHeight]);
+  useEffect(() => {
+    const element = host.current;
     if (!element || !processing) return;
     const observer = new IntersectionObserver(entries => setVisible(entries[0]?.isIntersecting ?? false), { root: element.closest('.reader-stage'), threshold: 0 });
-    const resize = new ResizeObserver(() => { const box = element.getBoundingClientRect(); setSizeKey(`${Math.round(box.width)}:${Math.round(box.height)}`); });
-    observer.observe(element); resize.observe(element);
-    return () => { observer.disconnect(); resize.disconnect(); setVisible(false); };
+    observer.observe(element);
+    return () => { observer.disconnect(); setVisible(false); };
   }, [processing]);
   useEffect(() => {
     setProcessed(null); setStatus('');
@@ -66,13 +81,13 @@ export default function ReaderImageEffects({ children, settings, gammaId, source
     sampled:(bytes:number)=>{sampled=bytes;owner?.(sampled+viewport);},
     viewport:(bytes:number)=>{viewport=bytes;owner?.(sampled+viewport);},
   };},[sourceKey]);
-  const viewportEnabled=!isAndroid()&&sampleable&&processable&&!displayProcessed&&(nativeZoom||preferDesktopViewportDisplay(sourceWidth,sourceHeight));
+  const viewportEnabled=desktopImage&&!displayProcessed&&(needsViewport||preferDesktopViewportDisplay(sourceWidth,sourceHeight));
   // The effect worker already prepares a display-sized image, as in 1.1.38.
   // Resampling it again costs a second job and softens the same pixels twice.
   // Fit-size antialiasing stays off-thread and never gates navigation. Every
   // enlargement uses the source viewport immediately, including modest zooms.
-  const sampled = useReaderDisplaySampling(host, sourceKey, sampleable && processable && !processing, false, allocations.sampled, { width: sourceWidth, height: sourceHeight, encodedBytes: sourceBytes }, layoutKey, samplingPriority,!isAndroid(),nativeZoom);
-  const viewport=useReaderViewportRaster(host,sourceKey,viewportEnabled,allocations.viewport,nativeZoom&&settings.enabled?settings.denoise:0,nativeZoom&&settings.enabled?settings.sharpen:0,alignmentKey);
+  const sampled = useReaderDisplaySampling(host, sourceKey, sampleable && processable && !processing, false, allocations.sampled, { width: sourceWidth, height: sourceHeight, encodedBytes: sourceBytes }, layoutKey, samplingPriority,!isAndroid(),needsViewport);
+  const viewport=useReaderViewportRaster(host,sourceKey,viewportEnabled,allocations.viewport,needsViewport&&settings.enabled?settings.denoise:0,needsViewport&&settings.enabled?settings.sharpen:0,alignmentKey);
   const prepared = useRef(onPrepared); prepared.current = onPrepared;
   const readiness = useRef(onReadinessChange); readiness.current = onReadinessChange;
   useLayoutEffect(() => {

@@ -19,7 +19,9 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-Windows, macOS, and Android are all at **1.2.13**.
+Source version **1.2.14** fixes high-resolution image adjustments, slow opening of nested ZIPs, and Android folder covers. [Changelog](CHANGELOG.md)
+
+The published downloads for Windows, macOS, and Android are at **1.2.13**.
 
 | Platform | Package |
 | --- | --- |

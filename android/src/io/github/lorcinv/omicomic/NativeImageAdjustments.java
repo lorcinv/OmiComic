@@ -33,7 +33,7 @@ final class NativeImageAdjustments {
       if(s.optBoolean("invert")){nr=255-nr;ng=255-ng;nb=255-nb;}
       pixels[i]=(p&0xff000000)|(clamp(nr)<<16)|(clamp(ng)<<8)|clamp(nb);
     }
-    Bitmap result=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);result.prepareToDraw();return result;
+    Bitmap result=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);result.setHasMipMap(bitmap.hasMipMap());result.prepareToDraw();return result;
   }
   private static double detail(double n){return Math.abs(n)<3?0:Math.max(-24,Math.min(24,n));}
 }

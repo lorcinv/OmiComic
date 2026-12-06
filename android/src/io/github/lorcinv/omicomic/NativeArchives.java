@@ -115,6 +115,31 @@ final class NativeArchives implements Closeable {
     try{String[] parts=name.substring(NESTED_PREFIX.length()).split("/");for(int i=0;i<parts.length;i++)parts[i]=java.net.URLDecoder.decode(parts[i].replace("+","%2B"),"UTF-8");return String.join(" / ",parts);}catch(Exception invalid){return name;}
   }
   private String childKey(String key,String name){return key+"\n@nested:"+name;}
+  private ZipArchive zipIndex(SeekableSource source,String key)throws IOException{
+    ZipArchive zip=zipIndexes.get(key);
+    if(zip==null)zip=ZipArchive.restore(disk.get("zip4\n"+key),source.size());
+    if(zip==null){zip=ZipArchive.open(source);if(zip!=null){indexBuilds++;disk.put("zip4\n"+key,zip.serialize());}}
+    if(zip!=null){
+      zipIndexes.put(key,zip);
+      while(zipIndexes.size()>32)zipIndexes.remove(zipIndexes.keySet().iterator().next());
+    }
+    return zip;
+  }
+  private synchronized SeekableSource nestedSource(SeekableSource source,String key,String name)throws IOException{
+    ZipArchive parent=zipIndex(source,key);
+    String lower=name.toLowerCase(Locale.ROOT);
+    if(parent!=null&&(lower.endsWith(".zip")||lower.endsWith(".cbz"))){
+      SeekableSource slice=parent.storedArchive(source,name,MAX_NESTED);
+      if(slice!=null){
+        boolean usable=false;
+        try{
+          usable=zipIndex(slice,childKey(key,name))!=null;
+          if(usable)return slice;
+        }finally{if(!usable)slice.close();}
+      }
+    }
+    return new SeekableSource(stage(source,key,name));
+  }
   private synchronized File stage(SeekableSource source,String key,String name)throws IOException{
     String id=childKey(key,name);File cached=nestedFiles.get(id);if(cached!=null&&cached.isFile())return cached;
     if(!nestedDirectory.isDirectory()&&!nestedDirectory.mkdirs())throw new IOException("无法创建内层压缩包缓存。");
@@ -150,10 +175,9 @@ final class NativeArchives implements Closeable {
     try {
     LinkedHashMap<String,PageEntry> index=indexes.get(key);
     if(index==null){
-      ZipArchive zip=ZipArchive.restore(disk.get("zip4\n"+key),source.size());
-      if(zip==null){zip=ZipArchive.open(source);if(zip!=null){indexBuilds++;disk.put("zip4\n"+key,zip.serialize());}}
+      ZipArchive zip=zipIndex(source,key);
       if(zip!=null){
-        zipIndexes.put(key,zip);index=new LinkedHashMap<>();int ordinal=0;
+        index=new LinkedHashMap<>();int ordinal=0;
         for(ZipArchive.Entry entry:zip.entries.values())index.put(entry.name,new PageEntry(ordinal++,entry.modified));
       }
     }
@@ -195,8 +219,8 @@ final class NativeArchives implements Closeable {
         if(image(row.getKey())){names.add(row.getKey());flattened.put(row.getKey(),row.getValue());continue;}
         if(!archive(row.getKey()))continue;
         if(depth>=3)throw new IOException("压缩包嵌套超过 3 层，请解压一层后打开。");
-        File child=stage(source,key,row.getKey());String nestedKey=childKey(key,row.getKey());
-        try(SeekableSource nested=new SeekableSource(child)){
+        String nestedKey=childKey(key,row.getKey());
+        try(SeekableSource nested=nestedSource(source,key,row.getKey())){
           for(String page:images(nested,nestedKey,depth+1)){
             if(flattened.size()>=MAX_ENTRIES)throw new IOException("压缩包条目过多。");
             String virtual=nestedName(row.getKey(),page);names.add(virtual);
@@ -227,12 +251,11 @@ final class NativeArchives implements Closeable {
     ZipArchive zip;PageEntry metadata;
     synchronized(this){
       if(!indexes.containsKey(identity))images(source,identity);
-      metadata=indexes.get(identity).get(name);zip=zipIndexes.get(identity);
+      metadata=indexes.get(identity).get(name);zip=zipIndex(source,identity);
       if(metadata==null)throw new IOException("压缩包图片已不存在或超出读取上限。");
     }
     if(metadata.nestedArchive!=null){
-      File child=stage(source,identity,metadata.nestedArchive);
-      try(SeekableSource nested=new SeekableSource(child)){return read(nested,childKey(identity,metadata.nestedArchive),metadata.childName);}
+      try(SeekableSource nested=nestedSource(source,identity,metadata.nestedArchive)){return read(nested,childKey(identity,metadata.nestedArchive),metadata.childName);}
     }
     if(zip!=null){
       // pread has an independent cursor. A background ZIP page must not hold
@@ -266,10 +289,10 @@ final class NativeArchives implements Closeable {
   /** Independent stream lifetime: WebView can close it on page changes. */
   ImageInput stream(SeekableSource source,String identity,String name,long limit)throws IOException{
     ZipArchive zip;PageEntry metadata;
-    synchronized(this){if(!indexes.containsKey(identity))images(source,identity);metadata=indexes.get(identity).get(name);zip=zipIndexes.get(identity);}
+    synchronized(this){if(!indexes.containsKey(identity))images(source,identity);metadata=indexes.get(identity).get(name);zip=zipIndex(source,identity);}
     if(metadata==null)throw new FileNotFoundException("压缩包图片已不存在。");
     if(metadata.nestedArchive!=null){
-      SeekableSource nested=new SeekableSource(stage(source,identity,metadata.nestedArchive));
+      SeekableSource nested=nestedSource(source,identity,metadata.nestedArchive);
       try{return stream(nested,childKey(identity,metadata.nestedArchive),metadata.childName,limit).own(nested);}catch(IOException|RuntimeException error){nested.close();throw error;}
     }
     if(zip!=null)return zip.stream(source,name,limit);
@@ -324,12 +347,12 @@ final class NativeArchives implements Closeable {
     return cover(source,key,0);
   }
   private byte[] cover(SeekableSource source,String key,int depth)throws IOException {
-    ZipArchive zip=ZipArchive.open(source);
+    ZipArchive zip;
+    synchronized(this){zip=zipIndex(source,key);}
     List<String> nested=new ArrayList<>();
     if(zip!=null){
       List<String> names=new ArrayList<>();for(String name:zip.entries.keySet()){if(image(name))names.add(name);else if(archive(name))nested.add(name);}
       names.sort(LocalLibrary::natural);if(!names.isEmpty())return zip.read(source,names.get(0),MAX_IMAGE);
-      synchronized(this){zipIndexes.put(key,zip);while(zipIndexes.size()>6){String oldest=zipIndexes.keySet().iterator().next();if(oldest.equals(key))break;zipIndexes.remove(oldest);}}
       return nestedCover(source,key,nested,depth);
     }
     Handle handle=open(source);
@@ -352,7 +375,7 @@ final class NativeArchives implements Closeable {
     names.sort(LocalLibrary::natural);int attempts=0;IOException last=null;
     for(String name:names){
       if(++attempts>4)break;
-      try{File file=stage(source,key,name);try(SeekableSource child=new SeekableSource(file)){return cover(child,childKey(key,name),depth+1);}}
+      try(SeekableSource child=nestedSource(source,key,name)){return cover(child,childKey(key,name),depth+1);}
       catch(IOException failed){last=failed;}
     }
     if(last!=null)throw last;throw new IOException("压缩包没有可阅读图片。");

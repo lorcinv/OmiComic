@@ -1,6 +1,6 @@
 import yauzl from "yauzl";
 import path from "node:path";
-import { createWriteStream, promises as fs } from "node:fs";
+import { createReadStream, createWriteStream, promises as fs } from "node:fs";
 import os from 'node:os';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -43,15 +43,32 @@ async function bounded<T>(action: () => Promise<T>, priority: Priority = 'backgr
   try { signal?.throwIfAborted(); return await foregroundWork(action); }
   finally { active--; if (seven) activeSeven--; drain(); }
 }
-function format(file: string): "zip" | "rar" | "7z" {
+type ZipSlice = { file: string; offset: number; length: number };
+type ArchiveSource = string | ZipSlice;
+const sourceFile = (source: ArchiveSource) => typeof source === 'string' ? source : source.file;
+const sourceId = (source: ArchiveSource) => typeof source === 'string' ? source : JSON.stringify([source.file, source.offset, source.length]);
+
+class ZipRangeReader extends yauzl.RandomAccessReader {
+  constructor(private readonly slice: ZipSlice) { super(); }
+  _readStreamForRange(start: number, end: number) {
+    const { file, offset, length } = this.slice;
+    if (start < 0 || end > length || end <= start) throw new Error('Invalid nested ZIP range');
+    return createReadStream(file, { start: offset + start, end: offset + end - 1 });
+  }
+}
+
+function format(file: ArchiveSource): "zip" | "rar" | "7z" {
+  if (typeof file !== 'string') return 'zip';
   const ext = path.extname(file).toLowerCase();
   if (ext === ".rar" || ext === ".cbr") return "rar";
   if (ext === ".7z" || ext === ".cb7") return "7z";
   if (ext === ".zip" || ext === ".cbz" || ext === ".epub") return "zip";
   throw new Error("Unsupported archive format");
 }
-async function openZip(file: string) {
-  return yauzl.openPromise(file, { autoClose: true, decodeStrings: true, validateEntrySizes: true, strictFileNames: false });
+async function openZip(file: ArchiveSource) {
+  const options = { autoClose: true, decodeStrings: true, validateEntrySizes: true, strictFileNames: false };
+  if (typeof file === 'string') return yauzl.openPromise(file, options);
+  return yauzl.fromRandomAccessReaderPromise(new ZipRangeReader(file), file.length, options);
 }
 function checkZip(entry: yauzl.Entry, guard: ReturnType<typeof createEntryGuard>) {
   guard({ virtualPath: entry.fileName, size: entry.uncompressedSize }, entry.compressedSize);
@@ -61,9 +78,9 @@ function checkZip(entry: yauzl.Entry, guard: ReturnType<typeof createEntryGuard>
 }
 const zipDirectories = new Map<string, { signature: string; entries: Map<string, yauzl.Entry> }>();
 const statSignature = (stat: { size: number; mtimeMs: number; ctimeMs: number }) => `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
-async function listZip(file: string): Promise<ArchiveEntry[]> {
+async function listZip(file: ArchiveSource): Promise<ArchiveEntry[]> {
   archiveMetrics.zipIndexes++;
-  const signature = statSignature(await fs.stat(file));
+  const id = sourceId(file), signature = statSignature(await fs.stat(sourceFile(file)));
   const zip = await openZip(file);
   try {
     if (zip.entryCount > ARCHIVE_LIMITS.entries) failLimit();
@@ -87,18 +104,17 @@ async function listZip(file: string): Promise<ArchiveEntry[]> {
         directory.set(entry.fileName, entry);
       }
     }
-    if (signature !== statSignature(await fs.stat(file))) throw new Error("Archive changed while indexing");
-    zipDirectories.delete(file);
-    zipDirectories.set(file, { signature, entries: directory });
+    if (signature !== statSignature(await fs.stat(sourceFile(file)))) throw new Error("Archive changed while indexing");
+    zipDirectories.delete(id);
+    zipDirectories.set(id, { signature, entries: directory });
     while (zipDirectories.size > 16) zipDirectories.delete(zipDirectories.keys().next().value!);
     return result;
   } finally { zip.close(); }
 }
 // yauzl validates sizes, but intentionally does not validate CRC32. Do it incrementally.
-async function* zipEntryChunks(file: string, name: string, limit: number, signal?: AbortSignal): AsyncGenerator<Buffer> {
+async function* zipEntryChunks(file: ArchiveSource, name: string, limit: number, signal?: AbortSignal): AsyncGenerator<Buffer> {
   signal?.throwIfAborted();
-  const cachedDirectory = zipDirectories.get(file);
-  const cachedEntry = cachedDirectory?.signature === statSignature(await fs.stat(file)) ? cachedDirectory.entries.get(name) : undefined;
+  const cachedEntry = await zipDirectoryEntry(file, name);
   const zip = await openZip(file);
   try {
     if (zip.entryCount > ARCHIVE_LIMITS.entries) failLimit();
@@ -133,6 +149,12 @@ async function* zipEntryChunks(file: string, name: string, limit: number, signal
     throw new 压缩包服务错误("ARCHIVE_ENTRY_NOT_FOUND", "压缩包中没有找到当前图片。");
   } finally { zip.close(); }
 }
+async function zipDirectoryEntry(source: ArchiveSource, name: string) {
+  const directory = zipDirectories.get(sourceId(source));
+  if (directory?.signature === statSignature(await fs.stat(sourceFile(source)))) return directory.entries.get(name);
+  return undefined;
+}
+
 const cache = new Map<string, { signature: string; entries: ArchiveEntry[] }>();
 const indexing = new Map<string, Promise<ArchiveEntry[]>>();
 const rawDirectories = new Map<string, { signature: string; entries: ArchiveEntry[] }>();
@@ -157,30 +179,30 @@ function trimMetadata() {
     total -= weight(largest.get(first)!); largest.delete(first);
   }
 }
-async function rawList(file: string): Promise<ArchiveEntry[]> {
-  const signature = statSignature(await fs.stat(file)), saved = rawDirectories.get(file);
+async function rawList(file: ArchiveSource): Promise<ArchiveEntry[]> {
+  const id = sourceId(file), signature = statSignature(await fs.stat(sourceFile(file))), saved = rawDirectories.get(id);
   if (saved?.signature === signature) return saved.entries;
-  const key = JSON.stringify([file,signature]);
+  const key = JSON.stringify([id,signature]);
   let task = rawIndexing.get(key);
   if (!task) {
-    task = (format(file) === 'zip' ? listZip(file) : listSevenZip(file)).finally(() => rawIndexing.delete(key));
+    task = (typeof file === 'string' && format(file) !== 'zip' ? listSevenZip(file) : listZip(file)).finally(() => rawIndexing.delete(key));
     rawIndexing.set(key,task);
   }
   const entries = await task;
-  rawDirectories.delete(file); rawDirectories.set(file, { signature, entries });
+  rawDirectories.delete(id); rawDirectories.set(id, { signature, entries });
   while (rawDirectories.size > 32) rawDirectories.delete(rawDirectories.keys().next().value!);
   trimMetadata();
   return entries;
 }
-async function rawRead(file: string, entry: ArchiveEntry, limit: number, signal?: AbortSignal): Promise<Buffer> {
+async function rawRead(file: ArchiveSource, entry: ArchiveEntry, limit: number, signal?: AbortSignal): Promise<Buffer> {
   archiveMetrics[format(file) === 'zip' ? 'zipReads' : 'sevenReads']++;
-  if (format(file) !== 'zip') return readSevenZip(file, entry, limit, signal);
+  if (typeof file === 'string' && format(file) !== 'zip') return readSevenZip(file, entry, limit, signal);
   const chunks = await Readable.from(zipEntryChunks(file, entry.virtualPath, limit, signal), { objectMode: false }).toArray();
   return Buffer.concat(chunks);
 }
 
-async function copyNested(file: string, entry: ArchiveEntry, destination: string): Promise<void> {
-  if (format(file) !== 'zip') {
+async function copyNested(file: ArchiveSource, entry: ArchiveEntry, destination: string): Promise<void> {
+  if (typeof file === 'string' && format(file) !== 'zip') {
     archiveMetrics.sevenReads++;
     await copySevenZip(file, entry, ARCHIVE_LIMITS.nestedBytes, destination);
     return;
@@ -189,20 +211,42 @@ async function copyNested(file: string, entry: ArchiveEntry, destination: string
   const stream = Readable.from(zipEntryChunks(file, entry.virtualPath, ARCHIVE_LIMITS.nestedBytes), { objectMode: false });
   await pipeline(stream, createWriteStream(destination, { flags: 'wx' }));
 }
-async function list(file: string, depth = 0, priority: Priority = 'background'): Promise<ArchiveEntry[]> {
-  const stat = await fs.stat(file);
+async function withArchiveChild<T>(parent: ArchiveSource, child: ArchiveEntry, action: (source: ArchiveSource) => Promise<T>, priority: Priority): Promise<T> {
+  if (child.size > ARCHIVE_LIMITS.nestedBytes) {
+    throw new 压缩包服务错误('ARCHIVE_LIMIT_EXCEEDED', '内层压缩包超过 512 MiB，请解压一层后打开。');
+  }
+  if (format(parent) === 'zip' && format(child.virtualPath) === 'zip') {
+    let entry = await zipDirectoryEntry(parent, child.virtualPath);
+    if (!entry) { await listZip(parent); entry = await zipDirectoryEntry(parent, child.virtualPath); }
+    if (entry?.compressionMethod === 0 && !entry.isEncrypted() && entry.uncompressedSize === child.size && entry.compressedSize === child.size) {
+      const outer = await openZip(parent);
+      let offset: number;
+      try {
+        const header = await outer.readLocalFileHeaderPromise(entry, { minimal: true });
+        offset = header.fileDataStart + (typeof parent === 'string' ? 0 : parent.offset);
+      } finally { outer.close(); }
+      // A stored member is a contiguous ZIP. Its own index and page CRCs still
+      // go through the normal ZIP reader, inside the bounds of that member.
+      return action({ file: sourceFile(parent), offset, length: child.size });
+    }
+  }
+  return withNestedArchive(sourceFile(parent), child, destination => copyNested(parent, child, destination), action, priority, sourceId(parent));
+}
+
+async function list(file: ArchiveSource, depth = 0, priority: Priority = 'background'): Promise<ArchiveEntry[]> {
+  const stat = await fs.stat(sourceFile(file));
   if (!stat.isFile()) throw new Error("Not a regular archive");
-  const signature = statSignature(stat);
-  const cached = cache.get(file);
+  const id = sourceId(file), signature = statSignature(stat);
+  const cached = cache.get(id);
   if (cached?.signature === signature) return cached.entries.map(entry => ({ ...entry }));
-  const key = JSON.stringify([file, signature]);
+  const key = JSON.stringify([id, signature]);
   let pending = indexing.get(key);
   if (!pending) {
     pending = (async () => {
       const raw = await rawList(file), result = raw.filter(entry => isImage(entry.virtualPath));
       for (const entry of raw.filter(entry => isNestedArchive(entry.virtualPath))) {
         if (depth >= 3) throw new 压缩包服务错误('ARCHIVE_LIMIT_EXCEEDED', '压缩包嵌套超过 3 层，请解压一层后打开。');
-        const inner = await withNestedArchive(file, entry, destination => copyNested(file, entry, destination), child => list(child, depth + 1, priority), priority);
+        const inner = await withArchiveChild(file, entry, child => list(child, depth + 1, priority), priority);
         for (const page of inner) {
           const chain = [entry.virtualPath, ...(page.archiveChain ?? [page.virtualPath])];
           result.push({ ...page, virtualPath: nestedVirtualPath(chain), archiveChain: chain });
@@ -215,8 +259,8 @@ async function list(file: string, depth = 0, priority: Priority = 'background'):
   }
   const entries = await pending;
   entries.sort(compareEntries);
-  cache.delete(file);
-  cache.set(file, { signature, entries });
+  cache.delete(id);
+  cache.set(id, { signature, entries });
   while (cache.size > 16) cache.delete(cache.keys().next().value!);
   trimMetadata();
   return entries.map(entry => ({ ...entry }));
@@ -224,7 +268,7 @@ async function list(file: string, depth = 0, priority: Priority = 'background'):
 export async function 读取压缩包图片列表(file: string): Promise<ArchiveEntry[]> {
   try { return await bounded(() => list(file, 0, 'foreground'), 'foreground', format(file) !== 'zip'); } catch (error) { throw normalizeArchiveError(error); }
 }
-async function coverCandidates(file: string, depth = 0): Promise<ArchiveEntry[]> {
+async function coverCandidates(file: ArchiveSource, depth = 0): Promise<ArchiveEntry[]> {
   const raw = await rawList(file), direct = raw.filter(entry => isImage(entry.virtualPath)).sort(compareEntries);
   if (direct.length) return direct;
   if (depth >= 3) return [];
@@ -232,7 +276,7 @@ async function coverCandidates(file: string, depth = 0): Promise<ArchiveEntry[]>
   for (const entry of raw.filter(entry => isNestedArchive(entry.virtualPath)).sort(compareEntries)) {
     if (++attempts > 4) break;
     try {
-      const inner = await withNestedArchive(file, entry, destination => copyNested(file, entry, destination), child => coverCandidates(child, depth + 1), 'background');
+      const inner = await withArchiveChild(file, entry, child => coverCandidates(child, depth + 1), 'background');
       if (inner.length) return inner.map(page => {
         const chain = [entry.virtualPath, ...(page.archiveChain ?? [page.virtualPath])];
         return { ...page, virtualPath: nestedVirtualPath(chain), archiveChain: chain };
@@ -264,12 +308,12 @@ export async function 读取压缩包单张图片(file: string, name: string, ma
       const entry = entries.find(item => item.virtualPath === name);
       if (!entry) throw new 压缩包服务错误("ARCHIVE_ENTRY_NOT_FOUND", "压缩包中没有找到当前图片。");
       if (entry.size > maxBytes) throw new 压缩包服务错误("ARCHIVE_IMAGE_TOO_LARGE", "当前图片过大，暂时无法安全读取。");
-      async function readChain(current: string, parts: string[], depth: number): Promise<Buffer> {
+      async function readChain(current: ArchiveSource, parts: string[], depth: number): Promise<Buffer> {
         const entries = await rawList(current), selected = entries.find(item => item.virtualPath === parts[depth]);
         if (!selected) throw new 压缩包服务错误('ARCHIVE_ENTRY_NOT_FOUND', '内层压缩包中没有找到当前图片。');
         signal?.throwIfAborted();
         if (depth === parts.length - 1) return rawRead(current, selected, maxBytes, signal);
-        return withNestedArchive(current, selected, destination => copyNested(current, selected, destination), child => readChain(child, parts, depth + 1), priority);
+        return withArchiveChild(current, selected, child => readChain(child, parts, depth + 1), priority);
       }
       return entry.archiveChain ? readChain(file, entry.archiveChain, 0) : rawRead(file, entry, maxBytes, signal);
     }, priority, format(file) !== 'zip', signal);

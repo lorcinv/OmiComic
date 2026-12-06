@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { deflateRawSync } = require('node:zlib');
 const archive = require('../dist-electron/services/archiveService');
 const { ARCHIVE_LIMITS, createEntryGuard, validateEntryName } = require('../dist-electron/services/archiveSafety');
 const { path7z: path7za } = require('7zip-bin-full');
@@ -15,9 +16,10 @@ function zip(entries) {
   const chunks = [], directory = []; let offset=0;
   for(const e of entries) {
     const name=Buffer.from(e.name); const data=e.data||Buffer.from('image fixture'); const crc=e.badCrc?0:crc32(data);
-    const local=Buffer.alloc(30); local.writeUInt32LE(0x04034b50);local.writeUInt16LE(20,4);local.writeUInt16LE(0x800|(e.encrypted?1:0),6);local.writeUInt32LE(crc,14);local.writeUInt32LE(data.length+(e.encrypted?12:0),18);local.writeUInt32LE(e.declaredSize??data.length,22);local.writeUInt16LE(name.length,26);
-    const central=Buffer.alloc(46);central.writeUInt32LE(0x02014b50);central.writeUInt16LE(20,4);central.writeUInt16LE(20,6);central.writeUInt16LE(0x800|(e.encrypted?1:0),8);central.writeUInt32LE(crc,16);central.writeUInt32LE(data.length+(e.encrypted?12:0),20);central.writeUInt32LE(e.declaredSize??data.length,24);central.writeUInt16LE(name.length,28);central.writeUInt32LE(offset,42);
-    chunks.push(local,name,data);directory.push(central,name);offset+=local.length+name.length+data.length;
+    const packed=e.deflate?deflateRawSync(data):data, method=e.deflate?8:0;
+    const local=Buffer.alloc(30); local.writeUInt32LE(0x04034b50);local.writeUInt16LE(20,4);local.writeUInt16LE(0x800|(e.encrypted?1:0),6);local.writeUInt16LE(method,8);local.writeUInt32LE(crc,14);local.writeUInt32LE(packed.length+(e.encrypted?12:0),18);local.writeUInt32LE(e.declaredSize??data.length,22);local.writeUInt16LE(name.length,26);
+    const central=Buffer.alloc(46);central.writeUInt32LE(0x02014b50);central.writeUInt16LE(20,4);central.writeUInt16LE(20,6);central.writeUInt16LE(0x800|(e.encrypted?1:0),8);central.writeUInt16LE(method,10);central.writeUInt32LE(crc,16);central.writeUInt32LE(packed.length+(e.encrypted?12:0),20);central.writeUInt32LE(e.declaredSize??data.length,24);central.writeUInt16LE(name.length,28);central.writeUInt32LE(offset,42);
+    chunks.push(local,name,packed);directory.push(central,name);offset+=local.length+name.length+packed.length;
   }
   const dir=Buffer.concat(directory);const end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);end.writeUInt32LE(dir.length,12);end.writeUInt32LE(offset,16);
   return Buffer.concat([...chunks,dir,end]);
@@ -71,8 +73,11 @@ test('nested ZIP/ZIP and ZIP/RAR pages retain exact names, bytes, and natural pa
 });
 
 test('nested archives reject corrupt containers, unsafe names and excessive depth', async t => {
- const corrupt=await fixture(t,'broken-inner.zip',[{name:'child.zip',data:zip([{name:'1.png'}]),badCrc:true}]);
+ const corrupt=await fixture(t,'broken-inner.zip',[{name:'child.zip',data:zip([{name:'1.png'}]),badCrc:true,deflate:true}]);
  await assert.rejects(archive.读取压缩包图片列表(corrupt),hasCode('ARCHIVE_READ_FAILED'));
+ const damagedPage=await fixture(t,'broken-page.zip',[{name:'stored.zip',data:zip([{name:'1.png',badCrc:true}])}]);
+ const [page]=await archive.读取压缩包图片列表(damagedPage);
+ await assert.rejects(archive.读取压缩包单张图片(damagedPage,page.virtualPath),hasCode('ARCHIVE_READ_FAILED'));
  const unsafe=await fixture(t,'unsafe-inner.zip',[{name:'child.zip',data:zip([{name:'../1.png'}])}]);
  await assert.rejects(archive.读取压缩包图片列表(unsafe));
  let nested=zip([{name:'1.png'}]);for(let n=0;n<4;n++)nested=zip([{name:`level-${n}.zip`,data:nested}]);
@@ -80,7 +85,7 @@ test('nested archives reject corrupt containers, unsafe names and excessive dept
  await assert.rejects(archive.读取压缩包图片列表(p),hasCode('ARCHIVE_LIMIT_EXCEEDED'));
 });
 
-test('nested covers stage only the first usable child and skip a bad candidate', async t => {
+test('nested covers open stored ZIP ranges and stage only a deflated child', async t => {
  const { nestedArchiveMetrics } = require('../dist-electron/services/nestedArchiveCache');
  const first=zip([{name:'1.png',data:Buffer.from('first cover')}]);
  const p=await fixture(t,'cover-only.zip',Array.from({length:18},(_,n)=>({name:`${String(n).padStart(3,'0')}.zip`,data:n===0?Buffer.from('broken'):first})));
@@ -88,7 +93,11 @@ test('nested covers stage only the first usable child and skip a bad candidate',
  const cover=await archive.读取压缩包封面列表(p);
  assert.equal(cover.length,1);assert.deepEqual(cover[0].archiveChain,['001.zip','1.png']);
  assert.equal((await archive.读取压缩包单张图片(p,cover[0].virtualPath,undefined,'background',true)).toString(),'first cover');
- assert.equal(nestedArchiveMetrics.extractions-before,2,'remaining 16 inner containers must not be staged for a cover');
+ assert.equal(nestedArchiveMetrics.extractions-before,0,'stored containers must not be staged for a cover');
+ const packed=await fixture(t,'deflated-inner.zip',[{name:'child.zip',data:first,deflate:true}]);
+ const [page]=await archive.读取压缩包图片列表(packed);
+ assert.equal((await archive.读取压缩包单张图片(packed,page.virtualPath)).toString(),'first cover');
+ assert.equal(nestedArchiveMetrics.extractions-before,1);
 });
 
 test('requested nested staging bypasses queued cover staging and shares an existing extraction', async t => {

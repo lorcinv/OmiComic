@@ -36,12 +36,12 @@ process.once('exit', () => {
 // Only archive containers enter this private scratch cache; image pages remain streamed.
 // Serialize decompression so several cover requests cannot allocate many large ZIPs.
 export async function withNestedArchive<T>(parent: string, entry: ArchiveEntry,
-  write: (file: string) => Promise<void>, action: (file: string) => Promise<T>, priority: Priority = 'background'): Promise<T> {
+  write: (file: string) => Promise<void>, action: (file: string) => Promise<T>, priority: Priority = 'background', parentId = parent): Promise<T> {
   if (entry.size > ARCHIVE_LIMITS.nestedBytes) {
     throw new 压缩包服务错误('ARCHIVE_LIMIT_EXCEEDED', '内层压缩包超过 512 MiB，请解压一层后打开。');
   }
   const stat = await fs.stat(parent);
-  const key = createHash('sha256').update(JSON.stringify([parent, stat.size, stat.mtimeMs, stat.ctimeMs, entry.virtualPath])).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify([parentId, stat.size, stat.mtimeMs, stat.ctimeMs, entry.virtualPath])).digest('hex');
   let item = cache.get(key);
   if (!item) {
     let task = pending.get(key);

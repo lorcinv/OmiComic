@@ -7,17 +7,18 @@ import { queueImageProcessing } from '../reader/processingClient';
  * bounded viewport instead of waiting for Chromium to reraster a giant layer. */
 export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,sourceKey: string,enabled: boolean,onBytes?: (bytes:number)=>void,denoise=0,sharpen=0,alignmentKey='') {
   const canvas=useRef<HTMLCanvasElement>(null),notify=useRef(onBytes);notify.current=onBytes;
-  const align=useRef(()=>{});
+  const align=useRef(()=>{}), refreshEffects=useRef(()=>{});
+  const effects=useRef({denoise,sharpen});effects.current={denoise,sharpen};
   useLayoutEffect(()=>{
     const element=host.current,surface=canvas.current,stage=element?.closest<HTMLElement>('.reader-stage');
     if(!enabled||!element||!surface||!stage)return;
-    let frame=0,bytes=0,disposed=false,regionKey='',timer=0,wait=()=>{},stop=()=>{};const reportBytes=notify.current;
+    let frame=0,bytes=0,disposed=false,regionKey='',timer=0,revision=0,wait=()=>{},stop=()=>{};const reportBytes=notify.current;
     let cached:ReturnType<typeof viewportRaster>=null,mapping='';
     const report=(value:number)=>{if(bytes!==value){bytes=value;reportBytes?.(value);}};
     // One CSS owner switches the surfaces atomically. Inline visibility on the
     // original used to outlive React's display/processed-raster state changes.
-    const cancelProcessing=()=>{clearTimeout(timer);wait();stop();};
-    const fallback=()=>{delete element.dataset.viewportReady;regionKey='';cached=null;mapping='';cancelProcessing();};
+    const cancelProcessing=()=>{revision++;clearTimeout(timer);wait();stop();};
+    const fallback=()=>{delete element.dataset.viewportReady;regionKey='';cached=null;mapping='';cancelProcessing();refreshEffects.current=()=>{};};
     const draw=()=>{
       frame=0;if(disposed)return;
       const image=element.querySelector<HTMLImageElement>('.reader-effects-original img');
@@ -38,33 +39,52 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
         if(surface.width!==region.pixelsWide)surface.width=region.pixelsWide;
         if(surface.height!==region.pixelsHigh)surface.height=region.pixelsHigh;
         const context=surface.getContext('2d');if(!context)throw Error('No viewport surface');
-        context.clearRect(0,0,surface.width,surface.height);context.imageSmoothingEnabled=true;context.imageSmoothingQuality='high';
-        context.drawImage(image,region.x,region.y,region.sourceWidth,region.sourceHeight,0,0,surface.width,surface.height);
+        const paintSource=(target:CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D)=>{
+          target.clearRect(0,0,region.pixelsWide,region.pixelsHigh);
+          target.imageSmoothingEnabled=true;target.imageSmoothingQuality='high';
+          target.drawImage(image,region.x,region.y,region.sourceWidth,region.sourceHeight,0,0,region.pixelsWide,region.pixelsHigh);
+        };
+        paintSource(context);
         surface.style.left=`${(region.left-rect.left)/scaleX}px`;surface.style.top=`${(region.top-rect.top)/scaleY}px`;
         surface.style.width=`${region.width/scaleX}px`;surface.style.height=`${region.height/scaleY}px`;
         surface.dataset.sourceWidth=String(image.naturalWidth);surface.dataset.sourceHeight=String(image.naturalHeight);
         surface.dataset.drawnAt=String(performance.now());surface.dataset.zoom=stage.dataset.readerZoom||'1';
         element.dataset.viewportReady='true';report(surface.width*surface.height*4);
         cached=region;mapping=nextMapping;
-        // Optional effects operate on the source-derived visible region, never
-        // on an enlarged fit-size preview. Native detail is visible immediately.
-        if(denoise>0||sharpen>0)wait=afterDisplaySamplingMotion(()=>{
-          timer=window.setTimeout(()=>{
-            if(disposed||regionKey!==key)return;
-            surface.dataset.processing='pending';
-            stop=queueImageProcessing(async()=>{
-              if(disposed||regionKey!==key)throw Error('Cancelled');
-              return createImageBitmap(surface);
-            },denoise,sharpen,result=>{
-              if(disposed||regionKey!==key)return;
-              if(!result.blob){surface.dataset.processing='original';return;}
-              void createImageBitmap(result.blob).then(bitmap=>{
-                try{if(!disposed&&regionKey===key){context.clearRect(0,0,surface.width,surface.height);context.drawImage(bitmap,0,0);surface.dataset.processing='ready';}}
-                finally{bitmap.close();}
-              }).catch(()=>{if(!disposed&&regionKey===key)surface.dataset.processing='original';});
-            });
-          },120);
-        });
+        refreshEffects.current=()=>{
+          cancelProcessing();
+          const {denoise,sharpen}=effects.current, expected=revision;
+          const current=()=>!disposed&&regionKey===key&&revision===expected;
+          if(!denoise&&!sharpen){
+            if(surface.dataset.processing!=='original')paintSource(context);
+            surface.dataset.processing='original';
+            return;
+          }
+          surface.dataset.processing='pending';
+          // Keep the last complete viewport while adjusting it. Each request
+          // starts again from the same source crop and physical pixel size.
+          wait=afterDisplaySamplingMotion(()=>{
+            timer=window.setTimeout(()=>{
+              if(!current())return;
+              stop=queueImageProcessing(async()=>{
+                if(!current())throw Error('Cancelled');
+                const input=new OffscreenCanvas(region.pixelsWide,region.pixelsHigh), raw=input.getContext('2d');
+                if(!raw)throw Error('No viewport processing surface');
+                paintSource(raw);
+                const bitmap=input.transferToImageBitmap(); input.width=input.height=1;
+                return bitmap;
+              },denoise,sharpen,result=>{
+                if(!current())return;
+                if(!result.blob){surface.dataset.processing='error';return;}
+                void createImageBitmap(result.blob).then(bitmap=>{
+                  try{if(current()){context.clearRect(0,0,surface.width,surface.height);context.drawImage(bitmap,0,0);surface.dataset.processing='ready';}}
+                  finally{bitmap.close();}
+                }).catch(()=>{if(current())surface.dataset.processing='error';});
+              });
+            },120);
+          });
+        };
+        refreshEffects.current();
       }catch{fallback();surface.width=surface.height=0;report(0);}
     };
     const schedule=()=>{if(disposed)return;if(!frame)frame=requestAnimationFrame(draw);};
@@ -79,7 +99,8 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
     const visible=new IntersectionObserver(schedule,{root:stage});visible.observe(element);
     element.addEventListener('load',schedule,true);spread?.addEventListener('omi-reader-aligned',redraw);window.addEventListener('resize',schedule);redraw();
     return()=>{disposed=true;align.current=()=>{};cancelAnimationFrame(frame);changes.disconnect();resize.disconnect();visible.disconnect();element.removeEventListener('load',schedule,true);spread?.removeEventListener('omi-reader-aligned',redraw);window.removeEventListener('resize',schedule);fallback();surface.width=surface.height=0;report(0);};
-  },[host,sourceKey,enabled,denoise,sharpen]);
+  },[host,sourceKey,enabled]);
+  useLayoutEffect(()=>refreshEffects.current(),[denoise,sharpen]);
   useLayoutEffect(()=>align.current(),[alignmentKey]);
   return canvas;
 }

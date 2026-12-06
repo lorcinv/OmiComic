@@ -1,5 +1,5 @@
 import { parseSplitIdentity, sourcePageProgress } from '../../electron/shared/splitPages';
-import type { AppSettings, OmiComicApi, OmiComicAppData, VirtualFolder, VirtualFolderItemInput, 操作结果, 阅读资源结果 } from "../types";
+import type { AppSettings, OmiComicApi, OmiComicAppData, VirtualFolder, VirtualFolderItemInput, 操作结果, 缩略图结果, 阅读资源结果 } from "../types";
 import { updateResourceRecords, withinPath } from "../../electron/services/resourceRecords";
 import { androidNotify, type NativeCall } from "./bridge";
 import { sanitizeAndroidChapter } from "./epub";
@@ -9,6 +9,9 @@ import { backupFilename, createDataBackup, parseDataBackup, mergeBackup, autoMat
 import { mobileTypography } from '../../electron/shared/desktopTypography';
 import { normalizeThemePreferences } from '../../electron/shared/colorTheme';
 import { normalizeStartupPage } from '../../electron/shared/startupPage';
+import { compareDirectoryNames } from '../library/directoryOrder';
+
+type AndroidThumbnail = 缩略图结果 & { coverCandidates?: string[]; coverCandidatesAreImages?: boolean; coverSelection?: string };
 
 const defaults: AppSettings = {
   showHomePage: true,
@@ -271,7 +274,17 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
       return {resource,progress};
     }),
     getPageImage: input=>call("getPageImage",input),
-    getThumbnail: input=>call("getThumbnail",input),
+    getThumbnail: async input=>{
+      const result = await call<AndroidThumbnail>('getThumbnail', input);
+      if (!result.ok || !result.data.coverCandidates?.length) return result;
+      const { coverCandidates, coverCandidatesAreImages, coverSelection } = result.data;
+      const coverName = coverCandidatesAreImages
+        ? sortReaderPages(coverCandidates.map((name, index) => ({ name, index, type: 'folder-image', sourcePath: input.path })), 'name-asc')[0].name
+        : coverCandidates.sort(compareDirectoryNames)[0];
+      const selected = await call<AndroidThumbnail>('getThumbnail', { ...input, coverName, coverSelection });
+      // A refresh can replace a scan while its selection is crossing the bridge.
+      return selected.ok && selected.data.coverCandidates ? ok({ url: null, pending: true }) : selected;
+    },
     refreshThumbnails: ()=>call("refreshThumbnails"),
     getReadablePageCount: input=>call("getReadablePageCount",input),
     getBookmarkPagePreview: input=>call("getBookmarkPagePreview",input),

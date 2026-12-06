@@ -72,6 +72,8 @@ final class LocalLibrary {
     final Deque<Entry> remaining=new ArrayDeque<>();
     final Set<String> visited=new HashSet<>();
     final String version;final long started=System.currentTimeMillis();Integer count;long byteSize;boolean failed;
+    Entry candidateFolder;
+    String selection;
     CoverScan(Entry root,String version){remaining.add(root);this.version=version;}
   }
 
@@ -771,7 +773,7 @@ final class LocalLibrary {
     synchronized(coverLock){
       // Folder hints remain valid across process restarts, including providers
       // without folder timestamps. The referenced cover is validated below.
-      String version=root.path+"\n"+root.uri;
+      String version="folder-cover-v2\n"+directoryVersion(root);
       byte[] saved=folderCovers.get(root.path);
       if(saved!=null)try{
         JSONObject hint=new JSONObject(new String(saved,StandardCharsets.UTF_8));
@@ -787,6 +789,15 @@ final class LocalLibrary {
       if(scan==null||!scan.version.equals(version)||System.currentTimeMillis()-scan.started>60000){
         scan=new CoverScan(root,version);coverScans.put(root.path,scan);
         while(coverScans.size()>64)coverScans.remove(coverScans.keySet().iterator().next());
+      }
+      if(scan.candidateFolder!=null){
+        Entry folder=scan.candidateFolder;
+        try{
+          JSONObject cover=selectFolderCover(root,scan,folder,children(folder.uri,folder.path),input);
+          if(cover!=null)return cover;
+        }catch(FileNotFoundException missing){scan.failed=true;}
+        scan.candidateFolder=null;
+        scan.selection=null;
       }
       // Resume a small slice on the dedicated cover worker. No depth cutoff and no
       // repeating the first folders after the time budget expires.
@@ -804,14 +815,8 @@ final class LocalLibrary {
             scan.count=folders>0||books>1?folders+books:null;
             if(scan.count==null)for(Entry child:children)if(!child.directory&&!type(child).equals("unknown"))scan.byteSize+=child.size;
           }
-          Entry selected=null;
-          for(Entry child:children)if(!child.directory&&image(child.name)){selected=child;break;}
-          if(selected==null)for(Entry child:children)if(!child.directory&&!type(child).equals("unknown")){selected=child;break;}
-          if(selected!=null){
-            JSONObject hint=new JSONObject().put("version",version).put("path",selected.path).put("uri",selected.uri.toString()).put("savedAt",System.currentTimeMillis()).put("count",scan.count).put("byteSize",scan.byteSize);
-            folderCovers.put(root.path,hint.toString().getBytes(StandardCharsets.UTF_8));coverScans.remove(root.path);
-            return coverResult(selected,scan.count).put("byteSize",scan.byteSize);
-          }
+          JSONObject cover=selectFolderCover(root,scan,next,children,input);
+          if(cover!=null)return cover;
           for(int i=children.size()-1;i>=0;i--)if(children.get(i).directory&&scan.remaining.size()<32000)scan.remaining.addFirst(children.get(i));
         }catch(SecurityException revoked){throw revoked;}
         catch(Exception unavailable){scan.failed=true;}
@@ -823,6 +828,35 @@ final class LocalLibrary {
       boolean incomplete=scan.failed||!scan.remaining.isEmpty();
       return result.put("retryable",incomplete).put("emptyFolder",!incomplete);
     }
+  }
+  private JSONObject selectFolderCover(Entry root,CoverScan scan,Entry folder,List<Entry> children,JSONObject input)throws Exception{
+    List<Entry> candidates=new ArrayList<>();
+    for(Entry child:children)if(!child.directory&&image(child.name))candidates.add(child);
+    boolean images=!candidates.isEmpty();
+    if(!images)for(Entry child:children)if(!child.directory&&!type(child).equals("unknown"))candidates.add(child);
+    if(candidates.isEmpty())return null;
+
+    Entry selected=candidates.size()==1?candidates.get(0):null;
+    if(scan.selection!=null&&scan.selection.equals(input.optString("coverSelection"))){
+      String name=input.optString("coverName");
+      for(Entry child:candidates)if(child.name.equals(name)){selected=child;break;}
+    }
+    if(selected==null){
+      // The renderer owns the ordering shared by library files and reader pages.
+      scan.candidateFolder=folder;
+      if(scan.selection==null)scan.selection=UUID.randomUUID().toString();
+      JSONArray names=new JSONArray();
+      for(Entry child:candidates)names.put(child.name);
+      return new JSONObject().put("url",JSONObject.NULL).put("coverCandidates",names)
+          .put("coverCandidatesAreImages",images).put("coverSelection",scan.selection);
+    }
+
+    JSONObject result=coverResult(selected,scan.count).put("byteSize",scan.byteSize);
+    JSONObject hint=new JSONObject().put("version",scan.version).put("path",selected.path).put("uri",selected.uri.toString())
+        .put("count",scan.count).put("byteSize",scan.byteSize);
+    folderCovers.put(root.path,hint.toString().getBytes(StandardCharsets.UTF_8));
+    coverScans.remove(root.path);
+    return result;
   }
   private JSONObject coverResult(Entry entry,Integer count)throws Exception{
     if(entry.cachedAt==0)entry=resolve(entry.path);
