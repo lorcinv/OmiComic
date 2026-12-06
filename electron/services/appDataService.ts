@@ -535,7 +535,7 @@ function 修正设置(输入: unknown): AppSettings {
     readerHideImmersiveProgress: typeof 设置.readerHideImmersiveProgress === "boolean"
       ? 设置.readerHideImmersiveProgress
       : 默认设置.readerHideImmersiveProgress,
-    readerImageAdjustments: 是对象(设置.readerImageAdjustments) ? normalizeAdjustments(设置.readerImageAdjustments) : undefined,
+    ...(是对象(设置.readerImageAdjustments) ? { readerImageAdjustments: normalizeAdjustments(设置.readerImageAdjustments) } : {}),
     readerMemoryCacheSizeMb,
     readerPreloadPages,
     readerImageLoadConcurrency,
