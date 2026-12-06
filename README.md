@@ -19,21 +19,21 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows、macOS 和 Android 最新版均为 **1.2.12**。
+Windows、macOS 和 Android 最新版均为 **1.2.13**。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-Setup-1.2.12-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-Portable-1.2.12-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.12 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-android.apk) |
-| macOS · Apple Silicon（M 系列，arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-mac-arm64.zip) |
-| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-mac-x64.zip) |
+| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-Setup-1.2.13-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-Portable-1.2.13-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.13 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-1.2.13-android.apk) |
+| macOS · Apple Silicon（M 系列，arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-1.2.13-mac-arm64.zip) |
+| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-1.2.13-mac-x64.zip) |
 
 - **Windows**：安装版运行 EXE 按提示安装；免安装版完整解压后运行 `OmiComic.exe`。
 - **Android**：安装 APK，可直接覆盖升级。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.12 更新亮点**：修复 MOBI/KF8 漫画缺页、页序错乱和部分图片加载失败。修复 Android 全景连环画底部导航条遮挡。桌面版新增「封面单独显示」选项，默认关闭。长图 PDF 在竖向全景模式打开时从页顶开始。 [本次更新](docs/releases/v1.2.12.md) · [版本记录](docs/releases/README.md)
+> **1.2.13 更新亮点**：章节按小数章号排序，支持前中后篇、上中下和 Part 编号。单个内层压缩包上限提高至 512 MiB。 [本次更新](docs/releases/v1.2.13.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

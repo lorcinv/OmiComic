@@ -2,12 +2,13 @@
 
 # Release history
 
-Windows, macOS, and Android are all at **1.2.12**. [Release notes](v1.2.12.md)
+Windows, macOS, and Android are all at **1.2.13**. [Release notes](v1.2.13.md)
 
-[View release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.12)
+[View release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.13)
 
 | Version | Platform | Release |
 | --- | --- | --- |
+| v1.2.13 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.13) |
 | v1.2.12 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.12) |
 | v1.2.11 | Windows x64 / macOS arm64, x64 | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.11) |
 | v1.2.10 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.10) |

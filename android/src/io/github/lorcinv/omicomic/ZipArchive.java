@@ -119,7 +119,7 @@ final class ZipArchive {
   /** Stream nested containers to private cache without allocating a whole ZIP in RAM. */
   void copyTo(SeekableSource source,String name,OutputStream output,long limit)throws IOException{
     Entry e=entries.get(name);if(e==null)throw new FileNotFoundException("内层压缩包已不存在。");
-    if(e.size>limit)throw new IOException("内层压缩包超过 256 MB，请先解压后打开。");
+    if(e.size>limit)throw new IOException("内层压缩包超过 "+(limit/(1024*1024))+" MiB，请先解压后打开。");
     byte[] header=source.readAt(e.offset,30);
     if(u32(header,0)!=0x04034b50L||u16(header,8)!=e.method||(u16(header,6)&1)!=0)throw new IOException("ZIP 索引已失效，请刷新目录。");
     long start=e.offset+30+u16(header,26)+u16(header,28);check(start,e.packed,source.size());

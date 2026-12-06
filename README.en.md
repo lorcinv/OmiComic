@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-Windows, macOS, and Android are all at **1.2.12**.
+Windows, macOS, and Android are all at **1.2.13**.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-Setup-1.2.12-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-Portable-1.2.12-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.12 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-mac-arm64.zip) |
-| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-mac-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-Setup-1.2.13-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-Portable-1.2.13-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.13 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-1.2.13-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-1.2.13-mac-arm64.zip) |
+| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-1.2.13-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.12**: Fixed missing and out-of-order MOBI/KF8 comic pages and image loading failures. Fixed the Android navigation bar overlapping panorama reading. Added a desktop option to show the cover on its own in double-page mode, off by default. Tall PDF pages open from the top in vertical panorama mode. [Release notes](docs/releases/v1.2.12.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.13**: Sort chapters by decimal numbers and handle written chapter parts, including Part 1 and Part 2. Each inner archive can now be up to 512 MiB. [Release notes](docs/releases/v1.2.13.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

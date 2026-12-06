@@ -1,7 +1,7 @@
 import { promises as fs, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ARCHIVE_LIMITS, 压缩包服务错误, type ArchiveEntry } from './archiveSafety';
 
 export const isNestedArchive = (name: string) => /\.(?:zip|cbz|rar|cbr|7z|cb7)$/i.test(name);
@@ -36,8 +36,10 @@ process.once('exit', () => {
 // Only archive containers enter this private scratch cache; image pages remain streamed.
 // Serialize decompression so several cover requests cannot allocate many large ZIPs.
 export async function withNestedArchive<T>(parent: string, entry: ArchiveEntry,
-  read: () => Promise<Buffer>, action: (file: string) => Promise<T>, priority: Priority = 'background'): Promise<T> {
-  if (entry.size > ARCHIVE_LIMITS.imageBytes) throw new 压缩包服务错误('ARCHIVE_IMAGE_TOO_LARGE', '内层压缩包超过 256 MB，请解压一层后打开。');
+  write: (file: string) => Promise<void>, action: (file: string) => Promise<T>, priority: Priority = 'background'): Promise<T> {
+  if (entry.size > ARCHIVE_LIMITS.nestedBytes) {
+    throw new 压缩包服务错误('ARCHIVE_LIMIT_EXCEEDED', '内层压缩包超过 512 MiB，请解压一层后打开。');
+  }
   const stat = await fs.stat(parent);
   const key = createHash('sha256').update(JSON.stringify([parent, stat.size, stat.mtimeMs, stat.ctimeMs, entry.virtualPath])).digest('hex');
   let item = cache.get(key);
@@ -45,11 +47,20 @@ export async function withNestedArchive<T>(parent: string, entry: ArchiveEntry,
     let task = pending.get(key);
     if (!task) {
       task = extraction(async () => {
-        const file = path.join(await root(), key + path.extname(entry.virtualPath).toLowerCase());
-        const data = await read(); nestedArchiveMetrics.extractions++; nestedArchiveMetrics.bytes += data.length;
-        if (data.length !== entry.size) throw new Error('Nested archive size mismatch');
-        await fs.writeFile(file, data, { flag: 'wx' });
-        const result = { file, size: data.length, pins: 0 }; cache.set(key, result); return result;
+        const file = path.join(await root(), randomUUID() + path.extname(entry.virtualPath).toLowerCase());
+        try {
+          await write(file);
+          const { size } = await fs.stat(file);
+          if (size !== entry.size) throw new Error('Nested archive size mismatch');
+          nestedArchiveMetrics.extractions++;
+          nestedArchiveMetrics.bytes += size;
+          const result = { file, size, pins: 0 };
+          cache.set(key, result);
+          return result;
+        } catch (error) {
+          await fs.rm(file, { force: true }).catch(() => {});
+          throw error;
+        }
       }, priority, key);
       pending.set(key, task);
     }
@@ -61,10 +72,14 @@ export async function withNestedArchive<T>(parent: string, entry: ArchiveEntry,
   finally {
     item.pins--;
     let bytes = [...cache.values()].reduce((sum, value) => sum + value.size, 0);
+    const removals: Promise<void>[] = [];
     for (const [oldKey, old] of cache) {
       if (bytes <= 512 * 1024 * 1024 && cache.size <= 24) break;
       if (old.pins) continue;
-      try { await fs.unlink(old.file); cache.delete(oldKey); bytes -= old.size; } catch { /* A concurrent reader still owns it. */ }
+      cache.delete(oldKey);
+      bytes -= old.size;
+      removals.push(fs.unlink(old.file).catch(() => {}));
     }
+    await Promise.all(removals);
   }
 }

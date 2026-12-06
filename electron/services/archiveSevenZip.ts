@@ -1,7 +1,10 @@
 import { spawn } from "node:child_process";
+import { createWriteStream } from "node:fs";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import os from 'node:os';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { isNestedArchive } from './nestedArchiveCache';
 import { ARCHIVE_LIMITS, createEntryGuard, failLimit, isImage, 压缩包服务错误, type ArchiveEntry } from "./archiveSafety";
 
@@ -10,40 +13,55 @@ const path7z: string = typeof __OMICOMIC_BUNDLED__ !== "undefined" && __OMICOMIC
   ? path.join(process.resourcesPath, "7zip", process.platform === 'win32' ? '7z.exe' : '7zz')
   : require("7zip-bin-full").path7z;
 
-// Only the bundled executable is used. No shell, user-supplied options, disk extraction or prompts.
-function run(args: string[], maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
-  if (signal?.aborted) return Promise.reject(signal.reason);
-  if (!path.isAbsolute(path7z)) return Promise.reject(new Error("Bundled 7-Zip is required"));
-  return new Promise((resolve, reject) => {
-    const executable = path7z.replace(/app\.asar([\\/])/, "app.asar.unpacked$1");
-    const child = spawn(executable, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    const chunks: Buffer[] = [];
-    let length = 0;
-    let stderr = "";
-    let failure: Error | undefined;
-    const kill = (error: Error) => { failure ??= error; child.kill("SIGKILL"); };
-    const abort = () => kill(new Error('Image read cancelled'));
-    signal?.addEventListener('abort',abort,{once:true});
-    const timeout = setTimeout(() => kill(new 压缩包服务错误("ARCHIVE_LIMIT_EXCEEDED", "压缩包处理超时，请拆分后再打开。")), ARCHIVE_LIMITS.timeoutMs);
-    child.stdout.on("data", (chunk: Buffer) => {
-      length += chunk.length;
-      if (length > maxBytes) kill(new 压缩包服务错误("ARCHIVE_IMAGE_TOO_LARGE", "压缩包输出超过安全读取限制。"));
-      else if (!failure) chunks.push(chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 8192) stderr += chunk.toString("utf8").slice(0, 8192 - stderr.length); });
-    child.once("error", error => { signal?.removeEventListener('abort',abort); clearTimeout(timeout); reject(error); });
+// Only the bundled executable is used. It writes to stdout and receives no shell commands.
+async function run<T>(args: string[], maxBytes: number, consume: (stream: Readable) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  if (!path.isAbsolute(path7z)) throw new Error("Bundled 7-Zip is required");
+  const executable = path7z.replace(/app\.asar([\\/])/, "app.asar.unpacked$1");
+  const child = spawn(executable, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  let failure: Error | undefined;
+  const kill = (error: Error) => { failure ??= error; child.kill("SIGKILL"); };
+  const abort = () => kill(new Error('Image read cancelled'));
+  signal?.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(() => kill(new 压缩包服务错误("ARCHIVE_LIMIT_EXCEEDED", "压缩包处理超时，请拆分后再打开。")), ARCHIVE_LIMITS.timeoutMs);
+  child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 8192) stderr += chunk.toString("utf8").slice(0, 8192 - stderr.length); });
+  const exited = new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
     child.once("close", code => {
-      clearTimeout(timeout);
-      signal?.removeEventListener('abort',abort);
       if (failure) reject(failure);
       else if (code !== 0) reject(/password|encrypted/i.test(stderr) ? new 压缩包服务错误("ARCHIVE_ENCRYPTED", "暂不支持加密压缩包。") : new Error(stderr || "7z failed"));
-      else resolve(Buffer.concat(chunks, length));
+      else resolve();
     });
   });
+  async function* boundedOutput() {
+    let length = 0;
+    for await (const chunk of child.stdout) {
+      length += chunk.length;
+      if (length > maxBytes) throw new 压缩包服务错误("ARCHIVE_IMAGE_TOO_LARGE", "压缩包输出超过安全读取限制。");
+      yield chunk;
+    }
+  }
+  const stream = Readable.from(boundedOutput(), { objectMode: false });
+  const output = consume(stream);
+  try {
+    const [result] = await Promise.all([output, exited]);
+    return result;
+  } catch (error) {
+    child.kill("SIGKILL");
+    stream.destroy();
+    await Promise.allSettled([output, exited]);
+    throw failure ?? error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
+  }
 }
 
+const collect = async (stream: Readable) => Buffer.concat(await stream.toArray());
+
 export async function listSevenZip(archivePath: string): Promise<ArchiveEntry[]> {
-  const output = await run(["l", "-slt", "-ba", "-sccUTF-8", "-p", "--", path.resolve(archivePath)], ARCHIVE_LIMITS.listingBytes);
+  const output = await run(["l", "-slt", "-ba", "-sccUTF-8", "-p", "--", path.resolve(archivePath)], ARCHIVE_LIMITS.listingBytes, collect);
   const guard = createEntryGuard();
   const entries: ArchiveEntry[] = [];
   let totalSize = 0;
@@ -88,7 +106,7 @@ export async function listSevenZip(archivePath: string): Promise<ArchiveEntry[]>
   if (totalSize > 1024 * 1024 && totalSize > Math.max(stat.size, 1) * ARCHIVE_LIMITS.ratio) failLimit();
   return entries;
 }
-export async function readSevenZip(archivePath: string, entry: ArchiveEntry, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+function entryArgs(archivePath: string, entry: ArchiveEntry, maxBytes: number): string[] {
   if (entry.size > maxBytes) throw new 压缩包服务错误("ARCHIVE_IMAGE_TOO_LARGE", "当前图片过大，暂时无法安全读取。");
   // -spd disables wildcard expansion, -- ends option parsing, absolute archive paths avoid @listfile syntax.
   // Names beginning @ cannot safely be passed as literal 7z selectors; fail closed instead.
@@ -96,7 +114,15 @@ export async function readSevenZip(archivePath: string, entry: ArchiveEntry, max
   // RAR5 rejects 7z's MemUse decoder option. RAR dictionaries are bounded at indexing above.
   const decoderOptions = /\.(rar|cbr)$/i.test(archivePath) ? [] : ["-mmemuse=512m"];
   const threads = Math.max(1, Math.min(8, Math.floor(os.availableParallelism() / 2)));
-  const data = await run(["x", "-so", "-y", "-spd", `-mmt=${threads}`, ...decoderOptions, "-p", "--", path.resolve(archivePath), entry.virtualPath], maxBytes, signal);
+  return ["x", "-so", "-y", "-spd", `-mmt=${threads}`, ...decoderOptions, "-p", "--", path.resolve(archivePath), entry.virtualPath];
+}
+
+export async function readSevenZip(archivePath: string, entry: ArchiveEntry, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+  const data = await run(entryArgs(archivePath, entry, maxBytes), maxBytes, collect, signal);
   if (data.length !== entry.size) throw new Error("7z output size mismatch");
   return data;
+}
+
+export async function copySevenZip(archivePath: string, entry: ArchiveEntry, maxBytes: number, destination: string): Promise<void> {
+  await run(entryArgs(archivePath, entry, maxBytes), maxBytes, stream => pipeline(stream, createWriteStream(destination, { flags: 'wx' })));
 }

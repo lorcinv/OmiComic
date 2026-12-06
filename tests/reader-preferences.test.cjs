@@ -22,6 +22,37 @@ test('calibrated filename order remains transitive and independent of ZIP entry 
   assert.deepEqual([...names].reverse().sort(compareComicPagePaths),sorted);
   for(let i=0;i<sorted.length;i++)for(let j=i+1;j<sorted.length;j++)assert.ok(compareComicPagePaths(sorted[i],sorted[j])<0);
 });
+test('chapter order uses decimal values and written parts, with numeric prefixes first', () => {
+  const expected = [
+    '作品 1.zip', '作品 1.2.zip', '作品 1.5 前編 [DL版].zip', '中篇 作品 1.5 [2026].zip',
+    '作品 1.5（後編）[翻訳].zip', '作品 1.9.zip', '作品 2.zip',
+    '作品 3 (上).zip', '作品 3 中部.zip', '作品 3 下篇.zip',
+    '作品 4 Part 2.zip', '作品 4 Part 10.zip',
+  ];
+  const pages = [...expected].reverse().map((chapter, index) => ({
+    index, name: chapter + ' / 001.jpg', archiveInnerPath: chapter + '/001.jpg', type: 'archive-image', sourcePath: 'book.cbz',
+  }));
+  for (const mode of ['name-asc', 'name-desc']) {
+    const sorted = sortReaderPages(pages, mode);
+    const names = mode === 'name-asc' ? expected : [...expected].reverse();
+    assert.deepEqual(sorted.map(page => page.name), names.map(chapter => chapter + ' / 001.jpg'));
+    assert.deepEqual(sorted.map(page => page.pageId), names.map(chapter => 'archive-image:' + chapter + '/001.jpg'));
+  }
+  assert.ok(compareComicPagePaths('01 第7话 後編/001.jpg', '02 第7话 前編/001.jpg') < 0);
+  assert.ok(compareComicPagePaths('第7话 前编 異世界召甘 [DL版].zip / 001.jpg', '第7话 后编 異世界召甘  [中国翻訳].zip / 001.jpg') < 0);
+  assert.ok(compareComicPagePaths('作品 1.05/001.jpg', '作品 1.2/001.jpg') < 0);
+  assert.ok(compareComicPagePaths('作品 1.10/001.jpg', '作品 1.2/001.jpg') < 0);
+  assert.ok(compareComicPagePaths('Chapter 3 附注 [v2]/001.jpg', 'Chapter 3 附注 [v10]/001.jpg') < 0);
+});
+
+test('decimal chapters and written parts keep repeated image numbers within each section', () => {
+  const chapters = ['第1话', '第1.2话', '第1.5话 前篇', '第1.5话 后篇', '第1.9话', '第2话'];
+  const expected = chapters.flatMap(chapter => [chapter + '-001.jpg', chapter + '-002.jpg']);
+  const pages = [...expected].reverse().map((name, index) => ({ index, name, type: 'folder-image', sourcePath: 'book' }));
+  assert.deepEqual(sortReaderPages(pages, 'name-asc').map(page => page.name), expected);
+  assert.deepEqual(sortReaderPages(pages, 'name-desc').map(page => page.name), [...expected].reverse());
+});
+
 test('format labels after page numbers do not move GIF pages behind JPG pages',()=>{
   const expected=require('./helpers/mixedImageNames.cjs');
   const rows=[...expected].reverse().map((name,index)=>({name,index,type:'archive-image',sourcePath:'mixed.cbz',archiveInnerPath:name,modifiedAt:123}));

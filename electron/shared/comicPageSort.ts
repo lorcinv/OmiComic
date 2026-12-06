@@ -3,11 +3,75 @@ const ordinal = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const natural = (a: string, b: string) => collator.compare(a, b) || ordinal(a, b);
 
 const chapterPageName = /^(.+?)\s*[-_－–—]\s*([0-9]+)\.[^./\\]+$/u;
-const chapterDigits = '[0-9]+|[〇零一二两兩三四五六七八九十百千万萬]+';
+const decimalChapter = '[0-9]+(?:\\.[0-9]+)?';
+const chapterDigits = decimalChapter + '|[〇零一二两兩三四五六七八九十百千万萬]+';
+const chapterNumberToken = new RegExp('(' + decimalChapter + ')', 'u');
 const numberedChapterTitle = new RegExp(`^(?:第\\s*(${chapterDigits})\\s*([话話章卷回])|(Chapter|Episode)\\s+([0-9]+))$`, 'iu');
 const extraTitle = new RegExp(`^番外(?:篇)?(?:\\s*[-_－–—]?\\s*(${chapterDigits}))?$`, 'u');
 const trimZeros = (value: string) => value.replace(/^0+(?=\d)/, '');
 const compareNumbers = (a: string, b: string) => a.length - b.length || ordinal(a, b);
+
+function compareChapterNumbers(a: string, b: string): number {
+  const [aWhole, aFraction = ''] = a.split('.');
+  const [bWhole, bFraction = ''] = b.split('.');
+  return compareNumbers(trimZeros(aWhole), trimZeros(bWhole))
+    || ordinal(aFraction.replace(/0+$/, ''), bFraction.replace(/0+$/, ''));
+}
+
+function compareChapterBases(a: string, b: string): number {
+  if (a === b) return 0;
+  const left = a.split(chapterNumberToken), right = b.split(chapterNumberToken);
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    // Keep punctuation before a number in its original sort position, e.g. 卷 [1] before 卷2.
+    const order = i % 2 ? compareChapterNumbers(left[i], right[i])
+      : natural(left[i] + (i + 1 < left.length ? '0' : ''), right[i] + (i + 1 < right.length ? '0' : ''));
+    if (order) return order;
+  }
+  return left.length - right.length;
+}
+const archiveExtension = /\.(?:zip|cbz|rar|cbr|7z|cb7)$/i;
+const writtenPart = '(?:[前中后後上下](?:半部|半篇|半|篇|编|編|部|集|卷|册|冊)|Part\\s+[0-9]+)';
+const partToken = '(?:' + writtenPart + '|[上中下])';
+const bracketedPart = new RegExp('^(.*?)\\s*(?:\\((' + partToken + ')\\)|\\[(' + partToken + ')\\]|【(' + partToken + ')】)$', 'iu');
+const suffixPart = new RegExp('^(.*?)[\\s_・·-]+(' + partToken + ')$', 'iu');
+const attachedPart = new RegExp('^(.*[0-9话話章回卷」』])(' + partToken + ')$', 'iu');
+const orderPrefix = '(?:[0-9]+(?:[._-][0-9]+)*|第\\s*(?:' + chapterDigits + ')\\s*[话話章卷回]|(?:Chapter|Episode)\\s+' + decimalChapter + ')';
+const prefixPart = new RegExp('^((?:' + orderPrefix + '[\\s_.-]+)?)(' + writtenPart + ')(?:[\\s_・·-]+(.*))?$', 'iu');
+const trailingRemark = /\s*(?:\([^()]*\)|\[[^[\]]*\]|【[^【】]*】)$/u;
+const partOrder: Record<string, string> = { 前: '1', 上: '1', 中: '2', 后: '3', 後: '3', 下: '3' };
+
+function partNumber(part: string): string {
+  return partOrder[part[0]] ?? trimZeros(part.replace(/^Part\s+/i, ''));
+}
+
+function chapterPart(title: string): { base: string; number: string } | undefined {
+  let candidate = title.normalize('NFKC').trim();
+  while (candidate) {
+    const bracketed = bracketedPart.exec(candidate);
+    if (bracketed) return { base: bracketed[1], number: partNumber(bracketed[2] ?? bracketed[3] ?? bracketed[4]) };
+    const withoutRemark = candidate.replace(trailingRemark, '');
+    if (withoutRemark !== candidate) {
+      candidate = withoutRemark;
+      continue;
+    }
+    const suffix = suffixPart.exec(candidate) ?? attachedPart.exec(candidate);
+    if (suffix) return { base: suffix[1], number: partNumber(suffix[2]) };
+    const prefix = prefixPart.exec(candidate);
+    if (prefix) return { base: [prefix[1].trimEnd(), prefix[3]].filter(Boolean).join(' '), number: partNumber(prefix[2]) };
+    if (/^[上中下]$/u.test(candidate)) return { base: '', number: partNumber(candidate) };
+    return undefined;
+  }
+  return undefined;
+}
+
+function compareChapterNames(a: string, b: string): number {
+  if (a === b) return 0;
+  const aStem = a.replace(archiveExtension, ''), bStem = b.replace(archiveExtension, '');
+  const aPart = chapterPart(aStem), bPart = chapterPart(bStem);
+  return compareChapterBases(aPart?.base ?? aStem, bPart?.base ?? bStem)
+    || compareNumbers(aPart?.number ?? '0', bPart?.number ?? '0')
+    || natural(a, b);
+}
 const chineseDigits: Record<string, string> = {
   〇: '0', 零: '0', 一: '1', 二: '2', 两: '2', 兩: '2', 三: '3', 四: '4',
   五: '5', 六: '6', 七: '7', 八: '8', 九: '9',
@@ -42,6 +106,7 @@ export interface FolderChapterPage {
   id: string;
   sectionOrder: number;
   number: string;
+  part: string;
   page: string;
   usesExtendedTitle: boolean;
 }
@@ -51,21 +116,23 @@ export function folderChapterPage(name: string): FolderChapterPage | undefined {
   if (!match) return undefined;
   const title = match[1];
   const page = trimZeros(match[2]);
-  const numbered = numberedChapterTitle.exec(title);
+  const subdivision = chapterPart(title);
+  const part = subdivision?.number ?? '0';
+  const numbered = numberedChapterTitle.exec(subdivision?.base ?? title);
   if (numbered) {
     const digits = numbered[1] ?? numbered[4];
     const kind = numbered[2]?.replace('話', '话') ?? numbered[3].toLowerCase();
-    const usesExtendedTitle = kind === '卷' || kind === '回';
+    const usesExtendedTitle = kind === '卷' || kind === '回' || Boolean(subdivision) || digits.includes('.');
     const number = chapterNumber(digits);
-    const id = `${kind}:${usesExtendedTitle ? number : trimZeros(digits)}`;
-    return { title, id, sectionOrder: 1, number, page, usesExtendedTitle };
+    const id = `${kind}:${kind === '卷' || kind === '回' ? number : trimZeros(digits)}:${part}`;
+    return { title, id, sectionOrder: 1, number, part, page, usesExtendedTitle };
   }
-  if (title === '序章') return { title, id: '序章', sectionOrder: 0, number: '0', page, usesExtendedTitle: true };
-  if (/^[终終]章$/u.test(title)) return { title, id: '终章', sectionOrder: 2, number: '0', page, usesExtendedTitle: true };
+  if (title === '序章') return { title, id: '序章', sectionOrder: 0, number: '0', part, page, usesExtendedTitle: true };
+  if (/^[终終]章$/u.test(title)) return { title, id: '终章', sectionOrder: 2, number: '0', part, page, usesExtendedTitle: true };
   const extra = extraTitle.exec(title);
   if (extra) {
     const number = chapterNumber(extra[1] ?? '0');
-    return { title, id: `番外:${number}`, sectionOrder: 3, number, page, usesExtendedTitle: true };
+    return { title, id: `番外:${number}`, sectionOrder: 3, number, part, page, usesExtendedTitle: true };
   }
   return undefined;
 }
@@ -73,8 +140,8 @@ export function folderChapterPage(name: string): FolderChapterPage | undefined {
 export function compareFolderChapterPages(a: FolderChapterPage | undefined, b: FolderChapterPage | undefined): number {
   // Covers and other unlabelled pages keep their relative order before the named sections.
   if (!a || !b) return Number(Boolean(a)) - Number(Boolean(b));
-  return a.sectionOrder - b.sectionOrder || compareNumbers(a.number, b.number)
-    || ordinal(a.id, b.id) || compareNumbers(a.page, b.page);
+  return a.sectionOrder - b.sectionOrder || compareChapterNumbers(a.number, b.number)
+    || compareNumbers(a.part, b.part) || ordinal(a.id, b.id) || compareNumbers(a.page, b.page);
 }
 
 function leafKey(name: string) {
@@ -94,14 +161,15 @@ function leafKey(name: string) {
 /** Keep directories together, then calibrate mixed scan prefixes by page number.
  * This is a total order: cover / numbered / other names have explicit ranks. */
 export function compareComicPagePaths(left: string, right: string): number {
-  const a = left.replace(/\\/g, '/').split('/'), b = right.replace(/\\/g, '/').split('/');
+  const separator = / \/ |[\\/]/;
+  const a = left.split(separator), b = right.split(separator);
   const ap = a.slice(0, -1), bp = b.slice(0, -1);
   for (let i = 0; i < Math.min(ap.length, bp.length); i++) {
-    const order = natural(ap[i], bp[i]); if (order) return order;
+    const order = compareChapterNames(ap[i], bp[i]); if (order) return order;
   }
   if (ap.length !== bp.length) return ap.length - bp.length;
   const an = a.at(-1)!, bn = b.at(-1)!, ak = leafKey(an), bk = leafKey(bn);
   return ak.rank - bk.rank || (ak.rank === 1
     ? compareNumbers(ak.number, bk.number) || natural(ak.suffix, bk.suffix)
-    : 0) || natural(an, bn) || ordinal(left, right);
+    : 0) || (archiveExtension.test(an) && archiveExtension.test(bn) ? compareChapterNames(an, bn) : natural(an, bn)) || ordinal(left, right);
 }

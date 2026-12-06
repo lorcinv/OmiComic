@@ -1,7 +1,8 @@
-/** Shared limits apply to metadata AND actual streamed output. No archive is extracted to disk. */
+/** Shared limits apply to metadata and streamed output. */
 export const ARCHIVE_LIMITS = {
   entries: 20_000,
   imageBytes: 256 * 1024 * 1024,
+  nestedBytes: 512 * 1024 * 1024,
   totalBytes: 8 * 1024 * 1024 * 1024,
   ratio: 1_000,
   listingBytes: 8 * 1024 * 1024,

@@ -16,7 +16,8 @@ import me.zhanghai.android.libarchive.ArchiveException;
 final class NativeArchives implements Closeable {
   private static final long MAX_IMAGE=64L*1024*1024, MAX_TOTAL=8L*1024*1024*1024;
   private static final int MAX_ENTRIES=30000, CACHE_BYTES=24*1024*1024;
-  private static final long MAX_NESTED=256L*1024*1024;
+  private static final long MAX_NESTED=512L*1024*1024;
+  private static final long MAX_COVER_SCAN=256L*1024*1024;
   private static final String NESTED_PREFIX="__omi_nested_v1__/";
   /** Bound retained metadata too: entry count and decoded image bytes alone do not bound names. */
   static final class MetadataBudget {
@@ -126,7 +127,7 @@ final class NativeArchives implements Closeable {
         while((entry=Archive.readNextHeader(handle.archive))!=0){
           if(++count>MAX_ENTRIES)throw new IOException("压缩包条目过多。");
           if(!name.equals(name(entry)))continue;checkEncryption(entry);long size=ArchiveEntry.size(entry);
-          if(size<0||size>MAX_NESTED)throw new IOException("内层压缩包超过 256 MB，请先解压后打开。");
+          if(size<0||size>MAX_NESTED)throw new IOException("内层压缩包超过 512 MiB，请先解压后打开。");
           ByteBuffer buffer=ByteBuffer.allocateDirect(65536);byte[] bytes=new byte[65536];long done=0;
           while(true){buffer.clear();Archive.readData(handle.archive,buffer);int n=buffer.position();if(n==0)break;if(n>size-done)throw new IOException("内层压缩包展开长度不符。");buffer.flip();buffer.get(bytes,0,n);output.write(bytes,0,n);done+=n;}
           if(done!=size)throw new IOException("内层压缩包内容不完整。");found=true;break;
@@ -339,7 +340,7 @@ final class NativeArchives implements Closeable {
         checkEncryption(entry);
         if(archive(name(entry)))nested.add(name(entry));
         long size=ArchiveEntry.size(entry);
-        if(size<0||size>MAX_NESTED-skipped)throw new IOException("此压缩包需要先打开漫画才能生成封面。");
+        if(size<0||size>MAX_COVER_SCAN-skipped)throw new IOException("此压缩包需要先打开漫画才能生成封面。");
         if(ArchiveEntry.filetype(entry)==ArchiveEntry.AE_IFREG&&image(name(entry)))return readEntry(handle.archive,entry);
         skipped+=size;
       }

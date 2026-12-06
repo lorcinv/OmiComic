@@ -19,21 +19,21 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-Windows・macOS・Android の最新版はすべて **1.2.12** です。
+Windows・macOS・Android の最新版はすべて **1.2.13** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-Setup-1.2.12-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-Portable-1.2.12-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.12 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-mac-arm64.zip) |
-| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.12/OmiComic-1.2.12-mac-x64.zip) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-Setup-1.2.13-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-Portable-1.2.13-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.13 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-1.2.13-android.apk) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-1.2.13-mac-arm64.zip) |
+| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.13/OmiComic-1.2.13-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
 - **Android**：APK をインストールすると、そのまま上書き更新できます。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.12 の主な更新**：MOBI/KF8 漫画のページ抜け、ページ順の乱れ、一部画像の読み込み失敗を修正しました。Android のパノラマ閲覧で下部のナビゲーションバーが表示を妨げる問題も修正しました。デスクトップ版の見開き表示に「表紙を単独表示」設定を追加しました。初期設定はオフです。縦方向のパノラマで縦長の PDF を開くと、ページの上端から表示されます。 [更新内容](docs/releases/v1.2.12.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.13 の主な更新**：小数の章番号や前編・中編・後編、上・中・下、Part 番号の順に並べられます。内側の圧縮ファイルは 1 個あたり 512 MiB まで対応します。 [更新内容](docs/releases/v1.2.13.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

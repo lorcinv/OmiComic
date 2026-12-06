@@ -62,6 +62,12 @@ test('nested ZIP/ZIP and ZIP/RAR pages retain exact names, bytes, and natural pa
  assert.deepEqual(pages[0].archiveChain,['卷 [1].zip','页2.png']);
  assert.equal((await archive.读取压缩包单张图片(p,pages[0].virtualPath)).toString(),'two');
  assert.equal((await archive.读取压缩包单张图片(p,pages[2].virtualPath)).toString(),'rar inner');
+ const parent = await temp(t);
+ const outerRar = path.join(parent, 'nested.rar');
+ await fs.writeFile(outerRar, rar([{name:'inner.zip',data:inner}]));
+ const [first] = await archive.读取压缩包图片列表(outerRar);
+ assert.deepEqual(first.archiveChain, ['inner.zip', '页2.png']);
+ assert.equal((await archive.读取压缩包单张图片(outerRar,first.virtualPath)).toString(), 'two');
 });
 
 test('nested archives reject corrupt containers, unsafe names and excessive depth', async t => {
@@ -89,7 +95,7 @@ test('requested nested staging bypasses queued cover staging and shares an exist
  const { withNestedArchive }=require('../dist-electron/services/nestedArchiveCache');
  const parent=await fixture(t,'priority.zip',[{name:'1.png'}]),order=[];
  let release;const gate=new Promise(resolve=>{release=resolve;});
- const stage=(name,priority,hold=false)=>withNestedArchive(parent,{virtualPath:name+'.zip',size:1},async()=>{order.push(name);if(hold)await gate;return Buffer.from('x');},async()=>name,priority);
+ const stage=(name,priority,hold=false)=>withNestedArchive(parent,{virtualPath:name+'.zip',size:1},async file=>{order.push(name);if(hold)await gate;await fs.writeFile(file,'x');},async()=>name,priority);
  const first=stage('first','background',true);
  while(!order.length)await new Promise(resolve=>setTimeout(resolve,1));
  const second=stage('second','background'),third=stage('third','background'),reader=stage('reader','foreground');
@@ -97,8 +103,24 @@ test('requested nested staging bypasses queued cover staging and shares an exist
  await Promise.all([first,second,third,reader]);assert.equal(order[0],'first');assert.equal(order[1],'reader');
  let reads=0;
  const entry={virtualPath:'shared.zip',size:1};
- await Promise.all(['background','foreground'].map(priority=>withNestedArchive(parent,entry,async()=>{reads++;return Buffer.from('y');},async()=>true,priority)));
+ await Promise.all(['background','foreground'].map(priority=>withNestedArchive(parent,entry,async file=>{reads++;await fs.writeFile(file,'y');},async()=>true,priority)));
  assert.equal(reads,1);
+});
+
+test('oversized nested archives are rejected before staging and failed writes can be retried', async t => {
+ const { withNestedArchive } = require('../dist-electron/services/nestedArchiveCache');
+ const parent = await fixture(t,'size.zip',[{name:'1.png'}]);
+ const entry = { virtualPath:'inner.zip', size:ARCHIVE_LIMITS.nestedBytes+1 };
+ await assert.rejects(withNestedArchive(parent,entry,async()=>assert.fail('Oversized archive reached staging'),async()=>true),hasCode('ARCHIVE_LIMIT_EXCEEDED'));
+ entry.size = 2;
+ let failedFile;
+ await assert.rejects(withNestedArchive(parent,entry,async file=>{
+   failedFile=file;
+   await fs.writeFile(file,'x');
+   throw new Error('Interrupted copy');
+ },async()=>true),/Interrupted copy/);
+ await assert.rejects(fs.stat(failedFile),hasCode('ENOENT'));
+ assert.equal(await withNestedArchive(parent,entry,file=>fs.writeFile(file,'ok'),file=>fs.readFile(file,'utf8')),'ok');
 });
 
 test('real RAR4/RAR5 compressed artwork retains entry times and empty RAR5 link fields are regular files', async () => {

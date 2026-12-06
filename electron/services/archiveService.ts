@@ -1,10 +1,12 @@
 import yauzl from "yauzl";
 import path from "node:path";
-import { promises as fs } from "node:fs";
+import { createWriteStream, promises as fs } from "node:fs";
 import os from 'node:os';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 import { ARCHIVE_LIMITS, createEntryGuard, failLimit, isImage, normalizeArchiveError, validateEntryName, validateReadLimit, 压缩包服务错误, type ArchiveEntry, type 压缩包错误代码 } from "./archiveSafety";
-import { listSevenZip, readSevenZip } from "./archiveSevenZip";
+import { copySevenZip, listSevenZip, readSevenZip } from "./archiveSevenZip";
 import { isNestedArchive, nestedVirtualPath, withNestedArchive } from './nestedArchiveCache';
 import { foregroundWork } from './foregroundWork';
 import { compareComicPagePaths } from '../shared/comicPageSort';
@@ -93,7 +95,7 @@ async function listZip(file: string): Promise<ArchiveEntry[]> {
   } finally { zip.close(); }
 }
 // yauzl validates sizes, but intentionally does not validate CRC32. Do it incrementally.
-async function readZip(file: string, name: string, limit: number, signal?: AbortSignal): Promise<Buffer> {
+async function* zipEntryChunks(file: string, name: string, limit: number, signal?: AbortSignal): AsyncGenerator<Buffer> {
   signal?.throwIfAborted();
   const cachedDirectory = zipDirectories.get(file);
   const cachedEntry = cachedDirectory?.signature === statSignature(await fs.stat(file)) ? cachedDirectory.entries.get(name) : undefined;
@@ -112,7 +114,6 @@ async function readZip(file: string, name: string, limit: number, signal?: Abort
       const stream = await zip.openReadStreamPromise(entry);
       const abort = () => stream.destroy(new Error('Image read cancelled'));
       signal?.addEventListener('abort',abort,{once:true});
-      const chunks: Buffer[] = [];
       let size = 0;
       let crc = 0;
       const timer = setTimeout(() => stream.destroy(new Error("Archive read timed out")), ARCHIVE_LIMITS.timeoutMs);
@@ -123,10 +124,10 @@ async function readZip(file: string, name: string, limit: number, signal?: Abort
           size += chunk.length;
           if (size > limit) throw new 压缩包服务错误("ARCHIVE_IMAGE_TOO_LARGE", "当前图片过大，暂时无法安全读取。");
           crc = crc32(chunk, crc);
-          chunks.push(chunk);
+          yield chunk;
         }
         if (size !== entry.uncompressedSize || crc !== entry.crc32) throw new Error("ZIP CRC mismatch");
-        return Buffer.concat(chunks, size);
+        return;
       } finally { signal?.removeEventListener('abort',abort); clearTimeout(timer); stream.destroy(); }
     }
     throw new 压缩包服务错误("ARCHIVE_ENTRY_NOT_FOUND", "压缩包中没有找到当前图片。");
@@ -173,7 +174,20 @@ async function rawList(file: string): Promise<ArchiveEntry[]> {
 }
 async function rawRead(file: string, entry: ArchiveEntry, limit: number, signal?: AbortSignal): Promise<Buffer> {
   archiveMetrics[format(file) === 'zip' ? 'zipReads' : 'sevenReads']++;
-  return format(file) === 'zip' ? readZip(file, entry.virtualPath, limit, signal) : readSevenZip(file, entry, limit, signal);
+  if (format(file) !== 'zip') return readSevenZip(file, entry, limit, signal);
+  const chunks = await Readable.from(zipEntryChunks(file, entry.virtualPath, limit, signal), { objectMode: false }).toArray();
+  return Buffer.concat(chunks);
+}
+
+async function copyNested(file: string, entry: ArchiveEntry, destination: string): Promise<void> {
+  if (format(file) !== 'zip') {
+    archiveMetrics.sevenReads++;
+    await copySevenZip(file, entry, ARCHIVE_LIMITS.nestedBytes, destination);
+    return;
+  }
+  archiveMetrics.zipReads++;
+  const stream = Readable.from(zipEntryChunks(file, entry.virtualPath, ARCHIVE_LIMITS.nestedBytes), { objectMode: false });
+  await pipeline(stream, createWriteStream(destination, { flags: 'wx' }));
 }
 async function list(file: string, depth = 0, priority: Priority = 'background'): Promise<ArchiveEntry[]> {
   const stat = await fs.stat(file);
@@ -188,7 +202,7 @@ async function list(file: string, depth = 0, priority: Priority = 'background'):
       const raw = await rawList(file), result = raw.filter(entry => isImage(entry.virtualPath));
       for (const entry of raw.filter(entry => isNestedArchive(entry.virtualPath))) {
         if (depth >= 3) throw new 压缩包服务错误('ARCHIVE_LIMIT_EXCEEDED', '压缩包嵌套超过 3 层，请解压一层后打开。');
-        const inner = await withNestedArchive(file, entry, () => rawRead(file, entry, ARCHIVE_LIMITS.imageBytes), child => list(child, depth + 1, priority), priority);
+        const inner = await withNestedArchive(file, entry, destination => copyNested(file, entry, destination), child => list(child, depth + 1, priority), priority);
         for (const page of inner) {
           const chain = [entry.virtualPath, ...(page.archiveChain ?? [page.virtualPath])];
           result.push({ ...page, virtualPath: nestedVirtualPath(chain), archiveChain: chain });
@@ -218,7 +232,7 @@ async function coverCandidates(file: string, depth = 0): Promise<ArchiveEntry[]>
   for (const entry of raw.filter(entry => isNestedArchive(entry.virtualPath)).sort(compareEntries)) {
     if (++attempts > 4) break;
     try {
-      const inner = await withNestedArchive(file, entry, () => rawRead(file, entry, ARCHIVE_LIMITS.imageBytes), child => coverCandidates(child, depth + 1), 'background');
+      const inner = await withNestedArchive(file, entry, destination => copyNested(file, entry, destination), child => coverCandidates(child, depth + 1), 'background');
       if (inner.length) return inner.map(page => {
         const chain = [entry.virtualPath, ...(page.archiveChain ?? [page.virtualPath])];
         return { ...page, virtualPath: nestedVirtualPath(chain), archiveChain: chain };
@@ -255,7 +269,7 @@ export async function 读取压缩包单张图片(file: string, name: string, ma
         if (!selected) throw new 压缩包服务错误('ARCHIVE_ENTRY_NOT_FOUND', '内层压缩包中没有找到当前图片。');
         signal?.throwIfAborted();
         if (depth === parts.length - 1) return rawRead(current, selected, maxBytes, signal);
-        return withNestedArchive(current, selected, () => rawRead(current, selected, ARCHIVE_LIMITS.imageBytes), child => readChain(child, parts, depth + 1), priority);
+        return withNestedArchive(current, selected, destination => copyNested(current, selected, destination), child => readChain(child, parts, depth + 1), priority);
       }
       return entry.archiveChain ? readChain(file, entry.archiveChain, 0) : rawRead(file, entry, maxBytes, signal);
     }, priority, format(file) !== 'zip', signal);
