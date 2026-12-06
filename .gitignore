@@ -3,6 +3,7 @@ dist/
 build/
 out/
 .cache/
+/.npm-cache/
 .vite/
 .next/
 *.log
