@@ -115,7 +115,7 @@ Both platforms support the syntax below. Space-separated conditions are off by d
 <details>
 <summary>How do I browse random comics?</summary>
 
-Library, Favorites and Bookmarks support random browsing after search and tag filters. Your page size sets the batch size; use Shuffle again to change the order. Known comics appear first while the catalog discovers subfolders in the background. Each image folder is one book. Newly discovered comics join the next shuffle. Reading preserves the current batch; turning random off restores the ordinary order and position.
+Library, Favorites and Bookmarks support random browsing after search and tag filters. Your page size sets the batch size; use Shuffle again to change the order. In the library, random browsing covers the current folder and its subfolders. Known comics appear first while the remaining subfolders are indexed in the background. Each image folder is one book. Newly discovered comics join the next shuffle. Reading preserves the current batch; turning random off restores the ordinary order and position.
 
 **Windows**: Random reading sits immediately right of Add folder in the footer; enabling it reveals the refresh icon within the same control, separated by a vertical line.
 

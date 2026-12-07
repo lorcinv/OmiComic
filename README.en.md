@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-Windows, macOS, and Android are all at **1.2.15**.
+Windows, macOS, and Android are all at **1.2.16**.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-Setup-1.2.15-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-Portable-1.2.15-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.15 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-1.2.15-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-1.2.15-mac-arm64.zip) |
-| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.15/OmiComic-1.2.15-mac-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.16/OmiComic-Setup-1.2.16-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.16/OmiComic-Portable-1.2.16-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.16 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.16/OmiComic-1.2.16-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.16/OmiComic-1.2.16-mac-arm64.zip) |
+| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.16/OmiComic-1.2.16-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.15**　Opening a comic from File Explorer skips the home screen, nested ZIPs open faster, and archive covers match the first page in the reader. [Release notes](docs/releases/v1.2.15.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.16**　Random browsing draws from the current folder and its subfolders. Empty folders show no results, and reshuffling uses the cached catalog. [Release notes](docs/releases/v1.2.16.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 
