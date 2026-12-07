@@ -56,6 +56,31 @@ test('mixed GIF/JPG ZIP pages retain numeric order and original entry bytes',asy
  assert.equal((await archive.读取压缩包单张图片(p,'00016-GIF.gif')).toString(),'00016-GIF.gif');
 });
 
+test('trailing underscore pages stay in order in desktop folders, CBZ and nested ZIP', async t => {
+ const { listDirectoryImages } = require('../dist-electron/services/directoryService.js');
+ const { sortReaderPages } = require('../dist-electron/shared/readerPreferences.js');
+ const folder = await temp(t);
+ const data = await fs.readFile(path.join(__dirname, 'fixtures/images/pixel.png'));
+ const expected = ['004.png', '005_.png', '006.png'];
+ const entries = [...expected].reverse().map(name => ({ name, data }));
+ for (const { name } of entries) await fs.writeFile(path.join(folder, name), data);
+ const names = await listDirectoryImages(folder, { authorizedRoot: folder });
+ const pages = names.map((name, index) => ({ name, index, type: 'folder-image', sourcePath: path.join(folder, name) }));
+ assert.deepEqual(sortReaderPages(pages, 'name-asc').map(page => page.name), expected);
+
+ const direct = await fixture(t, 'pages.cbz', entries);
+ const directPages = await archive.读取压缩包图片列表(direct);
+ assert.deepEqual(directPages.map(page => page.virtualPath), expected);
+ assert.deepEqual(await archive.读取压缩包单张图片(direct, directPages[1].virtualPath), data);
+
+ for (const deflate of [false, true]) {
+   const nested = await fixture(t, 'nested.cbz', [{ name: 'chapter.zip', data: zip(entries), deflate }]);
+   const pages = await archive.读取压缩包图片列表(nested);
+   assert.deepEqual(pages.map(page => page.archiveChain), expected.map(name => ['chapter.zip', name]));
+   assert.deepEqual(await archive.读取压缩包单张图片(nested, pages[1].virtualPath), data);
+ }
+});
+
 test('nested ZIP/ZIP and ZIP/RAR pages retain exact names, bytes, and natural page order', async t => {
  const inner=zip([{name:'页10.png',data:Buffer.from('ten')},{name:'页2.png',data:Buffer.from('two')}]);
  const p=await fixture(t,'nested.zip',[{name:'卷 [1].zip',data:inner},{name:'卷2.rar',data:rar([{name:'1.jpg',data:Buffer.from('rar inner')}])}]);

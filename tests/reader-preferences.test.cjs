@@ -22,6 +22,16 @@ test('calibrated filename order remains transitive and independent of ZIP entry 
   assert.deepEqual([...names].reverse().sort(compareComicPagePaths),sorted);
   for(let i=0;i<sorted.length;i++)for(let j=i+1;j<sorted.length;j++)assert.ok(compareComicPagePaths(sorted[i],sorted[j])<0);
 });
+
+test('trailing underscores preserve numbered pages, letter suffixes and same-number ties', () => {
+  const expected = [
+    'cover.png', 'IMG_0001.jpg', '004.jpg', '005_.jpg', '005a__.jpg', '005b.jpg',
+    '006-GIF.gif', 'IMG_0010.jpg', 'IMG_00011.jpg', 'IMG_0011.jpg', 'IMG_0012.jpg',
+    '002_003_.jpg', '005-scan_.jpg',
+  ];
+  assert.deepEqual([...expected].reverse().sort(compareComicPagePaths), expected);
+});
+
 test('chapter order uses decimal values and written parts, with numeric prefixes first', () => {
   const expected = [
     '作品 1.zip', '作品 1.2.zip', '作品 1.5 前編 [DL版].zip', '中篇 作品 1.5 [2026].zip',
