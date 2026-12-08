@@ -19,6 +19,7 @@ import { androidCall, hasAndroidRenderer } from './android/bridge';
 import useMobileLayout from "./hooks/useMobileLayout";
 import { cancelMobileNavigation, mobileNavigate, mobileNavigationEpoch, observeMobileNavigationLifecycle } from "./hooks/mobileNavigation";
 import type { AppSettings, OmiComicAppData, ReadingProgress, 操作结果, 阅读打开上下文, 阅读资源结果, 页面名称 } from "./types";
+import { flushReaderAutoRead } from './reader/autoReadSettings';
 import "./styles/pageTransitions.css";
 
 function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
@@ -41,6 +42,7 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
     const request = 阅读打开请求.current;
     openingSettings.current = true;
     try {
+      await flushReaderAutoRead();
       const [result, mobileSettings, bookSettings] = await Promise.all([
         window.omicomic.getAppData(),
         import('./components/MobileSettings'),
@@ -56,6 +58,17 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
     } catch {
       设置外部打开错误('设置加载失败，请重试。');
     } finally { openingSettings.current = false; }
+  }
+  function 应用首页设置(settings: Partial<AppSettings>) {
+    setHomeSettings(current => current ? { ...current, ...settings } : current);
+    设置启动资料(current => current ? { ...current, settings: { ...current.settings, ...settings } } : current);
+    if (初始资源库资料.current) 初始资源库资料.current = {
+      ...初始资源库资料.current,
+      settings: { ...初始资源库资料.current.settings, ...settings },
+    };
+    设置阅读资源(current => current?.readerInit ? {
+      ...current, readerInit: { ...current.readerInit, settings: { ...current.readerInit.settings, ...settings } },
+    } : current);
   }
   useEffect(() => {
     if (!mobile) return;
@@ -408,7 +421,16 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
       // Start native decoding alongside module/settings preparation, not afterwards.
       void androidCall('readerPrepare',{sourcePath:first.sourcePath,archiveInnerPath:first.archiveInnerPath,type:first.type,width:Math.round(innerWidth*devicePixelRatio),height:Math.round(innerHeight*devicePixelRatio)}).catch(()=>undefined);
     }
-    await 加载阅读器();
+    try {
+      await Promise.all([加载阅读器(), flushReaderAutoRead()]);
+      const latest = await window.omicomic.getAppData();
+      if (!latest.ok) throw new Error(latest.error.message);
+      资源 = { ...资源, readerInit: { settings: latest.data.settings, progress: latest.data.readingProgress[资源.resourceKey] ?? null } };
+    } catch (error) {
+      if (mobile) cancelReaderOpening(资源.sourcePath, openingTicket);
+      设置外部打开错误(error instanceof Error ? error.message : "阅读设置读取失败，请重试。");
+      return;
+    }
     if (!应用已挂载.current || request !== 阅读打开请求.current || !readerOpeningCurrent(openingTicket)) {if(mobile)cancelReaderOpening(资源.sourcePath,openingTicket);return;}
     const 准备后显示 = mobile || 当前页面 !== '阅读器';
     if (准备后显示) {
@@ -530,7 +552,7 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
           />}
         </div>
       </main>
-      {mobile && 当前页面 === '首页' && homeSettings && MobileSettings && BookReaderSettings && <MobileSettings settings={homeSettings} displayScope="recent" onSaved={settings => { setHomeSettings(current => current ? settings : null); 应用主题设置(settings); }} onClose={() => void mobileNavigate(() => { setHomeSettings(null); 设置进度刷新令牌(value => value + 1); }, 'back')} bookSettings={<BookReaderSettings preferred={null} onSaved={() => 设置进度刷新令牌(value => value + 1)} />} />}
+      {mobile && 当前页面 === '首页' && homeSettings && MobileSettings && BookReaderSettings && <MobileSettings settings={homeSettings} displayScope="recent" onSaved={settings => { 应用首页设置(settings); 应用主题设置(settings); }} onClose={() => void mobileNavigate(() => { setHomeSettings(null); 设置进度刷新令牌(value => value + 1); }, 'back')} bookSettings={<BookReaderSettings preferred={null} onSaved={() => 设置进度刷新令牌(value => value + 1)} onSettingsSaved={settings => { 应用首页设置({ readerAutoRead: settings.readerAutoRead }); 设置进度刷新令牌(value => value + 1); }} />} />}
       {!mobile && <GlobalTooltip />}
       <NoticeStack/>
       <UpdateReminder/>

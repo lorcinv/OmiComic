@@ -4,8 +4,8 @@ import { normalizeThemePreferences } from '../shared/colorTheme';
 import { normalizeStartupPage, type StartupPage } from '../shared/startupPage';
 import os from 'node:os';
 import { desktopPerformance, type DesktopPerformanceProfile } from '../shared/desktopPerformance';
-import type { ImageAdjustments, ReaderPreferences, PageSort } from "../shared/readerPreferences";
-import { normalizeAdjustments, normalizeReaderPreferences, normalizePageSort, sortReaderPages, pageIdentity, resolvePageIndex, bookmarkMatches, type IdentifiedPage } from "../shared/readerPreferences";
+import type { ImageAdjustments, ReaderPreferences, PageSort, AutoReadOptions } from "../shared/readerPreferences";
+import { DEFAULT_AUTO_READ, normalizeAutoRead, normalizeGlobalAutoRead, normalizeAdjustments, normalizeReaderPreferences, normalizePageSort, sortReaderPages, pageIdentity, resolvePageIndex, bookmarkMatches, type IdentifiedPage } from "../shared/readerPreferences";
 import { app } from "electron";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { promises as 文件系统 } from "node:fs";
@@ -45,6 +45,7 @@ export interface LibraryRoot {
 
 export interface AppSettings {
   readerImageAdjustments?: ImageAdjustments;
+  readerAutoRead?: AutoReadOptions;
   showHomePage?: boolean;
   startupPage?: StartupPage;
   language?: 'zh-CN' | 'en' | 'ja';
@@ -272,6 +273,7 @@ const 主题配色选项 = new Set<string>(["mist", "nord", "sand", "night"]);
 const 资源类型选项 = new Set<string>(["folder", "image", "archive", "pdf", "epub", "mobi", "unknown"]);
 
 const 默认设置: AppSettings = {
+  readerAutoRead: { ...DEFAULT_AUTO_READ },
   showHomePage: true,
   colorTheme: "mist",
   followSystemTheme: false,
@@ -536,6 +538,7 @@ function 修正设置(输入: unknown): AppSettings {
       ? 设置.readerHideImmersiveProgress
       : 默认设置.readerHideImmersiveProgress,
     ...(是对象(设置.readerImageAdjustments) ? { readerImageAdjustments: normalizeAdjustments(设置.readerImageAdjustments) } : {}),
+    ...(设置.readerAutoRead !== undefined ? { readerAutoRead: normalizeAutoRead(设置.readerAutoRead) } : {}),
     readerMemoryCacheSizeMb,
     readerPreloadPages,
     readerImageLoadConcurrency,
@@ -1048,6 +1051,8 @@ function 修正应用数据(输入: unknown): OmiComicAppData {
   const bookshelves = 修正书架列表(输入.bookshelves);
   const virtualFolders = 修正虚拟文件夹列表(输入.virtualFolders, bookshelves);
   const settings = 修正设置(输入.settings);
+  settings.readerAutoRead = normalizeGlobalAutoRead(是对象(输入.settings) ? 输入.settings.readerAutoRead : undefined,
+    Object.values(是对象(输入.readingProgress) ? 输入.readingProgress : {}));
   if (!settings.readerImageAdjustments) {
     let latest = -Infinity;
     for (const progress of Object.values(进度表)) {

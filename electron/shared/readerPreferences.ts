@@ -1,4 +1,4 @@
-import { compareComicPagePaths, compareFolderChapterPages, folderChapterPage, type FolderChapterPage } from './comicPageSort';
+import { createComicPagePathComparator, compareFolderChapterPages, folderChapterPage, type FolderChapterPage } from './comicPageSort';
 import { parseSplitIdentity, type SplitHalf } from './splitPages';
 export type PageSort = "name-asc" | "name-desc" | "time-asc" | "time-desc";
 export const FIT_MODE_OPTIONS = [
@@ -39,6 +39,22 @@ export function normalizeAutoRead(value: unknown): AutoReadOptions {
   const v = (value && typeof value === "object" ? value : {}) as Partial<AutoReadOptions>;
   return { intervalSeconds: number(v.intervalSeconds, 5, 1, 60), scrollPixelsPerSecond: number(v.scrollPixelsPerSecond, 80, 10, 400) };
 }
+export function normalizeGlobalAutoRead(value: unknown, progress: Iterable<unknown> = []): AutoReadOptions {
+  if (value !== undefined) return normalizeAutoRead(value);
+  let latest = -Infinity;
+  let saved: unknown;
+  for (const item of progress) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as { updatedAt?: unknown; readerViewState?: { autoRead?: unknown } };
+    const options = record.readerViewState?.autoRead;
+    if (options && typeof options === 'object' && !Array.isArray(options)
+      && typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) && record.updatedAt > latest) {
+      latest = record.updatedAt;
+      saved = options;
+    }
+  }
+  return normalizeAutoRead(saved);
+}
 export function normalizeReaderPreferences(value: ReaderPreferences): ReaderPreferences {
   return { splitWidePages: value.splitWidePages === true, splitPageHalf: value.splitPageHalf === 'L' || value.splitPageHalf === 'R' ? value.splitPageHalf : undefined, pageSort: normalizePageSort(value.pageSort), adjustments: normalizeAdjustments(value.adjustments), autoRead: normalizeAutoRead(value.autoRead), pairingAnchorId: typeof value.pairingAnchorId === "string" ? value.pairingAnchorId : undefined };
 }
@@ -61,8 +77,9 @@ export function sortReaderPages<T extends IdentifiedPage>(pages: T[], mode: Page
       groupByChapter ||= chapter.usesExtendedTitle;
     }
   }
+  const comparePaths = createComicPagePathComparator();
   const named = (a: T, b: T) => (groupByChapter ? compareFolderChapterPages(chapterPages.get(a), chapterPages.get(b)) : 0)
-    || compareComicPagePaths(a.name, b.name) || ordinal(pageIdentity(a), pageIdentity(b));
+    || comparePaths(a.name, b.name) || ordinal(pageIdentity(a), pageIdentity(b));
   return [...pages].sort((a, b) => {
     if (sortByTime) {
       const ta = typeof a.modifiedAt === "number" && Number.isFinite(a.modifiedAt) ? a.modifiedAt : null;

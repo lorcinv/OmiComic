@@ -10,11 +10,10 @@ import { ARCHIVE_LIMITS, createEntryGuard, failLimit, isImage, normalizeArchiveE
 import { copySevenZip, listSevenZip, readSevenZip } from "./archiveSevenZip";
 import { isNestedArchive, nestedVirtualPath, withNestedArchive } from './nestedArchiveCache';
 import { foregroundWork } from './foregroundWork';
-import { compareComicPagePaths, firstComicArchivePage, type ComicArchivePage } from '../shared/comicPageSort';
+import { createComicPagePathComparator, firstComicArchivePage, type ComicArchivePage } from '../shared/comicPageSort';
 export { 压缩包服务错误, type 压缩包错误代码 } from "./archiveSafety";
 export type 压缩包图片条目 = ArchiveEntry;
 export const 压缩包单张图片最大字节数 = ARCHIVE_LIMITS.imageBytes;
-const compareEntries = (a: ArchiveEntry, b: ArchiveEntry) => compareComicPagePaths(a.archiveChain?.join('/') ?? a.virtualPath, b.archiveChain?.join('/') ?? b.virtualPath);
 
 // Desktop ZIP work scales to the host. Keep two lanes available for a requested
 // page even while thumbnails and read-ahead fill their background allowance.
@@ -22,7 +21,7 @@ const concurrency = Math.max(3, Math.min(12, os.availableParallelism(), Math.flo
 let active = 0, activeSeven = 0;
 type Priority = 'foreground' | 'background';
 const waiting: Array<{ priority: Priority; seven: boolean; run: () => void }> = [];
-export const archiveMetrics = { zipIndexes: 0, zipReads: 0, sevenIndexes: 0, sevenReads: 0, queued: 0, foregroundWaitMs: 0, backgroundWaitMs: 0 };
+export const archiveMetrics = { zipIndexes: 0, zipMetadataBlocks: 0, zipReads: 0, sevenIndexes: 0, sevenReads: 0, queued: 0, foregroundWaitMs: 0, backgroundWaitMs: 0 };
 function drain() {
   waiting.sort((a, b) => Number(a.priority === 'background') - Number(b.priority === 'background'));
   for (;;) {
@@ -58,17 +57,18 @@ class ZipRangeReader extends yauzl.RandomAccessReader {
   }
 
   private async readMetadata(target: Buffer, offset: number, length: number, position: number) {
-    if (position < 0 || position > this.slice.length - length) throw new Error('Invalid nested ZIP range');
+    if (position < 0 || position > this.slice.length - length) throw new Error('Invalid ZIP range');
     let block = this.block;
     if (!block || position < block.start || position + length > block.start + block.bytes.length) {
       // ZIP's end record and central directory usually share this small window.
       // Reusing it avoids opening a new file stream for every entry header.
+      archiveMetrics.zipMetadataBlocks++;
       const start = Math.min(position, Math.max(0, this.slice.length - 128 * 1024));
       const bytes = Buffer.allocUnsafe(Math.min(this.slice.length - start, Math.max(128 * 1024, position - start + length)));
       let read = 0;
       while (read < bytes.length) {
         const result = await this.handle.read(bytes, read, bytes.length - read, this.slice.offset + start + read);
-        if (!result.bytesRead) throw new Error('Unexpected EOF in nested ZIP');
+        if (!result.bytesRead) throw new Error('Unexpected EOF in ZIP');
         read += result.bytesRead;
       }
       block = this.block = { start, bytes };
@@ -83,7 +83,7 @@ class ZipRangeReader extends yauzl.RandomAccessReader {
 
   _readStreamForRange(start: number, end: number) {
     const { file, offset, length } = this.slice;
-    if (start < 0 || end > length || end <= start) throw new Error('Invalid nested ZIP range');
+    if (start < 0 || end > length || end <= start) throw new Error('Invalid ZIP range');
     return createReadStream(file, { start: offset + start, end: offset + end - 1 });
   }
 }
@@ -113,8 +113,10 @@ const zipDirectories = new Map<string, { signature: string; entries: Map<string,
 const statSignature = (stat: { size: number; mtimeMs: number; ctimeMs: number }) => `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 async function listZip(file: ArchiveSource): Promise<ArchiveEntry[]> {
   archiveMetrics.zipIndexes++;
-  const id = sourceId(file), signature = statSignature(await fs.stat(sourceFile(file)));
-  const zip = await openZip(file);
+  const stat = await fs.stat(sourceFile(file));
+  const id = sourceId(file), signature = statSignature(stat);
+  // Cache central-directory blocks for top-level ZIPs as well as stored child ZIPs.
+  const zip = await openZip(typeof file === 'string' ? { file, offset: 0, length: stat.size } : file);
   try {
     if (zip.entryCount > ARCHIVE_LIMITS.entries) failLimit();
     const result: ArchiveEntry[] = [];
@@ -286,12 +288,13 @@ async function list(file: ArchiveSource, depth = 0, priority: Priority = 'backgr
         }
       }
       const guard = createEntryGuard(); for (const entry of result) guard(entry);
-      return result;
+      const comparePaths = createComicPagePathComparator();
+      const ordered = result.map(entry => ({ entry, path: entry.archiveChain?.join('/') ?? entry.virtualPath }));
+      return ordered.sort((a, b) => comparePaths(a.path, b.path)).map(({ entry }) => entry);
     })().finally(() => indexing.delete(key));
     indexing.set(key, pending);
   }
   const entries = await pending;
-  entries.sort(compareEntries);
   cache.delete(id);
   cache.set(id, { signature, entries });
   while (cache.size > 16) cache.delete(cache.keys().next().value!);

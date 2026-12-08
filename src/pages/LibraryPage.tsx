@@ -1330,6 +1330,10 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   function 应用界面设置(设置: AppSettings): void {
     设置 = { ...设置, cardScale: 规范卡片缩放(设置.cardScale), detailThumbnailScale: 规范卡片缩放(设置.detailThumbnailScale) };
     界面设置快照.current = 设置;
+    设置资源详情阅读资源(current => current ? {
+      ...current,
+      readerInit: { settings: 设置, progress: 阅读进度表[current.resourceKey] ?? current.readerInit?.progress ?? null },
+    } : current);
     设置手机显示设置(设置);
     设置手机每页数量(设置.mobilePageSize ?? 50);
     设置手机预览宽度(设置.mobilePreviewWidth ?? DEFAULT_MOBILE_PREVIEW_WIDTH);
@@ -2938,7 +2942,13 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         const selected = preview.pages[资源详情所选页];
         const refreshed = await window.omicomic.getResourcePages({ path: preview.sourcePath, type: preview.sourceType });
         if (!已取消 && sequence === 资源详情加载序号.current && refreshed.ok) {
-          设置资源详情阅读资源(refreshed.data);
+          设置资源详情阅读资源({
+            ...refreshed.data,
+            readerInit: {
+              settings: 界面设置快照.current,
+              progress: refreshed.data.readerInit?.progress ?? 结果.data.readingProgress[refreshed.data.resourceKey] ?? null,
+            },
+          });
           const index = resolvePageIndex(refreshed.data.pages, selected ? pageIdentity(selected) : undefined, undefined, 资源详情所选页);
           设置资源详情所选页(index); 设置资源详情预览页(Math.floor(index / 48));
         }
@@ -5971,7 +5981,11 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     if (!资源详情阅读资源) return;
     const 起始页 = Math.min(Math.max(页码, 0), (资源详情阅读资源.sourceType === "pdf" || (资源详情阅读资源.sourceType === "epub" || 资源详情阅读资源.sourceType==="mobi") ? Number.MAX_SAFE_INTEGER : Math.max(0, 资源详情阅读资源.total - 1)));
     void 保存资源当前进度(资源详情阅读资源, 起始页);
-    打开阅读器({...资源详情阅读资源,requestedPageId:资源详情阅读资源.pages[起始页]?.pageId}, 起始页, 当前视图 === "recent" ? { source: "recent", currentKey: 资源详情阅读资源.resourceKey, items: [] } : undefined);
+    打开阅读器({
+      ...资源详情阅读资源,
+      readerInit: { settings: 界面设置快照.current, progress: 阅读进度表[资源详情阅读资源.resourceKey] ?? 资源详情阅读资源.readerInit?.progress ?? null },
+      requestedPageId:资源详情阅读资源.pages[起始页]?.pageId,
+    }, 起始页, 当前视图 === "recent" ? { source: "recent", currentKey: 资源详情阅读资源.resourceKey, items: [] } : undefined);
   }
 
   async function 打开详情文件操作(mode: "rename" | "delete"): Promise<void> {
@@ -5989,7 +6003,10 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     if (resource && 资源详情阅读资源?.resourceKey === resource.resourceKey) {
       const selected = 资源详情阅读资源.pages[资源详情所选页];
       const index = resolvePageIndex(resource.pages, selected ? pageIdentity(selected) : undefined, undefined, 资源详情所选页);
-      设置资源详情阅读资源(resource); 设置资源详情所选页(index); 设置资源详情预览页(Math.floor(index / 48));
+      设置资源详情阅读资源({ ...resource, readerInit: { settings: 界面设置快照.current, progress } }); 设置资源详情所选页(index); 设置资源详情预览页(Math.floor(index / 48));
+    } else {
+      设置资源详情阅读资源(current => current?.resourceKey === progress.resourceKey
+        ? { ...current, readerInit: { settings: 界面设置快照.current, progress } } : current);
     }
   }
 
@@ -9159,7 +9176,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           </div>}
         </nav>}
         </>}
-        {手机布局 && isActive && 当前右侧抽屉 === "settings" && <MobileSettings settings={界面设置快照.current} displayScope={手机显示范围} onSaved={应用界面设置} onClose={关闭右侧抽屉} bookSettings={<BookReaderSettings preferred={资源详情阅读资源} onSaved={更新书籍阅读设置}/>}/>}
+      {手机布局 && isActive && 当前右侧抽屉 === "settings" && <MobileSettings settings={界面设置快照.current} displayScope={手机显示范围} onSaved={应用界面设置} onClose={关闭右侧抽屉} bookSettings={<BookReaderSettings preferred={资源详情阅读资源} onSaved={更新书籍阅读设置} onSettingsSaved={settings => 应用界面设置({ ...界面设置快照.current, readerAutoRead: settings.readerAutoRead })}/>}/>}
         {!手机布局 && 当前右侧抽屉 === "settings" && (
           <div
             className="settings-window-overlay"
@@ -9613,7 +9630,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     <p>{t("阅读时，音量＋上一页、音量－下一页。退出阅读后恢复调节音量。")}</p>
                     <label className="settings-toggle"><input type="checkbox" checked={反转音量键} disabled={!音量键翻页} onChange={event => { 设置反转音量键(event.target.checked); 保存界面设置({ readerVolumeKeysReversed: event.target.checked }); }} /><span>{t("反转音量键翻页方向")}</span></label>
                   </div>}
-                  {!手机布局 && 当前设置分类 === "reader" && <BookReaderSettings preferred={资源详情阅读资源} onSaved={更新书籍阅读设置} />}
+              {!手机布局 && 当前设置分类 === "reader" && <BookReaderSettings preferred={资源详情阅读资源} onSaved={更新书籍阅读设置} onSettingsSaved={settings => 应用界面设置({ ...界面设置快照.current, readerAutoRead: settings.readerAutoRead })} />}
 
 
                   <label className="settings-toggle mobile-hidden">

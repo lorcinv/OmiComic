@@ -1,5 +1,7 @@
 import { open, type FileHandle } from "node:fs/promises";
 
+const MAX_PDF_BYTES = 4 * 1024 ** 3;
+
 /** Only byte ranges cross IPC; pdf.js parses in its dedicated renderer worker. */
 export class PDFDocumentSource {
   private constructor(private file: FileHandle, readonly size: number) {}
@@ -7,7 +9,8 @@ export class PDFDocumentSource {
     const file = await open(filePath, "r");
     try {
       const stat = await file.stat();
-      if (!stat.isFile() || stat.size < 5 || stat.size > 2 * 1024 ** 3) throw new Error("PDF 文件为空或超过 2 GB 安全上限。");
+      if (!stat.isFile() || stat.size < 5) throw new Error("PDF 文件为空或无效。");
+      if (stat.size > MAX_PDF_BYTES) throw new Error("PDF 文件超过 4 GB 安全上限。");
       const signature = Buffer.alloc(5);
       await file.read(signature, 0, 5, 0);
       if (signature.toString() !== "%PDF-") throw new Error("文件不是有效的 PDF。");

@@ -54,7 +54,7 @@ public final class SmokeTest extends Instrumentation {
         float sceneTranslation=opening==null?content.getTranslationX():opening.getTranslationX();boolean hasSnapshot=snapshot!=null||opening!=null;
         float sourceScale=snapshot==null?1:snapshot.getScaleX();
         float contentScale=content.getScaleX();
-        if(!(args.getString("fixture","").contains("zoomperf1189")||args.getString("fixture","").contains("zoomfollow1190"))&&drawn==lastDrawn&&empty==lastEmpty&&covered==lastCovered&&sceneTranslation==lastSceneTranslation&&hasSnapshot==lastSnapshot&&sourceScale==lastSourceScale&&contentScale==lastContentScale&&lastTop==sceneRoot.getPaddingTop()&&lastStatusVisible==statusVisible&&lastStatusTop==statusTop){if(++callbacks<2400)Choreographer.getInstance().postFrameCallback(this);return;}
+        if(!(args.getString("mode","").equals("panorama-clarity")||args.getString("fixture","").contains("zoomperf1189")||args.getString("fixture","").contains("zoomfollow1190"))&&drawn==lastDrawn&&empty==lastEmpty&&covered==lastCovered&&sceneTranslation==lastSceneTranslation&&hasSnapshot==lastSnapshot&&sourceScale==lastSourceScale&&contentScale==lastContentScale&&lastTop==sceneRoot.getPaddingTop()&&lastStatusVisible==statusVisible&&lastStatusTop==statusTop){if(++callbacks<2400)Choreographer.getInstance().postFrameCallback(this);return;}
         lastStatusVisible=statusVisible;lastStatusTop=statusTop;
         lastTop=sceneRoot.getPaddingTop();
         lastSourceScale=sourceScale;
@@ -70,14 +70,15 @@ public final class SmokeTest extends Instrumentation {
             Object presentation=((java.util.Map<?,?>)field(surface,"tilePresentations")).get(field(slot,"url"));Object detail=presentation==null?null:field(presentation,"current");
             if(detail!=null)sample=Math.min(sample,(Integer)field(detail,"sample"));
             double density=raster==null?0:sample*Math.max(rect.width()/(Integer)field(raster,"width"),rect.height()/(Integer)field(raster,"height"));
-            slots.put(new JSONObject().put("url",field(slot,"url")).put("left",rect.left).put("top",rect.top).put("width",rect.width()).put("height",rect.height()).put("sourceSample",raster==null?0:field(raster,"sample")).put("visibleSample",sample).put("pixelDensity",density).put("bitmapWidth",bitmap==null?0:bitmap.getWidth()).put("bitmapHeight",bitmap==null?0:bitmap.getHeight()));
+            slots.put(new JSONObject().put("url",field(slot,"url")).put("left",rect.left).put("top",rect.top).put("width",rect.width()).put("height",rect.height()).put("decodedAt",raster==null?0:field(raster,"created")).put("sourceSample",raster==null?0:field(raster,"sample")).put("visibleSample",sample).put("pixelDensity",density).put("bitmapWidth",bitmap==null?0:bitmap.getWidth()).put("bitmapHeight",bitmap==null?0:bitmap.getHeight()));
           }
         }
         JSONObject recorded=new JSONObject().put("time",time/1000000).put("zoom",current==null?0:field(current,"zoom")).put("pixels",pixels).put("slots",slots).put("drawnFrames",field(surface,"drawnFrames")).put("emptyFrames",field(surface,"emptyFrames")).put("sceneCovered",covered).put("sceneTranslationX",sceneTranslation).put("sceneWidth",content.getWidth()).put("sceneSnapshot",hasSnapshot).put("active",field(surface,"active")).put("readerOpening",opening!=null);
-        if((args.getString("fixture","").contains("zoomperf1189")||args.getString("fixture","").contains("zoomfollow1190"))){
+        if((args.getString("mode","").equals("panorama-clarity")||args.getString("fixture","").contains("zoomperf1189")||args.getString("fixture","").contains("zoomfollow1190"))){
           Object pending=field(surface,"pendingFrame");JSONArray requested=new JSONArray();
           if(pending!=null)for(Object slot:(java.util.List<?>)field(pending,"slots")){android.graphics.RectF r=(android.graphics.RectF)field(slot,"rect");requested.put(new JSONObject().put("url",field(slot,"url")).put("left",r.left).put("top",r.top).put("width",r.width()).put("height",r.height()));}
           recorded.put("waitingDetail",pending!=null).put("requested",requested);
+          try{recorded.put("movingRetainedFrames",field(surface,"movingRetainedFrames"));}catch(NoSuchFieldException legacy){}
           try{recorded.put("drawSharp",field(surface,"lastDrawSharp"));}catch(NoSuchFieldException legacy){}
 
         }
@@ -454,29 +455,109 @@ public final class SmokeTest extends Instrumentation {
   }
   private JSONObject nativeMovingPendingFrameTest(Object surface)throws Exception {
     JSONObject[] result={null};
+    JSONObject[] originalFrame={null};
+    CountDownLatch sceneReady=new CountDownLatch(1);
     runOnMainSync(()->{try{
       Object initial=field(surface,"current"),first=((java.util.List<?>)field(initial,"slots")).get(0),pixels=field(first,"raster");
       String known=(String)field(first,"url"),missing="omicomic-image://stability-pending-1151";
       JSONObject original=nativeFrameMessage(surface,initial);float start=((android.graphics.RectF)field(first,"rect")).left;
+      originalFrame[0]=original;
       java.lang.reflect.Method apply=surface.getClass().getDeclaredMethod("applyFrame",JSONObject.class);apply.setAccessible(true);
+      JSONObject testFrame=new JSONObject(original.toString()).put("panorama",true);
+      JSONObject knownSlot=new JSONObject(testFrame.getJSONArray("slots").getJSONObject(0).toString());
+      knownSlot.put("rect",new JSONArray(testFrame.getJSONArray("clip").toString()));
+      testFrame.put("slots",new JSONArray().put(knownSlot));
+      start=(float)knownSlot.getJSONArray("rect").getDouble(0);
+      apply.invoke(surface,testFrame);
       Class<?> pendingClass=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$PendingRaster");java.lang.reflect.Constructor<?> constructor=pendingClass.getDeclaredConstructor(long.class,long.class);constructor.setAccessible(true);
       @SuppressWarnings("unchecked") java.util.Map<String,Object> pending=(java.util.Map<String,Object>)field(surface,"pending");
       Object guard=constructor.newInstance(field(surface,"generation"),field(surface,"seekGeneration"));
+      boolean foregroundAdmission=false;
+      try{
+        java.lang.reflect.Field foreground=pendingClass.getDeclaredField("foreground");foreground.setAccessible(true);foreground.setBoolean(guard,true);
+        java.lang.reflect.Method background=surface.getClass().getDeclaredMethod("backgroundBody",String.class,pendingClass);background.setAccessible(true);
+        foregroundAdmission=!((Boolean)background.invoke(surface,missing,guard));
+      }catch(NoSuchFieldException legacy){}
       synchronized(field(surface,"cacheLock")){pending.put(missing,guard);}
-      JSONArray positions=new JSONArray();
+      JSONArray positions=new JSONArray();boolean follows=true,retains=true;JSONObject target=null;
       try{for(int dx:new int[]{-9,-21,-38,-52}){
-        JSONObject target=new JSONObject(original.toString()).put("panorama",true);JSONArray slots=target.getJSONArray("slots");
+        target=new JSONObject(testFrame.toString()).put("panorama",true);JSONArray slots=target.getJSONArray("slots");
         for(int i=0;i<slots.length();i++){JSONArray rect=slots.getJSONObject(i).getJSONArray("rect");rect.put(0,rect.getDouble(0)+dx);rect.put(2,rect.getDouble(2)+dx);}
         JSONObject next=new JSONObject(slots.getJSONObject(0).toString()).put("url",missing);JSONArray area=next.getJSONArray("rect");double width=area.getDouble(2)-area.getDouble(0);area.put(0,area.getDouble(0)+width);area.put(2,area.getDouble(2)+width);slots.put(next);
+        // The missing page occupies a visible edge. An empty expected list
+        // would let the old coverage gate pass and miss the regression.
+        target.put("expected",new JSONArray().put(slots.getJSONObject(0).getJSONArray("rect")).put(area));
         apply.invoke(surface,target);Object current=field(surface,"current"),found=null;for(Object slot:(java.util.List<?>)field(current,"slots"))if(known.equals(field(slot,"url")))found=slot;
-        if(found==null||field(found,"raster")!=pixels)throw new AssertionError("Moving frame discarded its decoded pixels");
+        if(found==null||field(found,"raster")!=pixels){retains=false;continue;}
         float left=((android.graphics.RectF)field(found,"rect")).left;positions.put(left);
-        if(Math.abs(left-start-dx)>.01f)throw new AssertionError("Pending neighbour froze/reversed the panorama: "+positions);
+        if(Math.abs(left-start-dx)>.01f)follows=false;
         if(field(surface,"pendingFrame")==null)throw new AssertionError("Pending neighbour was prematurely committed");
-      }}finally{synchronized(field(surface,"cacheLock")){pending.remove(missing);}apply.invoke(surface,original);}
-      result[0]=new JSONObject().put("followsFinger",true).put("retainsPixels",true).put("positions",positions);
+      }
+        String secondMissing=missing+"-next";
+        @SuppressWarnings("unchecked") java.util.Map<String,Object> cache=(java.util.Map<String,Object>)field(surface,"cache");
+        boolean mergesDecoded=false;
+        synchronized(field(surface,"cacheLock")){cache.put(missing,pixels);pending.put(secondMissing,guard);}
+        try{
+          JSONObject merging=new JSONObject(target.toString());JSONArray slots=merging.getJSONArray("slots");
+          JSONObject next=new JSONObject(slots.getJSONObject(slots.length()-1).toString()).put("url",secondMissing);
+          JSONArray area=next.getJSONArray("rect");double width=area.getDouble(2)-area.getDouble(0);area.put(0,area.getDouble(0)+width);area.put(2,area.getDouble(2)+width);slots.put(next);
+          apply.invoke(surface,merging);
+          for(Object slot:(java.util.List<?>)field(field(surface,"current"),"slots"))if(missing.equals(field(slot,"url"))&&field(slot,"raster")==pixels)mergesDecoded=true;
+        }finally{synchronized(field(surface,"cacheLock")){cache.remove(missing);pending.remove(secondMissing);}}
+        java.lang.reflect.Field currentField=surface.getClass().getDeclaredField("current");currentField.setAccessible(true);
+        JSONObject guards=new JSONObject();
+        for(String name:new String[]{"entry","ordinary","currentRestore","pendingRestore","zoomChange"}){
+          apply.invoke(surface,testFrame);Object protectedFrame=field(surface,"current");
+          JSONObject guarded=new JSONObject(target.toString());
+          if(name.equals("entry")){currentField.set(surface,null);protectedFrame=null;}
+          if(name.equals("ordinary"))guarded.put("panorama",false);
+          if(name.equals("currentRestore")){java.lang.reflect.Field restoring=protectedFrame.getClass().getDeclaredField("restoring");restoring.setAccessible(true);restoring.setBoolean(protectedFrame,true);}
+          if(name.equals("pendingRestore"))guarded.put("restoring",true);
+          if(name.equals("zoomChange"))guarded.put("zoom",1.5);
+          apply.invoke(surface,guarded);
+          guards.put(name,field(surface,"current")==protectedFrame&&field(surface,"pendingFrame")!=null);
+          if(name.equals("currentRestore")){java.lang.reflect.Field restoring=protectedFrame.getClass().getDeclaredField("restoring");restoring.setAccessible(true);restoring.setBoolean(protectedFrame,false);}
+        }
+        apply.invoke(surface,testFrame);apply.invoke(surface,target);
+        java.lang.reflect.Method ready=surface.getClass().getDeclaredMethod("afterFrameReady",Runnable.class);ready.setAccessible(true);
+        ready.invoke(surface,(Runnable)sceneReady::countDown);
+        result[0]=new JSONObject().put("followsFinger",follows).put("retainsPixels",retains).put("foregroundAdmission",foregroundAdmission).put("mergesDecodedNeighbour",mergesDecoded).put("positions",positions).put("guards",guards);
+      }finally{synchronized(field(surface,"cacheLock")){pending.remove(missing);}}
     }catch(Exception e){throw new RuntimeException(e);}});
+    try{
+      result[0].put("sceneWaitsForCoverage",!sceneReady.await(150,TimeUnit.MILLISECONDS));
+    }finally{
+      runOnMainSync(()->{try{java.lang.reflect.Method apply=surface.getClass().getDeclaredMethod("applyFrame",JSONObject.class);apply.setAccessible(true);apply.invoke(surface,originalFrame[0]);}catch(Exception error){throw new RuntimeException(error);}});
+    }
+    result[0].put("completeFrameReleasesScene",sceneReady.await(3,TimeUnit.SECONDS));
     return result[0];
+  }
+  private JSONObject nativeForegroundAdmissionTest(Object surface,Object library,JSONArray requests)throws Exception {
+    ThreadPoolExecutor foreground=(ThreadPoolExecutor)field(surface,"foreground"),background=(ThreadPoolExecutor)field(surface,"prefetch");
+    Class<?> replyType=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$Reply");
+    java.lang.reflect.Method prepare=surface.getClass().getDeclaredMethod("prepare",JSONObject.class,replyType);
+    java.lang.reflect.Method execute=foreground.getClass().getDeclaredMethod("execute",int.class,Runnable.class);
+    prepare.setAccessible(true);execute.setAccessible(true);
+    java.util.concurrent.atomic.AtomicInteger replies=new java.util.concurrent.atomic.AtomicInteger();
+    Object reply=java.lang.reflect.Proxy.newProxyInstance(replyType.getClassLoader(),new Class<?>[]{replyType},(proxy,method,arguments)->{if(method.getName().equals("complete"))replies.incrementAndGet();return null;});
+    java.util.concurrent.locks.Lock hold=((java.util.concurrent.locks.ReentrantReadWriteLock)field(library,"fileAccess")).writeLock();
+    CountDownLatch admitted=new CountDownLatch(1);boolean independent=false,backgroundBusy=false;int repliesBeforeRelease;
+    hold.lock();
+    try{
+      runOnMainSync(()->{try{
+        for(int i=0;i<requests.length();i++){
+          JSONObject args=requests.getJSONObject(i).put("session",field(surface,"session")).put("prefetch",true).put("workKey","").put("width",((View)surface).getWidth()).put("height",((View)surface).getHeight());
+          prepare.invoke(surface,args,reply);
+        }
+      }catch(Exception error){throw new RuntimeException(error);}});
+      SystemClock.sleep(100);
+      backgroundBusy=background.getActiveCount()>0&&background.getQueue().size()>0;
+      execute.invoke(foreground,-100,(Runnable)admitted::countDown);
+      independent=admitted.await(250,TimeUnit.MILLISECONDS);
+      repliesBeforeRelease=replies.get();
+    }finally{hold.unlock();}
+    if(!admitted.await(3,TimeUnit.SECONDS))throw new IOException("Foreground admission marker did not retire");
+    return new JSONObject().put("backgroundBusy",backgroundBusy).put("foregroundRunsBeforeDecodeRelease",independent).put("repliesBeforeRelease",repliesBeforeRelease).put("requests",requests.length());
   }
   private void nativePendingFrameTest(Object surface,Object library,String url)throws Exception {
     // Exercise pending decode independently of the live bridge sequence. Injecting
@@ -698,9 +779,16 @@ public final class SmokeTest extends Instrumentation {
         eval("window.__omiTagDataRoot="+JSONObject.quote(fixtureRoot));
       }
       String mode=args.getString("mode","smoke");
+      if(mode.equals("panorama-clarity")){
+        Object local=field(activity,"library");
+        java.lang.reflect.Method grant=local.getClass().getDeclaredMethod("addGrant",android.net.Uri.class,boolean.class);
+        grant.setAccessible(true);
+        String root=(String)grant.invoke(local,android.provider.DocumentsContract.buildTreeDocumentUri("io.github.lorcinv.omicomic.test.clarity","root"),true);
+        eval("window.__omiClarityRoot="+JSONObject.quote(root));
+      }
       // Waiting for all animation transactions can hold ACTION_DOWN for five
       // seconds on the headless emulator. Motion checks need real tap durations.
-      boolean syncGestureInput=!mode.equals("motion1153")&&!mode.equals("interaction1152")&&!mode.equals("presentation1154")&&!mode.equals("quality1155")&&!mode.equals("mobile-preview-speed");
+      boolean syncGestureInput=!mode.equals("panorama-clarity")&&!mode.equals("motion1153")&&!mode.equals("interaction1152")&&!mode.equals("presentation1154")&&!mode.equals("quality1155")&&!mode.equals("mobile-preview-speed");
       if(!syncGestureInput){
         // A failed drag assertion can leave an injected pointer down across test
         // processes. Retire that sequence before the next isolated gesture run.
@@ -734,6 +822,7 @@ public final class SmokeTest extends Instrumentation {
       byte[] script;
       String fixture=args.getString("fixture","");
       String scriptAsset=fixture.startsWith("workflow1172")?"android-workflow1172":fixture.startsWith("workflow1171")?"android-workflow1171":fixture.startsWith("previews1170")?"android-previews1170":fixture.startsWith("shelf1169")?"android-shelf1169":fixture.startsWith("formats1168")?"android-formats1168":fixture.startsWith("uipdf1168")?"android-ui-pdf1168":mode.equals("quality1155")&&fixture.startsWith("entry1168")?"android-entry1168":mode.equals("quality1155")&&fixture.startsWith("panorama1167")?"android-panorama1167":mode.equals("quality1155")&&fixture.startsWith("entry1167")?"android-entry1167":mode.equals("quality1155")&&fixture.startsWith("entry1166")?"android-entry1166":mode.equals("quality1155")&&fixture.startsWith("entry1165")?"android-entry1165":mode.equals("quality1155")&&fixture.startsWith("speed")?"android-speed1163":mode.equals("quality1155")&&fixture.startsWith("reentry")?"android-reentry1163":mode.equals("quality1155")&&fixture.equals("empty-folders")?"android-empty-folders1163":mode;
+      if(fixture.equals("final-smoke"))scriptAsset="final-smoke";
       if(fixture.startsWith("filmstrip1173"))scriptAsset="android-filmstrip1173";
       if(fixture.startsWith("tuning1173"))scriptAsset="android-mobile-tuning1173";
       if(fixture.startsWith("content200"))scriptAsset="android-content200";
@@ -773,7 +862,7 @@ public final class SmokeTest extends Instrumentation {
       if(fixture.contains("largeAnimationsLimit"))scriptAsset="large-animation-limit";
       try(InputStream input=getContext().getAssets().open(scriptAsset+".js");ByteArrayOutputStream bytes=new ByteArrayOutputStream()){byte[] buffer=new byte[4096];int n;while((n=input.read(buffer))!=-1)bytes.write(buffer,0,n);script=bytes.toByteArray();}
       eval("window.__omiFixture="+JSONObject.quote(args.getString("fixture",""))+";window.__omiResult=null; (async()=>{const info=await window.omicomic.getAppInfo();if(info.version!=="+JSONObject.quote(expectedVersion)+")throw new Error('Displayed version mismatch: '+info.version);"+new String(script,StandardCharsets.UTF_8)+"})().then(result=>window.__omiResult={ok:true,result},error=>window.__omiResult={ok:false,error:String(error.stack||error),body:document.body.innerText.slice(-2500)});");
-      deadline=System.currentTimeMillis()+(fixture.contains("largeAnimations")?600000:(fixture.contains("bugs1187")||fixture.contains("cutout1191")||fixture.contains("animations1200"))?240000:(mode.startsWith("mobile1123-"))?1200000:(mode.startsWith("mobile1117"))?600000:(mode.startsWith("mobile1116")||mode.equals("formats1142")||mode.startsWith("mobile-fixes")||mode.equals("interface-polish")||mode.equals("theme-polish")||mode.equals("loading"))?240000:150000);
+      deadline=System.currentTimeMillis()+((mode.equals("panorama-clarity")||fixture.contains("largeAnimations"))?600000:(fixture.contains("bugs1187")||fixture.contains("cutout1191")||fixture.contains("animations1200"))?240000:(mode.startsWith("mobile1123-"))?1200000:(mode.startsWith("mobile1117"))?600000:(mode.startsWith("mobile1116")||mode.equals("formats1142")||mode.startsWith("mobile-fixes")||mode.equals("interface-polish")||mode.equals("theme-polish")||mode.equals("loading"))?240000:150000);
       String result;
       if(mode.equals("authorize1141")){
         // A background WebView pauses JavaScript callbacks while SAF owns the window.
@@ -799,7 +888,7 @@ public final class SmokeTest extends Instrumentation {
           eval("window.__omiNightMode=null");
         }
         if("true".equals(eval("window.__omiWaitScene===true"))){awaitSceneSettled(activity);CountDownLatch frame=new CountDownLatch(1);runOnMainSync(()->web.postVisualStateCallback(SystemClock.uptimeMillis(),new WebView.VisualStateCallback(){@Override public void onComplete(long id){frame.countDown();}}));if(!frame.await(4,TimeUnit.SECONDS))throw new IOException("Web scene frame did not commit");SystemClock.sleep(100);eval("window.__omiWaitScene=false");}
-        if("true".equals(eval("window.__omiReaderMotionStart===true"))){runOnMainSync(()->{try{readerMotionFrames[0]=new ReaderMotionFrames(activity);Choreographer.getInstance().postFrameCallback(readerMotionFrames[0]);}catch(Exception error){throw new RuntimeException(error);}});eval("window.__omiReaderMotionStart=false");}
+        if("true".equals(eval("window.__omiReaderMotionStart===true"))){runOnMainSync(()->{try{readerMotionFrames[0]=new ReaderMotionFrames(activity);Choreographer.getInstance().postFrameCallback(readerMotionFrames[0]);}catch(Exception error){throw new RuntimeException(error);}});eval("window.__omiMotionClock={native:"+SystemClock.uptimeMillis()+",js:performance.now()};window.__omiReaderMotionStart=false");}
         if("true".equals(eval("window.__omiReaderMotionStop===true"))){String[] captured={null};runOnMainSync(()->{readerMotionFrames[0].stopped=true;captured[0]=readerMotionFrames[0].frames.toString();});eval("window.__omiReaderMotionFrames="+captured[0]+";window.__omiReaderMotionStop=false");}
         if("true".equals(eval("window.__omiDisplaySamplingCheck===true"))){JSONObject sampled=displaySamplingTest();eval("window.__omiDisplaySamplingResult="+sampled+";window.__omiDisplaySamplingCheck=false");}
         String toneRequest=(String)new JSONTokener(eval("JSON.stringify(window.__omiToneRegion||null)")).nextValue();
@@ -893,6 +982,8 @@ public final class SmokeTest extends Instrumentation {
         String pendingFrameUrl=eval("window.__omiNativePendingUrl||null");
         if(!"null".equals(pendingFrameUrl)){nativePendingFrameTest(field(activity,"readerSurface"),field(activity,"library"),(String)new JSONTokener(pendingFrameUrl).nextValue());eval("window.__omiNativePendingPassed=true;window.__omiNativePendingUrl=null");}
         if("true".equals(eval("window.__omiNativeMovingPendingCheck===true"))){JSONObject report=nativeMovingPendingFrameTest(field(activity,"readerSurface"));eval("window.__omiNativeMovingPendingResult="+report+";window.__omiNativeMovingPendingCheck=false");}
+        String admission=(String)new JSONTokener(eval("JSON.stringify(window.__omiAdmissionRequests||null)")).nextValue();
+        if(!"null".equals(admission)){JSONObject report=nativeForegroundAdmissionTest(field(activity,"readerSurface"),field(activity,"library"),new JSONArray(admission));eval("window.__omiAdmissionResult="+report+";window.__omiAdmissionRequests=null");}
         Object zoomGate=new JSONTokener(eval("window.__omiDetailGate||null")).nextValue();
         if("hold".equals(zoomGate)){
           if(zoomDetailGate!=null)zoomDetailGate.countDown();
@@ -989,6 +1080,10 @@ public final class SmokeTest extends Instrumentation {
               rasters.put(new JSONObject().put("left",((android.graphics.RectF)field(slot,"rect")).left).put("top",((android.graphics.RectF)field(slot,"rect")).top).put("url",url).put("width",field(raster,"width")).put("height",field(raster,"height")).put("sample",sample).put("orientation",field(raster,"orientation")).put("preview",preview).put("bitmapWidth",bitmap.getWidth()).put("bitmapHeight",bitmap.getHeight()).put("color",bitmap.getPixel(bitmap.getWidth()/4,bitmap.getHeight()/4)).put("adjustedColor",adjusted==null?JSONObject.NULL:adjusted.getPixel(adjusted.getWidth()/4,adjusted.getHeight()/4)));
             }
             state.put("rasters",rasters).put("adjustedCount",((java.util.Map<?,?>)field(surface,"adjusted")).size());
+            if(mode.equals("panorama-clarity")){
+              state.put("requestedSharpen",((JSONObject)field(surface,"effects")).optInt("sharpen")).put("requestedDenoise",((JSONObject)field(surface,"effects")).optInt("denoise"));
+              try{state.put("adjustmentFailures",((java.util.Set<?>)field(surface,"failedAdjustments")).size());}catch(NoSuchFieldException legacy){}
+            }
             if(mode.equals("nested-effects")){
               JSONArray tileStrengths=new JSONArray();
               for(Object plan:((Map<?,?>)field(surface,"completeTilePlans")).values())for(Object key:(List<?>)field(plan,"keys")){
@@ -1009,7 +1104,7 @@ public final class SmokeTest extends Instrumentation {
             state.put("rootLeftPadding",rootView.getPaddingLeft()).put("rootRightPadding",rootView.getPaddingRight()).put("rootBottomPadding",rootView.getPaddingBottom());
             if(Build.VERSION.SDK_INT>=28&&insets!=null&&insets.getDisplayCutout()!=null){android.view.DisplayCutout cutout=insets.getDisplayCutout();state.put("cutoutTop",cutout.getSafeInsetTop()).put("cutoutLeft",cutout.getSafeInsetLeft()).put("cutoutRight",cutout.getSafeInsetRight());}
             int[] webOrigin=new int[2];web.getLocationInWindow(webOrigin);state.put("webY",webOrigin[1]).put("webHeight",web.getHeight());
-            if((args.getString("fixture","").contains("zoomperf1189")||args.getString("fixture","").contains("zoomfollow1190")||args.getString("fixture","").contains("doubletap"))){Object currentFrame=field(surface,"current");state.put("currentZoom",currentFrame==null?0:field(currentFrame,"zoom")).put("waitingDetail",field(surface,"pendingFrame")!=null).put("drawSharp",field(surface,"lastDrawSharp")).put("nativeWidth",((View)surface).getWidth());int openPages=0;for(Object doc:((java.util.Map<?,?>)field(field(activity,"library"),"documents")).values())try{if(field(doc,"detailPage")!=null)openPages++;}catch(NoSuchFieldException legacy){}state.put("openPdfDetails",openPages);}
+            if((mode.equals("panorama-clarity")||args.getString("fixture","").contains("zoomperf1189")||args.getString("fixture","").contains("zoomfollow1190")||args.getString("fixture","").contains("doubletap"))){Object currentFrame=field(surface,"current");state.put("currentZoom",currentFrame==null?0:field(currentFrame,"zoom")).put("waitingDetail",field(surface,"pendingFrame")!=null).put("drawSharp",field(surface,"lastDrawSharp")).put("nativeWidth",((View)surface).getWidth());int openPages=0;for(Object doc:((java.util.Map<?,?>)field(field(activity,"library"),"documents")).values())try{if(field(doc,"detailPage")!=null)openPages++;}catch(NoSuchFieldException legacy){}state.put("openPdfDetails",openPages);}
             try{state.put("detailPlanReuses",field(surface,"detailPlanReuses")).put("detailPlansCreated",field(surface,"detailPlansCreated"));}catch(NoSuchFieldException legacy){/* Earlier APK baseline. */}
             try{state.put("windowReheats",field(surface,"windowReheats"));}catch(NoSuchFieldException legacy){}
             try{state.put("queuedBodyCancellations",field(surface,"queuedBodyCancellations")).put("joinedBodyLoads",field(surface,"joinedBodyLoads"));}catch(NoSuchFieldException legacy){}
@@ -1228,7 +1323,7 @@ public final class SmokeTest extends Instrumentation {
       }catch(NoSuchFieldException legacy){} // The same workload can measure the published 1.0.0 baseline.
       output.putString("result",resultObject.toString());
       File shots=getTargetContext().getExternalFilesDir(null);
-      if(args.getString("fixture","").contains("bugs1187")||args.getString("fixture","").contains("zoom1188")||(args.getString("fixture","").contains("zoomperf1189")||args.getString("fixture","").contains("zoomfollow1190"))){
+      if(mode.equals("panorama-clarity")||args.getString("fixture","").contains("bugs1187")||args.getString("fixture","").contains("zoom1188")||(args.getString("fixture","").contains("zoomperf1189")||args.getString("fixture","").contains("zoomfollow1190"))){
         File trace=new File(shots,"android-bugs1187-result.json");
         try(FileOutputStream file=new FileOutputStream(trace)){file.write(resultObject.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));}
         // Full frame traces exceed Binder's instrumentation result limit.

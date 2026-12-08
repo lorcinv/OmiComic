@@ -1,4 +1,5 @@
 import type { OmiComicAppData as StoredAppData, AppSettings } from '../services/appDataService';
+import { normalizeGlobalAutoRead } from './readerPreferences';
 type OmiComicAppData = Omit<StoredAppData, 'externalReadGrants'>;
 
 export const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
@@ -18,6 +19,7 @@ export function backupFilename(platform: string, now = new Date()): string {
 export function createDataBackup(data: OmiComicAppData, platform: string, appVersion: string, now = new Date()): DataBackup {
   const copy = structuredClone(data) as OmiComicAppData & { externalReadGrants?: unknown };
   delete copy.externalReadGrants;
+  copy.settings.readerAutoRead = normalizeGlobalAutoRead(copy.settings.readerAutoRead, Object.values(copy.readingProgress));
   for (const mark of copy.bookmarks) delete mark.thumbnailUrl;
   return { format: 'OmiComic.Data', formatVersion: 1, platform: backupPlatform(platform), appVersion, exportedAt: now.toISOString(), data: copy };
 }
@@ -171,8 +173,9 @@ export function mergeBackup(local: OmiComicAppData, backup: DataBackup, options:
   const settings: AppSettings = structuredClone(local.settings);
   if (options.includeSettings) {
     if (backup.platform === backupPlatform(platform)) Object.assign(settings, incoming.settings);
-    else for (const key of ['language', 'colorTheme', 'showHomePage', 'readerPageMode', 'readerDefaultFlow', 'readerDefaultPanorama', 'readerDefaultImmersive', 'doublePageFirstSingle', 'doublePageDirection', 'smartDetectSpreadPage', 'tagSearchMode', 'searchSplitSpaces'] as const) if (incoming.settings[key] !== undefined) Object.assign(settings, { [key]: incoming.settings[key] });
+    else for (const key of ['language', 'colorTheme', 'showHomePage', 'readerAutoRead', 'readerPageMode', 'readerDefaultFlow', 'readerDefaultPanorama', 'readerDefaultImmersive', 'doublePageFirstSingle', 'doublePageDirection', 'smartDetectSpreadPage', 'tagSearchMode', 'searchSplitSpaces'] as const) if (incoming.settings[key] !== undefined) Object.assign(settings, { [key]: incoming.settings[key] });
   }
+  settings.readerAutoRead = normalizeGlobalAutoRead(settings.readerAutoRead, Object.values(local.readingProgress));
   if (replace) return { ...incoming, settings };
   const first = options.prefer === 'imported' ? incoming : local, second = first === incoming ? local : incoming;
   const key = (item: { resourceKey: string }) => item.resourceKey;

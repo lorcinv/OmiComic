@@ -17,8 +17,10 @@ final class NativeReaderSurface extends View {
   private final LocalLibrary library;
   private final ReaderWorkQueue foreground=new ReaderWorkQueue(),prefetch=new ReaderWorkQueue(),details=new ReaderWorkQueue(),previewWork=new ReaderWorkQueue();
   private final ReaderDecodeGate bodyDecodes=new ReaderDecodeGate();
+  private int bodyDecodeLimit=2;
   private final Set<String> focusedKeys=new HashSet<>(),visibleKeys=new HashSet<>(),frameLoads=new HashSet<>();
   private long queuedBodyCancellations,joinedBodyLoads;
+  private String frameVisibleKey="";
   private final ScheduledThreadPoolExecutor rasterWrites=new ScheduledThreadPoolExecutor(1,work->new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);work.run();},"Omi-raster-cache"));
   private final Object cacheLock=new Object();
   private final LinkedHashMap<String,Integer> workingKeys=new LinkedHashMap<>();
@@ -47,7 +49,7 @@ final class NativeReaderSurface extends View {
   private final long deviceBudget;
   private volatile long budget,session,generation,warmGeneration,seekGeneration;
   private long bytes,tileBytes,drawnFrames,retainedFrames,bitmapDecodes,bitmapHits,tileDecodes,emptyFrames,decodeMs,readMs,nativeBitmapDecodes,nativeTileDecodes;
-  private int concurrency=2;
+  private volatile int concurrency=2;
   private volatile boolean stopped;
   private Frame current;
   // Body workers inspect the latest requested URLs; publication is UI-owned.
@@ -83,12 +85,15 @@ final class NativeReaderSurface extends View {
   private boolean wasRestoring;
   private long restoreFadeStart,restoreQualityFrames,restoreFadeFrames;
   private final Map<String,TilePresentation> tilePresentations=new HashMap<>();
+  private final Set<String> pendingAdjustments=new HashSet<>();
+  private final Set<String> failedAdjustments=new HashSet<>();
   private float lastQualityZoom=1;
   private long lastZoomTime,qualityBlendFrames;
   private boolean lastDrawSharp=true;
 
   private static final class Raster {
     final String url;final Bitmap bitmap;final int width,height,sample,orientation;final Matrix toOriginal;final long created=SystemClock.uptimeMillis();boolean preview;
+    volatile boolean textureWarmRequested;
     PendingRaster request;int fullSample,refinementAttempts;boolean promoting,persistable;long retryAfter,persistedEpoch=-1;CompletableFuture<Raster> clearFuture;
     Raster(String url,Bitmap bitmap,int w,int h,int sample,int orientation){this.url=url;this.bitmap=bitmap;this.orientation=orientation;width=orientation>=5?h:w;height=orientation>=5?w:h;this.sample=sample;Matrix transform=orientationMatrix(orientation);RectF area=new RectF(0,0,w,h);transform.mapRect(area);transform.postTranslate(-area.left,-area.top);toOriginal=new Matrix();transform.invert(toOriginal);}
   }
@@ -98,7 +103,7 @@ final class NativeReaderSurface extends View {
   private static final class TilePlan {Slot slot;int sample;float density;List<Rect> regions=new ArrayList<>();List<String> keys=new ArrayList<>();long bytes;}
   private static final class TilePresentation {TilePlan current,previous;long started;}
   private static final class PendingRaster {
-    volatile long generation,seek;volatile String key="";volatile boolean cancelled;int threadId=-1,threadPriority;final CompletableFuture<Raster> future=new CompletableFuture<>();
+    volatile long generation,seek;volatile String key="";volatile boolean cancelled,foreground;int threadId=-1,threadPriority;final CompletableFuture<Raster> future=new CompletableFuture<>();
     PendingRaster(long generation,long seek){this.generation=generation;this.seek=seek;}
   }
   private static final class RasterWrite {
@@ -109,17 +114,26 @@ final class NativeReaderSurface extends View {
   NativeReaderSurface(Context context,LocalLibrary library){
     super(context);this.library=library;setWillNotDraw(false);
     ActivityManager manager=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
-    deviceBudget=Math.max(24L*1024*1024,Math.min(192L*1024*1024,(long)manager.getMemoryClass()*1024*1024/(manager.isLowRamDevice()?3:2)));
-    budget=Math.min(100L*1024*1024,deviceBudget);
+    ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();manager.getMemoryInfo(memory);
+    boolean lowMemory=manager.isLowRamDevice();
+    // Bitmap pixels live in native memory. Keep the Java scratch-work limit
+    // separate so a small normal heap does not collapse a large user cache.
+    long nativeAllowance=(long)manager.getLargeMemoryClass()*1024*1024*3/4;
+    long systemReserve=Math.max(memory.threshold*2,memory.totalMem/8);
+    long availableBudget=Math.max(24L*1024*1024,memory.availMem-systemReserve);
+    long safeBudget=lowMemory?(long)manager.getMemoryClass()*1024*1024/3:Math.min(nativeAllowance,Math.min(memory.totalMem/6,availableBudget));
+    deviceBudget=Math.max(24L*1024*1024,Math.min((lowMemory?96L:768L)*1024*1024,safeBudget));
+    budget=Math.min(192L*1024*1024,deviceBudget);
     foreground.setMaximumPoolSize(2);foreground.setCorePoolSize(2);
     prefetch.setThreadFactory(work->new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);work.run();},"Omi-reader-prefetch"));
+    previewWork.setThreadFactory(work->new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);work.run();},"Omi-reader-preview"));
     rasterWrites.setRemoveOnCancelPolicy(true);
     previewOverlay=new View(context){@Override protected void onDraw(Canvas canvas){drawPreviews(canvas);}};
     previewOverlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     library.setReaderPreviewSource(this::preview);
   }
   View previewOverlay(){return previewOverlay;}
-  @Override public void invalidate(){super.invalidate();if(previewOverlay!=null)previewOverlay.invalidate();}
+  @Override public void invalidate(){super.invalidate();if(previewOverlay!=null&&!previews.isEmpty())previewOverlay.invalidate();}
   boolean isActive(){return active;}
   /** Navigation must reveal a submitted native frame, not just a ready WebView. */
   void afterFrameReady(Runnable ready){
@@ -140,7 +154,7 @@ final class NativeReaderSurface extends View {
   void configure(JSONObject args){
     long next=args.optLong("session",session);
     if(next!=session){
-      current=null;pendingFrame=null;queuedGeometry=null;frameSequence=0;completeTilePlans.clear();restoreTilePlans.clear();plannedDetails.clear();tilePresentations.clear();lastQualityZoom=1;lastZoomTime=0;wasRestoring=false;restoreFadeStart=0;
+      current=null;pendingFrame=null;queuedGeometry=null;frameSequence=0;frameVisibleKey="";completeTilePlans.clear();restoreTilePlans.clear();plannedDetails.clear();tilePresentations.clear();pendingAdjustments.clear();failedAdjustments.clear();lastQualityZoom=1;lastZoomTime=0;wasRestoring=false;restoreFadeStart=0;
       synchronized(cacheLock){
         focusedKeys.clear();visibleKeys.clear();
         session=next;generation++;seekGeneration=0;workingKeys.clear();pageKeys.clear();pinned.clear();visibleTiles.clear();pendingDetailKeys.clear();failedTiles.clear();tilesPending.clear();tiles.clear();tileBytes=0;previewRestoring.clear();previewRestoreFailed.clear();
@@ -155,18 +169,25 @@ final class NativeReaderSurface extends View {
       adjusted.clear();adjusting.clear();adjustedBytes=0;
     }
     if(args.has("memoryMb"))budget=Math.min(deviceBudget,Math.max(0,args.optLong("memoryMb",100))*1024*1024);
-    if(args.has("concurrency"))concurrency=Math.max(1,Math.min(4,args.optInt("concurrency",2)));
-    int workers=Math.max(1,concurrency-1);prefetch.setCorePoolSize(Math.min(prefetch.getCorePoolSize(),workers));prefetch.setMaximumPoolSize(workers);prefetch.setCorePoolSize(workers);
-    try{background=Color.parseColor(args.optString("background","#efefed"));}catch(Exception ignored){}
+    if(args.has("concurrency"))concurrency=Math.max(1,Math.min(8,args.optInt("concurrency",2)));
     JSONObject value=args.optJSONObject("effects");String key=value==null?"":value.toString();
     if(!key.equals(effectsKey)){
       effectsKey=key;effects=value==null?new JSONObject():value;
       if(!NativeImageAdjustments.changed(effects)){adjusted.clear();adjustedBytes=0;}
     }
+    long decodeWorkingSet=(NativeImageAdjustments.changed(effects)?64L:48L)*1024*1024;
+    int decodeLimit=Math.max(2,Math.min(concurrency,Math.min(Runtime.getRuntime().availableProcessors(),(int)(Runtime.getRuntime().maxMemory()/decodeWorkingSet))));
+    bodyDecodeLimit=decodeLimit;
+    // Keep entry-time speculative CPU work at the previous two-lane budget.
+    // Expand immediately after the first complete native frame is published.
+    bodyDecodes.setConcurrency(current==null?2:bodyDecodeLimit);
+    int visibleWorkers=Math.min(4,decodeLimit);foreground.setCorePoolSize(Math.min(foreground.getCorePoolSize(),visibleWorkers));foreground.setMaximumPoolSize(visibleWorkers);foreground.setCorePoolSize(visibleWorkers);
+    int workers=Math.max(1,decodeLimit-1);prefetch.setCorePoolSize(Math.min(prefetch.getCorePoolSize(),workers));prefetch.setMaximumPoolSize(workers);prefetch.setCorePoolSize(workers);
+    try{background=Color.parseColor(args.optString("background","#efefed"));}catch(Exception ignored){}
     boolean wasActive=active;active=args.optBoolean("active");
     boolean wasReading=readerOpen;readerOpen=args.optBoolean("reading",active);
     synchronized(cacheLock){if(readerOpen&&!wasReading)library.beginReaderSession();else if(!readerOpen&&wasReading)library.endReaderSession();}
-    if(!active){current=null;pendingFrame=null;queuedGeometry=null;previews.clear();completeTilePlans.clear();restoreTilePlans.clear();plannedDetails.clear();tilePresentations.clear();lastQualityZoom=1;lastZoomTime=0;wasRestoring=false;restoreFadeStart=0;synchronized(cacheLock){if(wasActive){generation++;warmGeneration++;cache.clear();previewCache.clear();tiles.clear();bytes=0;previewBytes=0;tileBytes=0;adjusted.clear();adjusting.clear();adjustedBytes=0;}workingKeys.clear();pinned.clear();visibleTiles.clear();previewRestoring.clear();previewRestoreFailed.clear();}}
+    if(!active){frameVisibleKey="";current=null;pendingFrame=null;queuedGeometry=null;previews.clear();completeTilePlans.clear();restoreTilePlans.clear();plannedDetails.clear();tilePresentations.clear();lastQualityZoom=1;lastZoomTime=0;wasRestoring=false;restoreFadeStart=0;synchronized(cacheLock){if(wasActive){generation++;warmGeneration++;cache.clear();previewCache.clear();tiles.clear();bytes=0;previewBytes=0;tileBytes=0;adjusted.clear();adjusting.clear();adjustedBytes=0;}workingKeys.clear();pinned.clear();visibleTiles.clear();previewRestoring.clear();previewRestoreFailed.clear();}}
     foreground.reprioritize();prefetch.reprioritize();synchronized(cacheLock){if(!active)visibleKeys.clear();trim();}invalidate();
   }
   void seek(JSONObject args){
@@ -178,7 +199,7 @@ final class NativeReaderSurface extends View {
         workingKeys.clear();JSONArray keep=args.optJSONArray("keep");
         if(keep!=null)for(int i=0;i<keep.length()&&i<48;i++)workingKeys.put(keep.optString(i),i);
         focusedKeys.clear();JSONArray focus=args.optJSONArray("focus");if(focus!=null)for(int i=0;i<focus.length();i++)focusedKeys.add(focus.optString(i));else if(keep!=null&&keep.length()>0)focusedKeys.add(keep.optString(0));
-        refreshBodyPriorities();lastReheat="";lastNavigation=SystemClock.uptimeMillis();foreground.reprioritize();prefetch.reprioritize();post(this::reheatAdjacentPage);return;
+        refreshBodyPriorities();lastReheat="";lastNavigation=SystemClock.uptimeMillis();foreground.reprioritize();prefetch.reprioritize();post(()->{warmFocusedPages();reheatAdjacentPage();});return;
       }
       long next=Math.max(seekGeneration,args.optLong("seek",0));if(next==seekGeneration)return;
       seekGeneration=next;lastNavigation=SystemClock.uptimeMillis();workingKeys.clear();
@@ -191,12 +212,13 @@ final class NativeReaderSurface extends View {
       previewRestoring.clear();previewRestoreFailed.clear();
       refreshBodyPriorities();
       foreground.reprioritize();prefetch.reprioritize();
+      post(this::warmFocusedPages);
     }
   }
   private void checkSeek(long seek)throws IOException{if(seek>=0&&seek!=seekGeneration){synchronized(cacheLock){cancelledLoads++;}throw new ReaderCancelledException();}}
   private void checkWork(PendingRaster work)throws IOException{synchronized(cacheLock){try{if(work.cancelled)throw new ReaderCancelledException();checkGeneration(work.generation);checkSeek(work.seek);if(work.generation>=0&&!work.key.isEmpty()&&!workingKeys.isEmpty()&&!workingKeys.containsKey(work.key)&&!visibleKeys.contains(work.key)&&!pinnedWork(work.key))throw new ReaderCancelledException();}catch(ReaderCancelledException obsolete){work.cancelled=true;throw obsolete;}}}
   private boolean pinnedWork(String key){for(String url:pinned)if(key.equals(pageKeys.get(url)))return true;return false;}
-  private boolean backgroundBody(String url,PendingRaster work){synchronized(cacheLock){return work.generation>=0&&!pinned.contains(url)&&!visibleKeys.contains(work.key)&&!focusedKeys.contains(work.key);}}
+  private boolean backgroundBody(String url,PendingRaster work){synchronized(cacheLock){return work.generation>=0&&!work.foreground&&!pinned.contains(url)&&!visibleKeys.contains(work.key);}}
   private void refreshBodyPriority(String url,PendingRaster work){
     if(work.threadId<0)return;
     int priority=backgroundBody(url,work)?android.os.Process.THREAD_PRIORITY_BACKGROUND:android.os.Process.THREAD_PRIORITY_DEFAULT;
@@ -204,6 +226,37 @@ final class NativeReaderSurface extends View {
     try{android.os.Process.setThreadPriority(work.threadId,priority);work.threadPriority=priority;}catch(IllegalArgumentException|SecurityException ignored){}
   }
   private void refreshBodyPriorities(){for(Map.Entry<String,PendingRaster> entry:pending.entrySet())refreshBodyPriority(entry.getKey(),entry.getValue());}
+  // The decoded cache can exceed the GPU working set. Warm each nearby body
+  // once, including when a retained bitmap returns to the moving window.
+  private void prepareRasterTexture(Raster raster){
+    boolean near;
+    synchronized(cacheLock){
+      PendingRaster work=raster.request;
+      if(work==null||raster.textureWarmRequested||NativeImageAdjustments.changed(effects))return;
+      near=validGeneration(work.generation)&&(work.generation<0||focusedKeys.contains(work.key)||visibleKeys.contains(work.key)||pinned.contains(raster.url)||work.foreground&&focusedKeys.isEmpty());
+      if(near)raster.textureWarmRequested=true;
+    }
+    if(near)raster.bitmap.prepareToDraw();
+  }
+  private void warmFocusedPages(){
+    List<Raster> ready=new ArrayList<>();
+    synchronized(cacheLock){
+      if(stopped||!active)return;
+      for(Raster raster:cache.values()){
+        if(raster.request==null)continue;
+        boolean near=focusedKeys.contains(raster.request.key)||visibleKeys.contains(raster.request.key);
+        if(near)ready.add(raster);
+        else if(!pinned.contains(raster.url))raster.textureWarmRequested=false;
+      }
+    }
+    if(ready.isEmpty())return;
+    prefetch.execute(-2,()->{
+      for(Raster raster:ready){
+        synchronized(cacheLock){if(stopped||!validGeneration(raster.request.generation))return;}
+        prepareRasterTexture(raster);
+      }
+    });
+  }
   private long requestSeek(long expected,long seek,String key)throws IOException{
     synchronized(cacheLock){checkGeneration(expected);if(seek>=0&&workingKeys.containsKey(key))return seekGeneration;checkSeek(seek);return seek;}
   }
@@ -215,7 +268,8 @@ final class NativeReaderSurface extends View {
   private void prepared(Reply reply,Raster raster,long expected,long seek,String key,boolean speculative){
     try{requestSeek(expected,seek,key);if(speculative)synchronized(cacheLock){clearPrefetches++;}
       synchronized(cacheLock){rasterSizes.put(raster.url,(long)raster.bitmap.getAllocationByteCount());while(rasterSizes.size()>512)rasterSizes.remove(rasterSizes.keySet().iterator().next());}
-      reply.complete(new JSONObject().put("url",raster.url).put("width",raster.width).put("height",raster.height).put("decodedBytes",raster.bitmap.getAllocationByteCount()).put("native",true),null);
+      prepareRasterTexture(raster);
+      reply.complete(new JSONObject().put("url",raster.url).put("width",raster.width).put("height",raster.height).put("decodedBytes",raster.bitmap.getAllocationByteCount()).put("nativeCacheLimitBytes",deviceBudget).put("native",true),null);
     }catch(Exception error){reply.complete(null,error);}
   }
   void prepare(JSONObject args,Reply reply){
@@ -235,11 +289,13 @@ final class NativeReaderSurface extends View {
         if(stopped||(requestSession!=-1&&requestSession!=session))throw new ReaderCancelledException();
         requestSeek(expected,expectedSeek,key);
         String url=args.optString("url");
-        if(url.isEmpty())url=((JSONObject)library.call("getPageImage",args)).getString("url");
+        // requestRaster owns the format probe. Register without opening the
+        // archive entry a second time to check the same animation header.
+        if (url.isEmpty()) url = library.registerReaderPage(args);
         synchronized(cacheLock){requestSeek(expected,expectedSeek,key);library.beginReaderSession();if(!key.isEmpty()){pageKeys.put(url,key);while(pageKeys.size()>512)pageKeys.remove(pageKeys.keySet().iterator().next());}}
         // Prepared callers wait for a clear body, including first-page warm-up.
         // Building a thumbnail and queuing a second decode only delays that reply.
-        loadAsync(url,targetW,targetH,expected,requestSeek(expected,expectedSeek,key),key,true,(raster,readError)->{
+        loadAsync(url,targetW,targetH,expected,requestSeek(expected,expectedSeek,key),key,true,speculative,(raster,readError)->{
         if(readError!=null){
           Throwable cause=readError;while(cause.getCause()!=null&&!(cause instanceof AnimatedSource))cause=cause.getCause();
           if(cause instanceof AnimatedSource){try{requestSeek(expected,expectedSeek,key);reply.complete(((AnimatedSource)cause).result(),null);}catch(Exception invalid){reply.complete(null,invalid);}}
@@ -261,7 +317,7 @@ final class NativeReaderSurface extends View {
       }catch(Exception error){reply.complete(null,error);}catch(OutOfMemoryError memory){reply.complete(null,new IOException("图片过大，请降低阅读图片缓存后重试。"));}
       }
     };
-    (speculative&&concurrency>1?prefetch:foreground).execute(job.priority(),job);
+    (speculative?prefetch:foreground).execute(job.priority(),job);
   }
   private boolean validGeneration(long expected){return !stopped&&(expected==-1||(expected>=0?expected==generation:-expected-2==warmGeneration));}
   private void checkGeneration(long expected)throws IOException{
@@ -275,14 +331,14 @@ final class NativeReaderSurface extends View {
     return load(url,targetW,targetH,expected,seek,key,false);
   }
   private Raster load(String url,int targetW,int targetH,long expected,long seek,String key,boolean clear)throws Exception{
-    return requestRaster(url,targetW,targetH,expected,seek,key,clear).get();
+    return requestRaster(url,targetW,targetH,expected,seek,key,clear,true).get();
   }
   private interface RasterReply {void complete(Raster raster,Exception error);}
-  private void loadAsync(String url,int targetW,int targetH,long expected,long seek,String key,boolean clear,RasterReply reply){
-    try{requestRaster(url,targetW,targetH,expected,seek,key,clear).whenComplete((raster,error)->reply.complete(raster,error==null?null:error instanceof Exception?(Exception)error:new IOException(error)));}
+  private void loadAsync(String url,int targetW,int targetH,long expected,long seek,String key,boolean clear,boolean speculative,RasterReply reply){
+    try{requestRaster(url,targetW,targetH,expected,seek,key,clear,speculative).whenComplete((raster,error)->reply.complete(raster,error==null?null:error instanceof Exception?(Exception)error:new IOException(error)));}
     catch(Exception error){reply.complete(null,error);}catch(OutOfMemoryError error){reply.complete(null,new IOException("图片过大。",error));}
   }
-  private CompletableFuture<Raster> requestRaster(String url,int targetW,int targetH,long expected,long seek,String key,boolean clear)throws Exception{
+  private CompletableFuture<Raster> requestRaster(String url,int targetW,int targetH,long expected,long seek,String key,boolean clear,boolean speculative)throws Exception{
     checkGeneration(expected);
     PendingRaster work;boolean owner=false;
     synchronized(cacheLock){
@@ -290,6 +346,7 @@ final class NativeReaderSurface extends View {
       AnimatedSource animation=animatedSources.get(url);if(animation!=null)throw animation;
       Raster cached=cache.get(url);if(cached!=null){
         bitmapHits++;
+        if(!speculative&&cached.request!=null)cached.request.foreground=true;
         if(!key.isEmpty()&&cached.request!=null){
           cached.request.key=key;RasterWrite write=pendingWrites.get(url);if(write!=null)write.key=key;
         }
@@ -306,6 +363,9 @@ final class NativeReaderSurface extends View {
       else if(expected>=0&&work.generation<-1)work.generation=expected;
       if(seek>=0)work.seek=seek;
       if(!key.isEmpty())work.key=key;
+      // Foreground preparation precedes its first native geometry message.
+      // Preserve that intent when it joins an already queued preload.
+      if(!speculative)work.foreground=true;
       refreshBodyPriority(url,work);
     }
     if(!owner){synchronized(cacheLock){joinedBodyLoads++;}return work.future;}
@@ -327,7 +387,7 @@ final class NativeReaderSurface extends View {
         Raster raster=new Raster(url,pdf.bitmap,pdf.width,pdf.height,pdf.sample,1);raster.request=work;raster.fullSample=pdf.sample;
         // An exact-fit PDF base needs no mip pyramid for a 1:1 page drag.
         // Keep image/region sampling unchanged, without first-use GPU work.
-        if(!pdf.exactFit)pdf.bitmap.setHasMipMap(true);pdf.bitmap.prepareToDraw();
+        if(!pdf.exactFit)pdf.bitmap.setHasMipMap(true);prepareRasterTexture(raster);
         publishRaster(url,raster,work,0,SystemClock.uptimeMillis()-start);return work.future;
       }
       ImageAnimation.Info info=library.readerAnimation(url);checkWork(work);
@@ -356,8 +416,8 @@ final class NativeReaderSurface extends View {
       if(preview)sample=Math.max(1,Math.round((float)(thumbnail.oriented?displayWidth:bounds.outWidth)/bitmap.getWidth()));
       else {final PendingRaster request=work;bitmap=decodeRaster(url,data,sample,filtered,()->checkWork(request),bounds.outWidth,bounds.outHeight,orientation);}
       if(!preview||!thumbnail.oriented)bitmap=orient(bitmap,orientation);
-      Raster raster=new Raster(url,bitmap,bounds.outWidth,bounds.outHeight,sample,orientation);bitmap.setHasMipMap(true);bitmap.prepareToDraw();
-      raster.preview=preview;raster.request=work;raster.fullSample=fullSample;
+      Raster raster=new Raster(url,bitmap,bounds.outWidth,bounds.outHeight,sample,orientation);bitmap.setHasMipMap(true);
+      raster.preview=preview;raster.request=work;raster.fullSample=fullSample;prepareRasterTexture(raster);
       raster.persistable=fullSample>1&&data.length>8&&data[0]==(byte)137&&data[1]==80;
       if(filtered!=null&&!preview)raster.persistedEpoch=library.readerRasterEpoch();
       publishRaster(url,raster,work,readTime,SystemClock.uptimeMillis()-start);
@@ -386,20 +446,28 @@ final class NativeReaderSurface extends View {
     int sample=sampleFor(orientation>=5?h:w,orientation>=5?w:h,targetW,targetH);
     byte[] saved=library.readerRaster(url,sample);if(saved==null)return null;
     Bitmap bitmap=BitmapFactory.decodeByteArray(saved,0,saved.length);if(bitmap==null)return null;
-    checkWork(work);bitmap=orient(bitmap,orientation);bitmap.setHasMipMap(true);bitmap.prepareToDraw();
+    checkWork(work);bitmap=orient(bitmap,orientation);bitmap.setHasMipMap(true);
     Raster raster=new Raster(url,bitmap,w,h,sample,orientation);raster.request=work;raster.fullSample=sample;
+    prepareRasterTexture(raster);
     raster.persistable=true;raster.persistedEpoch=library.readerRasterEpoch();
     synchronized(cacheLock){rasterDiskHits++;}return raster;
   }
   private void publishRaster(String url,Raster raster,PendingRaster work,long readTime,long decodeTime)throws IOException{
-    // Keep only a tiny derived image if the full neighbour is later evicted.
-    // Scaling runs on the decode worker, never during a UI draw or cache trim.
-    if(work.seek>=0)rememberPreview(raster,work);
     synchronized(cacheLock){checkWork(work);bitmapDecodes++;readMs+=readTime;decodeMs+=decodeTime;Raster old=cache.put(url,raster);bytes+=raster.bitmap.getAllocationByteCount()-(old==null?0:old.bitmap.getAllocationByteCount());if(pending.get(url)==work)pending.remove(url);trim();}
     work.future.complete(raster);
     // A cached neighbour can complete without changing the body geometry.
     // Wake both native surfaces so it appears in the filmstrip immediately.
     post(()->{if(!stopped&&active){if(pendingFrame!=null)commitFrame();invalidate();}});
+    if(work.seek>=0){
+      // Optional previews cannot delay the clear body or retain evicted bitmaps.
+      java.lang.ref.WeakReference<Raster> source=new java.lang.ref.WeakReference<>(raster);
+      java.lang.ref.WeakReference<PendingRaster> request=new java.lang.ref.WeakReference<>(work);
+      try{previewWork.execute(10,()->{
+        Raster input=source.get();PendingRaster owner=request.get();
+        if(input==null||owner==null||stopped||input.bitmap.isRecycled())return;
+        try{rememberPreview(input,owner);}catch(IOException ignored){}
+      });}catch(RejectedExecutionException ignored){/* The reader already closed. */}
+    }
   }
   private void rememberPreview(Raster raster,PendingRaster work)throws IOException{
     checkWork(work);
@@ -486,7 +554,7 @@ final class NativeReaderSurface extends View {
         byte[] encoded=encodedHint.get();if(encoded==null)encoded=library.readerImage(preview.url);
         checkWork(preview.request);
         long started=SystemClock.uptimeMillis();Bitmap bitmap=orient(decodeRaster(preview.url,encoded,sample,library.readerRaster(preview.url,sample),()->checkWork(preview.request),width,height,preview.orientation),preview.orientation);
-        Raster full=new Raster(preview.url,bitmap,width,height,sample,preview.orientation);full.request=preview.request;full.persistable=preview.persistable;bitmap.setHasMipMap(true);bitmap.prepareToDraw();
+        Raster full=new Raster(preview.url,bitmap,width,height,sample,preview.orientation);full.request=preview.request;full.persistable=preview.persistable;bitmap.setHasMipMap(true);prepareRasterTexture(full);
         synchronized(cacheLock){checkWork(preview.request);if(cache.get(preview.url)!=preview)throw new IOException("阅读请求已取消。");cache.put(preview.url,full);bytes+=bitmap.getAllocationByteCount()-preview.bitmap.getAllocationByteCount();bitmapDecodes++;refinements++;decodeMs+=SystemClock.uptimeMillis()-started;trim();}
         completion.complete(full);
         post(()->{if(current!=null)for(Slot slot:current.slots)if(slot.raster==preview){slot.raster=full;rememberVisibleRaster(full);}if(pendingFrame!=null)for(Slot slot:pendingFrame.slots)if(slot.raster==preview)slot.raster=full;invalidate();});
@@ -536,14 +604,14 @@ final class NativeReaderSurface extends View {
     // Evict outside the moving window first, then its farthest/lowest-priority
     // neighbour. Loading a distant page must not evict the very next page.
     Iterator<Map.Entry<String,Tile>> ti=tiles.entrySet().iterator();
-    while((tileBytes>tileBudget()||bytes+tileBytes+displayBytes>budget)&&ti.hasNext()){
+    while((tileBytes>tileBudget()||bytes+tileBytes+displayBytes+adjustedBytes+previewBytes>budget)&&ti.hasNext()){
       Map.Entry<String,Tile> tile=ti.next();if(visibleTiles.contains(tile.getKey()))continue;
       tileBytes-=tile.getValue().bitmap.getAllocationByteCount();ti.remove();
     }
     List<Raster> candidates=new ArrayList<>(cache.values());
     candidates.sort((a,b)->Integer.compare(workingKeys.getOrDefault(b.request==null?"":b.request.key,Integer.MAX_VALUE),workingKeys.getOrDefault(a.request==null?"":a.request.key,Integer.MAX_VALUE)));
     long now=SystemClock.uptimeMillis();
-    for(Raster raster:candidates){if(bytes+tileBytes+displayBytes<=budget)break;if(pinned.contains(raster.url)||(raster.request!=null&&visibleKeys.contains(raster.request.key))||(cache.size()<=2&&now-raster.created<1500))continue;cache.remove(raster.url);bytes-=raster.bitmap.getAllocationByteCount();}
+    for(Raster raster:candidates){if(bytes+tileBytes+displayBytes+adjustedBytes+previewBytes<=budget)break;if(pinned.contains(raster.url)||(raster.request!=null&&visibleKeys.contains(raster.request.key))||(cache.size()<=2&&now-raster.created<1500))continue;cache.remove(raster.url);bytes-=raster.bitmap.getAllocationByteCount();}
   }
   private void reheatAdjacentPage(){
     if(stopped||!active||current==null||!current.panorama)return;
@@ -600,11 +668,18 @@ final class NativeReaderSurface extends View {
     try{
       float factor=getWidth()/(float)args.getDouble("viewportWidth");
       Frame next=new Frame();next.clip=rect(args.getJSONArray("clip"),factor);next.panorama=args.optBoolean("panorama");next.restoring=args.optBoolean("restoring");next.scrubbing=next.panorama&&args.optBoolean("scrubbing");next.zoom=(float)Math.max(.25,Math.min(6,args.optDouble("zoom",1)));
-      JSONArray visible=args.optJSONArray("visible");if(visible!=null)synchronized(cacheLock){Set<String> wanted=new HashSet<>();for(int i=0;i<visible.length()&&i<48;i++)wanted.add(visible.optString(i));if(!wanted.equals(visibleKeys)){visibleKeys.clear();visibleKeys.addAll(wanted);refreshBodyPriorities();foreground.reprioritize();prefetch.reprioritize();}}
+      JSONArray visible=args.optJSONArray("visible");
+      if(visible!=null&&!visible.toString().equals(frameVisibleKey)){
+        frameVisibleKey=visible.toString();Set<String> wanted=new HashSet<>();
+        for(int i=0;i<visible.length()&&i<48;i++)wanted.add(visible.optString(i));
+        boolean changed;
+        synchronized(cacheLock){changed=!wanted.equals(visibleKeys);if(changed){visibleKeys.clear();visibleKeys.addAll(wanted);refreshBodyPriorities();}}
+        if(changed){foreground.reprioritize();prefetch.reprioritize();warmFocusedPages();}
+      }
       JSONArray expected=args.optJSONArray("expected");if(expected!=null)for(int i=0;i<expected.length()&&i<48;i++)next.expected.add(rect(expected.getJSONArray(i),factor));
       List<Slot> nextPreviews=new ArrayList<>();JSONArray previewRects=args.optJSONArray("previews");
       if(previewRects!=null)for(int i=0;i<previewRects.length()&&i<12;i++){JSONObject item=previewRects.getJSONObject(i);Slot p=new Slot();p.url=item.getString("url");p.rect=rect(item.getJSONArray("rect"),factor);p.clip=rect(item.getJSONArray("clip"),factor);nextPreviews.add(p);}
-      previews=nextPreviews;previewOverlay.invalidate();
+      if(!previews.isEmpty()||!nextPreviews.isEmpty()){previews=nextPreviews;previewOverlay.invalidate();}
       JSONArray slots=args.getJSONArray("slots");
       if(slots.length()==0&&(args.optBoolean("nativeExpected")||args.optBoolean("loading")))return;
       synchronized(cacheLock){
@@ -630,33 +705,33 @@ final class NativeReaderSurface extends View {
     return true;
   }
   private void followPendingPanorama(){
-    if(current==null||pendingFrame==null||!pendingFrame.panorama)return;
+    if(current==null||pendingFrame==null||!current.panorama||!pendingFrame.panorama||current.restoring||pendingFrame.restoring)return;
     if(pendingFrame.scrubbing){
       // A held progress thumb can jump beyond every old slot. Publish the
       // destination's clear bodies as they arrive instead of freezing the
       // unrelated previous page until every edge has loaded. Entry and ordinary
       // paging still require the complete frame; no low-resolution substitute.
       Frame following=new Frame();following.clip=pendingFrame.clip;following.panorama=true;following.scrubbing=true;following.zoom=pendingFrame.zoom;
-      for(Slot slot:pendingFrame.slots)if(slot.raster!=null)following.slots.add(slot);
+      for(Slot slot:pendingFrame.slots)if(displayReady(slot.raster))following.slots.add(slot);
       if(!following.slots.isEmpty()){prepareFrameDetail(following);current=following;movingRetainedFrames++;}
       return;
     }
     if(Math.abs(current.zoom-pendingFrame.zoom)>.0001f)return;
-    Map<String,Slot> latest=new HashMap<>();for(Slot slot:pendingFrame.slots)latest.put(slot.url,slot);
+    Map<String,Slot> latest=new HashMap<>();for(Slot slot:pendingFrame.slots)latest.put(viewKey(slot),slot);
     Slot before=null,after=null;
-    for(Slot slot:current.slots){Slot next=latest.get(slot.url);if(next!=null&&slot.raster!=null){before=slot;after=next;break;}}
-    if(before==null)return;
-    float dx=after.rect.left-before.rect.left,dy=after.rect.top-before.rect.top;
+    for(Slot slot:current.slots){Slot next=latest.get(viewKey(slot));if(next!=null&&slot.raster!=null){before=slot;after=next;break;}}
+    float dx=before==null?0:after.rect.left-before.rect.left,dy=before==null?0:after.rect.top-before.rect.top;
     Frame following=new Frame();following.clip=pendingFrame.clip;following.panorama=true;following.zoom=pendingFrame.zoom;following.restoring=pendingFrame.restoring;Set<String> drawn=new HashSet<>();
     // Retain decoded pixels while following the latest finger position. Waiting
     // for a new neighbour must never freeze or replay the whole strip's pose.
-    for(Slot old:current.slots){
-      Slot next=latest.get(old.url),slot=new Slot();slot.url=old.url;slot.raster=next!=null&&next.raster!=null?next.raster:old.raster;
+    if(before!=null)for(Slot old:current.slots){
+      Slot next=latest.get(viewKey(old)),slot=new Slot();slot.url=old.url;slot.half=old.half;slot.raster=next!=null&&displayReady(next.raster)?next.raster:old.raster;
       slot.rect=next==null?new RectF(old.rect):new RectF(next.rect);if(next==null)slot.rect.offset(dx,dy);slot.alpha=next==null?old.alpha:next.alpha;
-      if(slot.raster!=null&&RectF.intersects(slot.rect,following.clip)){following.slots.add(slot);drawn.add(slot.url);}
+      RectF clip=next==null?old.clip:next.clip;slot.clip=clip==null?null:new RectF(clip);if(next==null&&slot.clip!=null)slot.clip.offset(dx,dy);
+      if(displayReady(slot.raster)&&RectF.intersects(slot.rect,following.clip)){following.slots.add(slot);drawn.add(viewKey(slot));}
     }
-    for(Slot slot:pendingFrame.slots)if(slot.raster!=null&&!drawn.contains(slot.url))following.slots.add(slot);
-    if(!following.slots.isEmpty()&&coversExpected(following,pendingFrame.expected)){current=following;movingRetainedFrames++;}
+    for(Slot slot:pendingFrame.slots)if(displayReady(slot.raster)&&!drawn.contains(viewKey(slot)))following.slots.add(slot);
+    if(!following.slots.isEmpty()){current=following;movingRetainedFrames++;}
   }
   private void commitFrame(){
     // A completion must not publish an older request ahead of queued input.
@@ -671,7 +746,7 @@ final class NativeReaderSurface extends View {
           if(requested!=null)for(Slot candidate:requested.slots)if(url.equals(candidate.url))needed=true;
           if(!needed||expected!=generation){synchronized(cacheLock){frameLoads.remove(url);}return;}
           String key;synchronized(cacheLock){key=pageKeys.getOrDefault(url,"");}
-          loadAsync(url,getWidth(),getHeight(),expected,seek,key,false,(raster,error)->{synchronized(cacheLock){frameLoads.remove(url);}post(()->{if(expected==generation){commitFrame();invalidate();}});});
+          loadAsync(url,getWidth(),getHeight(),expected,seek,key,false,false,(raster,error)->{synchronized(cacheLock){frameLoads.remove(url);}post(()->{if(expected==generation){commitFrame();invalidate();}});});
         });
       }
     }
@@ -680,10 +755,26 @@ final class NativeReaderSurface extends View {
     // and inertia keep advancing, then jumps to the accumulated destination.
     // Keep decoded detail in source coordinates and move it with the body.
     complete=complete&&coversExpected(pendingFrame,pendingFrame.expected);
-    boolean bodyComplete=complete;
+    complete=prepareFrameAdjustments(pendingFrame)&&complete;
     if(complete&&current!=null&&!pendingFrame.restoring)prepareFrameDetail(pendingFrame);
-    if(complete){current=pendingFrame;pendingFrame=null;synchronized(cacheLock){pendingDetailKeys.clear();pinned.clear();for(Slot slot:current.slots){pinned.add(slot.url);rememberVisibleRaster(slot.raster);}trim();}refineVisiblePages();reheatAdjacentPage();}
-    else {retainedFrames++;if(!bodyComplete)followPendingPanorama();}
+    if(complete){
+      current=pendingFrame;
+      pendingFrame=null;
+      bodyDecodes.setConcurrency(bodyDecodeLimit);
+      visibleAdjustments.addAll(pendingAdjustments);
+      pendingAdjustments.clear();
+      synchronized(cacheLock){
+        pendingDetailKeys.clear();
+        pinned.clear();
+        for(Slot slot:current.slots){pinned.add(slot.url);rememberVisibleRaster(slot.raster);}
+        trim();
+      }
+      refineVisiblePages();
+      reheatAdjacentPage();
+    }else{
+      retainedFrames++;
+      followPendingPanorama();
+    }
     invalidate();
   }
   private void prepareFrameDetail(Frame frame){
@@ -727,7 +818,9 @@ final class NativeReaderSurface extends View {
       if(slot.clip!=null){canvas.save();canvas.clipRect(slot.clip);}
       paint.setAlpha(Math.round(slot.alpha*255));
       // Ordinary pages draw their original bitmap at every zoom level.
-      Bitmap base=adjust(rasterAdjustmentKey(raster),raster.bitmap);canvas.drawBitmap(base,null,slot.rect,paint);
+      Bitmap base=adjust(rasterAdjustmentKey(raster),raster.bitmap);
+      if(base==raster.bitmap)raster.textureWarmRequested=true;
+      canvas.drawBitmap(base,null,slot.rect,paint);
       TilePresentation shown=tilePresentations.get(viewKey(slot));TilePlan target=plans.get(i);
       if(!sameTiles(shown.current,target)&&tilesReady(target,true)&&(target==null||coversDetail(target,slot,frame.clip))){
         shown.previous=null;shown.current=target;shown.started=0;
@@ -747,6 +840,25 @@ final class NativeReaderSurface extends View {
   }
   private static boolean sameTiles(TilePlan left,TilePlan right){return left==right||left!=null&&right!=null&&left.keys.equals(right.keys);}
   private static String rasterAdjustmentKey(Raster raster){return raster.url+":"+(raster.preview?"preview":"body")+":"+raster.sample+":"+raster.bitmap.getWidth()+"x"+raster.bitmap.getHeight();}
+  private boolean displayReady(Raster raster){
+    if(raster==null)return false;
+    if(!NativeImageAdjustments.changed(effects))return true;
+    String key=rasterAdjustmentKey(raster);
+    if(failedAdjustments.contains(key+"\n"+effectsKey))return true;
+    AdjustedRaster result=adjusted.get(key);
+    return result!=null&&result.effectsKey.equals(effectsKey);
+  }
+  private boolean prepareFrameAdjustments(Frame frame){
+    pendingAdjustments.clear();
+    if(!NativeImageAdjustments.changed(effects))return true;
+    boolean ready=true;
+    for(Slot slot:frame.slots){
+      if(slot.raster==null)continue;
+      String key=rasterAdjustmentKey(slot.raster);pendingAdjustments.add(key);
+      if(!displayReady(slot.raster)){adjust(key,slot.raster.bitmap);ready=false;}
+    }
+    return ready;
+  }
   private TilePlan atSlot(TilePlan old,Slot slot){
     TilePlan plan=new TilePlan();plan.slot=slot;plan.sample=old.sample;plan.density=old.density;plan.regions=old.regions;plan.keys=old.keys;plan.bytes=old.bytes;return plan;
   }
@@ -847,6 +959,7 @@ final class NativeReaderSurface extends View {
       String key=plan.keys.get(i);Bitmap raw=ready.get(i).bitmap;
       Bitmap bitmap=adjust(key,raw);processed.add(bitmap);
       AdjustedRaster result=bitmap==raw?null:adjusted.get(key);
+      if(NativeImageAdjustments.changed(effects)&&result==null&&!failedAdjustments.contains(key+"\n"+effectsKey))complete=false;
       String revision=result==null?"":result.effectsKey;
       if(i==0)settings=revision;else matching&=Objects.equals(settings,revision);
     }
@@ -952,22 +1065,32 @@ final class NativeReaderSurface extends View {
     AdjustedRaster ready=adjusted.get(key);
     if(ready!=null&&ready.effectsKey.equals(effectsKey))return ready.bitmap;
     String cacheKey=key+"\n"+effectsKey;
+    if(failedAdjustments.contains(cacheKey))return ready==null?source:ready.bitmap;
     if(!adjusting.containsKey(cacheKey)){
       final String settingsKey=effectsKey;final JSONObject settings=effects;final long expected=generation;
       adjusting.put(cacheKey,expected);
-      prefetch.execute(2,()->{
+      prefetch.execute(-1,()->{
         Bitmap processed=null;try{if(expected==generation&&settingsKey.equals(effectsKey))processed=NativeImageAdjustments.apply(source,settings);}catch(OutOfMemoryError ignored){}
         final Bitmap result=processed;
         post(()->{
           if(Objects.equals(adjusting.get(cacheKey),expected))adjusting.remove(cacheKey);
-          if(result==null||expected!=generation||!settingsKey.equals(effectsKey))return;
+          if(expected!=generation||!settingsKey.equals(effectsKey))return;
+          if(result==null){
+            // A memory failure keeps one stable fallback for this source and
+            // setting, then releases navigation instead of retrying forever.
+            failedAdjustments.add(cacheKey);
+            if(pendingFrame!=null)commitFrame();
+            invalidate();return;
+          }
           AdjustedRaster previous=adjusted.put(key,new AdjustedRaster(settingsKey,result));
           adjustedBytes+=result.getAllocationByteCount()-(previous==null?0:previous.bitmap.getAllocationByteCount());
           Iterator<Map.Entry<String,AdjustedRaster>> it=adjusted.entrySet().iterator();
           while(adjustedBytes>Math.max(8L*1024*1024,budget/3)&&it.hasNext()){
-            Map.Entry<String,AdjustedRaster> entry=it.next();if(visibleAdjustments.contains(entry.getKey()))continue;
+            Map.Entry<String,AdjustedRaster> entry=it.next();if(visibleAdjustments.contains(entry.getKey())||pendingAdjustments.contains(entry.getKey()))continue;
             adjustedBytes-=entry.getValue().bitmap.getAllocationByteCount();it.remove();
           }
+          synchronized(cacheLock){trim();}
+          if(pendingFrame!=null)commitFrame();
           invalidate();
         });
       });
@@ -975,6 +1098,6 @@ final class NativeReaderSurface extends View {
     return ready==null?source:ready.bitmap;
   }
   void trimMemory(){library.releaseReaderDetails();synchronized(cacheLock){Iterator<Map.Entry<String,Raster>> it=cache.entrySet().iterator();while(it.hasNext()){Map.Entry<String,Raster> e=it.next();if(!pinned.contains(e.getKey())){bytes-=e.getValue().bitmap.getAllocationByteCount();it.remove();}}tiles.clear();tileBytes=0;}tilePresentations.clear();completeTilePlans.clear();restoreTilePlans.clear();plannedDetails.clear();adjusted.clear();adjustedBytes=0;}
-  JSONObject stats()throws JSONException{synchronized(cacheLock){return new JSONObject().put("active",active).put("drawnFrames",drawnFrames).put("emptyFrames",emptyFrames).put("retainedFrames",retainedFrames).put("bitmapDecodes",bitmapDecodes).put("bitmapHits",bitmapHits).put("nativeBitmapDecodes",nativeBitmapDecodes).put("nativeTileDecodes",nativeTileDecodes).put("tileDecodes",tileDecodes).put("decodeMs",decodeMs).put("readMs",readMs).put("bitmapBytes",bytes).put("tileBytes",tileBytes).put("displayRasterBytes",displayBytes).put("displayRasterBuilds",displayBuilds).put("displayRasterHits",displayHits).put("displayRasterBuildMs",displayBuildMs).put("tileFilterBuilds",tileFilterBuilds).put("budget",budget).put("visiblePages",current==null?0:current.slots.size()).put("previewHits",previewHits).put("sharedPreviewDraws",sharedPreviewDraws).put("rasterDiskHits",rasterDiskHits).put("rasterSourceSkips",rasterSourceSkips).put("refinements",refinements).put("refinementFailures",refinementFailures).put("refinementCancellations",refinementCancellations).put("previewRestores",previewRestores).put("previewSlots",previews.size()).put("previewRasterUrls",new JSONArray(previewRasterUrls)).put("tileBudget",tileBudget()).put("cancelledLoads",cancelledLoads).put("retiredBytes",retiredBytes).put("coalescedFrames",coalescedFrames).put("retainedLoads",retainedLoads).put("clearPrefetches",clearPrefetches).put("rasterWriteCount",rasterWriteCount).put("deferredRasterWrites",deferredRasterWrites).put("pendingRasterWrites",pendingWrites.size());}}
+  JSONObject stats()throws JSONException{synchronized(cacheLock){return new JSONObject().put("active",active).put("movingRetainedFrames",movingRetainedFrames).put("deviceBudget",deviceBudget).put("decodeConcurrency",bodyDecodes.concurrency()).put("drawnFrames",drawnFrames).put("emptyFrames",emptyFrames).put("retainedFrames",retainedFrames).put("bitmapDecodes",bitmapDecodes).put("bitmapHits",bitmapHits).put("nativeBitmapDecodes",nativeBitmapDecodes).put("nativeTileDecodes",nativeTileDecodes).put("tileDecodes",tileDecodes).put("decodeMs",decodeMs).put("readMs",readMs).put("bitmapBytes",bytes).put("tileBytes",tileBytes).put("displayRasterBytes",displayBytes).put("displayRasterBuilds",displayBuilds).put("displayRasterHits",displayHits).put("displayRasterBuildMs",displayBuildMs).put("tileFilterBuilds",tileFilterBuilds).put("budget",budget).put("visiblePages",current==null?0:current.slots.size()).put("previewHits",previewHits).put("sharedPreviewDraws",sharedPreviewDraws).put("rasterDiskHits",rasterDiskHits).put("rasterSourceSkips",rasterSourceSkips).put("refinements",refinements).put("refinementFailures",refinementFailures).put("refinementCancellations",refinementCancellations).put("previewRestores",previewRestores).put("previewSlots",previews.size()).put("previewRasterUrls",new JSONArray(previewRasterUrls)).put("tileBudget",tileBudget()).put("cancelledLoads",cancelledLoads).put("retiredBytes",retiredBytes).put("coalescedFrames",coalescedFrames).put("retainedLoads",retainedLoads).put("clearPrefetches",clearPrefetches).put("rasterWriteCount",rasterWriteCount).put("deferredRasterWrites",deferredRasterWrites).put("pendingRasterWrites",pendingWrites.size());}}
   void close(){synchronized(cacheLock){stopped=true;generation++;warmGeneration++;pendingWrites.clear();workingKeys.clear();pageKeys.clear();}library.setReaderPreviewSource(null);foreground.getQueue().clear();prefetch.getQueue().clear();foreground.shutdownNow();prefetch.shutdownNow();details.shutdownNow();previewWork.shutdownNow();rasterWrites.shutdownNow();current=null;pendingFrame=null;queuedGeometry=null;plannedDetails.clear();synchronized(cacheLock){cache.clear();previewCache.clear();previewRestoring.clear();previewRestoreFailed.clear();tiles.clear();bytes=0;previewBytes=0;tileBytes=0;}adjusted.clear();}
 }

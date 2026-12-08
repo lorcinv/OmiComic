@@ -533,7 +533,7 @@ async function 读取原始阅读资源(输入: unknown): Promise<操作结果<�
     }
 
     try {
-      const 图片名称 = await listDirectoryImages(图片目录, { authorizedRoot: 查找所属根目录(图片目录)! });
+      const 图片名称 = await listDirectoryImages(图片目录, { authorizedRoot: 查找所属根目录(图片目录)!, sortNames: false });
 
       if (图片名称.length === 0) {
         return {

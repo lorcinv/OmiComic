@@ -119,13 +119,13 @@ export async function scanDirectory(directory: string, options: DirectoryScanOpt
   return supported;
 }
 
-export async function listDirectoryImages(directory: string, options: DirectoryScanOptions): Promise<string[]> {
+export async function listDirectoryImages(directory: string, options: DirectoryScanOptions & { sortNames?: boolean }): Promise<string[]> {
   const { target } = await authorizedDirectory(directory, options);
   directoryMetrics.readdir++;
   const entries = await fs.readdir(target, { withFileTypes: true });
   checkAbort(options.signal);
   const names = entries.filter(entry => entry.isFile() && imageExtensions.has(path.extname(entry.name).slice(1).toLowerCase())).map(entry => entry.name);
-  names.sort(collator.compare);
+  if (options.sortNames !== false) names.sort(collator.compare);
   checkAbort(options.signal);
   return names;
 }

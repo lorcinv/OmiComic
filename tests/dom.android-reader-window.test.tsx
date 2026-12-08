@@ -15,7 +15,14 @@ it('refreshes the native window when read-ahead grows without changing the curre
   expect(nativePanoramaWindow([4,5,6],4,1).key).not.toEqual(nativePanoramaWindow([4,5,6,7,8],4,1).key);
 });
 it('does not retain a whole color book when only three full bodies fit in memory',()=>{
-  expect(nativePanoramaWindow(Array.from({length:24},(_,i)=>i),19,1,3).keep).toEqual([19,20,21,18,17]);
+  expect(nativePanoramaWindow(Array.from({length:24},(_,i)=>i),19,1,3).keep).toEqual([19,20,21]);
+});
+it('applies the native device ceiling to larger user caches and includes the reverse trail in that budget',()=>{
+  const MiB=1024*1024;
+  expect(nativeReaderBodyCapacity(1024*MiB,[{native:true,decodedBytes:30*MiB,nativeCacheLimitBytes:128*MiB}])).toBe(4);
+  expect(nativeReaderBodyCapacity(512*MiB,[{native:true,decodedBytes:8*MiB,nativeCacheLimitBytes:384*MiB}])).toBe(48);
+  expect(nativePanoramaWindow(Array.from({length:24},(_,i)=>i),8,1,4).keep).toEqual([8,9,10,7]);
+  expect(nativePanoramaWindow(Array.from({length:24},(_,i)=>i),8,-1,4).keep).toEqual([8,7,6,9]);
 });
 it('uses real bitmap allocation to give ordinary pages more lead than large color bodies',()=>{
   expect(nativeReaderBodyCapacity(100*1024*1024,[{native:true,decodedBytes:8640000}])).toBe(12);

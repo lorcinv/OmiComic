@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { afterDisplaySamplingMotion, displaySamplingMoving, displaySamplingSize, queueDisplaySampling } from '../reader/displaySampling';
+import { afterDisplaySamplingMotion, displaySamplingMoving, displaySamplingSize, queueDisplayRasterCommit, queueDisplaySampling } from '../reader/displaySampling';
 import { alignDisplayRaster } from '../reader/displayGeometry';
 import { displayRasterTransition } from '../reader/displayRasterTransition';
 import { preferNativeImageDisplay } from '../reader/largeImagePolicy';
@@ -26,7 +26,7 @@ function watchZoom(spread: HTMLElement, listener: () => void) {
   return () => { if (!current.listeners.delete(listener) || current.listeners.size) return; current.observer.disconnect(); zoomWatches.delete(spread); };
 }
 
-export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>, sourceKey: string, enabled: boolean, processed: boolean, onBytes?: (bytes: number) => void, originalSize?: { width?: number; height?: number; encodedBytes?: number }, layoutKey = '', priority?: boolean, allowOriginal = false, suspended = false) {
+export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>, sourceKey: string, enabled: boolean, processed: boolean, onBytes?: (bytes: number) => void, originalSize?: { width?: number; height?: number; encodedBytes?: number; parallelDecode?: boolean }, layoutKey = '', priority?: boolean, allowOriginal = false, suspended = false) {
   const canvas = useRef<HTMLCanvasElement>(null), notify = useRef(onBytes);
   const layoutChanged = useRef(() => {});
   const zoomChanged = useRef(() => {}), zoomed = useRef(suspended); zoomed.current = suspended;
@@ -35,12 +35,13 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
   const [presentation, setPresentation] = useState({ source: '', status: 'pending', rendered: '' });
   const originalWidth = originalSize?.width || 0, originalHeight = originalSize?.height || 0;
   const encodedBytes = originalSize?.encodedBytes || 0;
+  // A page becoming foreground changes scheduling, never its completed pixels.
   const nativeDisplay = !processed && (allowOriginal ? preferDesktopViewportDisplay(originalWidth, originalHeight) : preferNativeImageDisplay(originalWidth, originalHeight, encodedBytes));
   useLayoutEffect(() => {
     const element = host.current, surface = canvas.current;
     if (!enabled || nativeDisplay || !element || !surface || typeof createImageBitmap !== 'function' || typeof Worker === 'undefined') return;
     const reportBytes = notify.current, root = element.closest<HTMLElement>('.reader-stage');
-    let visible = false, observed = false, urgent = true, disposed = false, preserve = false, presented = allowOriginal, timer = 0, stop: (() => void) & { prioritize?: (value: boolean) => void } = () => {}, wait = () => {}, bytesWait = () => {}, key = '', renderedKey = '', failedKey = '', sourceUrl = '', sourceElement: HTMLImageElement | HTMLCanvasElement | null = null;
+    let visible = false, observed = false, urgent = true, disposed = false, preserve = false, presented = false, timer = 0, stop: (() => void) & { prioritize?: (value: boolean) => void } = () => {}, wait = () => {}, bytesWait = () => {}, key = '', renderedKey = '', failedKey = '', sourceUrl = '', sourceElement: HTMLImageElement | HTMLCanvasElement | null = null;
     let box: { width: number; height: number } | null = null;
     const spread = element.closest<HTMLElement>('.reader-page-spread');
     let rasterBytes = 0, transitionBytes = 0, endTransition = () => {};
@@ -95,6 +96,7 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
         const scale = Number(spread?.style.scale) || 1;
         box = { width: rect.width / scale, height: rect.height / scale };
       }
+      if (box.width <= 0 || box.height <= 0) return;
       const target = displaySamplingSize(width,height,box.width * scale,box.height * scale,window.devicePixelRatio || 1);
       if (!width || !height) return;
       if (!target) { if (renderedKey) transition(); clear('original'); return; }
@@ -109,6 +111,7 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
       // Coalesce window/zoom changes. Drag translations never enter this path.
       timer = window.setTimeout(() => {
         stop = queueDisplaySampling(source,target.width,target.height,bitmap => {
+          queueDisplayRasterCommit(() => {
           if (disposed || !visible || key !== nextKey) { bitmap.close(); return; }
           if (renderedKey && displaySamplingMoving()) { bitmap.close(); key = ''; wait = afterDisplaySamplingMotion(sample); return; }
           if (!allowOriginal) transition(); surface.width = target.width; surface.height = target.height;
@@ -122,7 +125,8 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
           // there must be no frame using a new bitmap with the old mapping.
           renderedKey = nextKey; alignDisplayRaster(surface,element);
           report(target.width*target.height*4); present('ready');
-        },urgent,() => { if (key === nextKey) { failedKey = nextKey; clear('original'); } },allowOriginal);
+          }, urgent);
+        },urgent,() => { if (key === nextKey) { failedKey = nextKey; clear('original'); } },allowOriginal, allowOriginal || originalSize?.parallelDecode ? width * height : 0);
       }, presented ? 40 : 0);
     };
     const resize = new ResizeObserver(entries => { const rect = entries[0]?.contentRect; if (rect) box = { width: rect.width, height: rect.height }; sample(); });
@@ -143,7 +147,7 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
       if (!box && rect?.width && rect.height) { const scale = Number(spread?.style.scale) || 1; box = { width: rect.width / scale, height: rect.height / scale }; }
       unwatchZoom(); unwatchZoom = visible && spread ? watchZoom(spread,() => { preserve = true; try { sample(); } finally { preserve = false; } }) : () => {};
       sample();
-    }, { root, rootMargin: '400%', threshold: 0 });
+    }, { root, rootMargin: allowOriginal ? '800%' : '400%', threshold: 0 });
     let onScreenVisible = true;
     priorityChanged.current = () => { urgent = requestedPriority.current ?? onScreenVisible; stop.prioritize?.(urgent); };
     priorityChanged.current();
@@ -161,6 +165,6 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
   useLayoutEffect(() => zoomChanged.current(), [suspended]);
   useLayoutEffect(() => priorityChanged.current(), [priority]);
   const supported = typeof createImageBitmap === 'function' && typeof Worker !== 'undefined';
-  const preparing = enabled && !nativeDisplay && supported && (presentation.source !== sourceKey || presentation.status === 'pending');
-  return { canvas, revision: presentation.rendered, ready: enabled && !suspended && !nativeDisplay && presentation.source === sourceKey && presentation.status === 'ready' && !!canvas.current?.width && !!canvas.current?.height, pending: !allowOriginal && preparing, prepared: !preparing };
+  const preparing = enabled && !nativeDisplay && supported && (presentation.source !== sourceKey || presentation.status === 'pending' || presentation.status === 'suspended' && !suspended);
+  return { canvas, revision: presentation.rendered, ready: enabled && !suspended && !nativeDisplay && presentation.source === sourceKey && presentation.status === 'ready' && !!canvas.current?.width && !!canvas.current?.height, pending: preparing, prepared: !preparing };
 }

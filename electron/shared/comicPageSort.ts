@@ -158,22 +158,51 @@ function leafKey(name: string) {
     : { rank: 2, number: '', suffix: '' };
 }
 
-/** Keep directories together, then calibrate mixed scan prefixes by page number.
- * This is a total order: cover / numbered / other names have explicit ranks. */
-export function compareComicPagePaths(left: string, right: string, leftArchive = false, rightArchive = false): number {
-  const separator = / \/ |[\\/]/;
-  const a = left.split(separator), b = right.split(separator);
-  const ap = leftArchive ? a : a.slice(0, -1), bp = rightArchive ? b : b.slice(0, -1);
-  for (let i = 0; i < Math.min(ap.length, bp.length); i++) {
-    const order = compareChapterNames(ap[i], bp[i]); if (order) return order;
+const pagePathSeparator = / \/ |[\\/]/;
+
+function pagePathKey(path: string, archive: boolean) {
+  const parts = path.split(pagePathSeparator);
+  const name = parts.at(-1)!;
+  return { path, parts, name, parentCount: parts.length - Number(!archive), archive, leaf: archive ? undefined : leafKey(name) };
+}
+
+type PagePathKey = ReturnType<typeof pagePathKey>;
+
+function comparePagePathKeys(a: PagePathKey, b: PagePathKey): number {
+  for (let i = 0; i < Math.min(a.parentCount, b.parentCount); i++) {
+    const order = compareChapterNames(a.parts[i], b.parts[i]);
+    if (order) return order;
   }
-  if (ap.length !== bp.length) return ap.length - bp.length;
+  if (a.parentCount !== b.parentCount) return a.parentCount - b.parentCount;
   // An unopened child archive sorts before any possible page in that subtree.
-  if (leftArchive || rightArchive) return Number(rightArchive) - Number(leftArchive);
-  const an = a.at(-1)!, bn = b.at(-1)!, ak = leafKey(an), bk = leafKey(bn);
+  const ak = a.leaf, bk = b.leaf;
+  if (!ak || !bk) return Number(b.archive) - Number(a.archive);
   return ak.rank - bk.rank || (ak.rank === 1
     ? compareNumbers(ak.number, bk.number) || natural(ak.suffix, bk.suffix)
-    : 0) || (archiveExtension.test(an) && archiveExtension.test(bn) ? compareChapterNames(an, bn) : natural(an, bn)) || ordinal(left, right);
+    : 0) || (archiveExtension.test(a.name) && archiveExtension.test(b.name)
+      ? compareChapterNames(a.name, b.name) : natural(a.name, b.name)) || ordinal(a.path, b.path);
+}
+
+/** Keep directories together, then calibrate mixed scan prefixes by page number. */
+export function compareComicPagePaths(left: string, right: string, leftArchive = false, rightArchive = false): number {
+  return comparePagePathKeys(pagePathKey(left, leftArchive), pagePathKey(right, rightArchive));
+}
+
+/** Reuse parsed names for the comparisons in one sort or archive traversal. */
+export function createComicPagePathComparator(): typeof compareComicPagePaths {
+  const pages = new Map<string, PagePathKey>();
+  const archives = new Map<string, PagePathKey>();
+  function key(path: string, archive: boolean) {
+    const keys = archive ? archives : pages;
+    let parsed = keys.get(path);
+    if (!parsed) {
+      parsed = pagePathKey(path, archive);
+      keys.set(path, parsed);
+    }
+    return parsed;
+  }
+  return (left, right, leftArchive = false, rightArchive = false) =>
+    comparePagePathKeys(key(left, leftArchive), key(right, rightArchive));
 }
 
 export type ComicArchivePage<T> = { chain: string[]; entry: T };
@@ -181,13 +210,17 @@ export type ComicArchivePage<T> = { chain: string[]; entry: T };
 /** Resolve the same first page as the reader without indexing later volumes. */
 export async function firstComicArchivePage<T>(entries: T[], name: (entry: T) => string,
   openChild: (entry: T) => Promise<ComicArchivePage<T> | undefined>): Promise<ComicArchivePage<T> | undefined> {
-  const ordered = entries.map(entry => ({ entry, path: name(entry), archive: archiveExtension.test(name(entry)) }));
-  ordered.sort((a, b) => compareComicPagePaths(a.path, b.path, a.archive, b.archive));
+  const ordered = entries.map(entry => {
+    const path = name(entry);
+    return { entry, path, archive: archiveExtension.test(path) };
+  });
+  const comparePaths = createComicPagePathComparator();
+  ordered.sort((a, b) => comparePaths(a.path, b.path, a.archive, b.archive));
   let first: ComicArchivePage<T> | undefined;
   let firstPath = '';
   let failure: unknown;
   for (const candidate of ordered) {
-    if (first && compareComicPagePaths(candidate.path, firstPath, candidate.archive) > 0) break;
+    if (first && comparePaths(candidate.path, firstPath, candidate.archive) > 0) break;
     let page: ComicArchivePage<T>;
     if (candidate.archive) {
       try {
@@ -197,7 +230,7 @@ export async function firstComicArchivePage<T>(entries: T[], name: (entry: T) =>
       } catch (error) { failure ??= error; continue; }
     } else page = { entry: candidate.entry, chain: [candidate.path] };
     const path = page.chain.join('/');
-    if (!first || compareComicPagePaths(path, firstPath) < 0) { first = page; firstPath = path; }
+    if (!first || comparePaths(path, firstPath) < 0) { first = page; firstPath = path; }
   }
   if (!first && failure) throw failure;
   return first;

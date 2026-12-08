@@ -14,7 +14,7 @@ const { zip } = require('./helpers/documentFixtures.cjs');
     await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; win.webContents.setBackgroundThrottling(false); win.setSize(1440, 960); });
     const page = await app.firstWindow(); await page.emulateMedia({ reducedMotion: 'reduce' }); await page.waitForFunction(() => !!window.omicomic);
     const jpeg = await page.evaluate(() => {
-      const canvas = document.createElement('canvas'); canvas.width = 2400; canvas.height = 3400;
+      const canvas = document.createElement('canvas'); canvas.width = 3600; canvas.height = 5100;
       const ctx = canvas.getContext('2d'); ctx.fillStyle = '#f8f1e5'; ctx.fillRect(0, 0, canvas.width, canvas.height);
       for (let n = 0; n < 2500; n++) { ctx.fillStyle = `hsl(${n * 137 % 360} 45% 40%)`; ctx.fillRect(n * 317 % 2350, n * 179 % 3350, 14 + n % 210, 14 + n % 190); }
       return canvas.toDataURL('image/jpeg', .92).split(',')[1];
@@ -32,6 +32,16 @@ const { zip } = require('./helpers/documentFixtures.cjs');
       if (!saved.ok) throw Error(saved.error.message);
     }, { root, book });
     await page.reload(); await expect(page.locator('.resource-card')).toHaveCount(1);
+    await page.evaluate(() => {
+      const decode = HTMLImageElement.prototype.decode;
+      HTMLImageElement.prototype.decode = function () {
+        const stats = window.__entryBench;
+        if (stats?.start && stats.readyMs === null && !this.isConnected && this.src.startsWith('omicomic-image://page/')) {
+          stats.detachedDecodes++;
+        }
+        return decode.call(this);
+      };
+    });
     const samples = [];
     for (const round of ['first', 'reentry', 'reentry-again']) {
       await app.evaluate(({ ipcMain }) => {
@@ -43,7 +53,7 @@ const { zip } = require('./helpers/documentFixtures.cjs');
         }
       });
       await page.evaluate(() => {
-        window.__entryBench = { start: 0, readerMs: null, readyMs: null, loadingStates: 0 };
+        window.__entryBench = { start: 0, readerMs: null, readyMs: null, loadingStates: 0, detachedDecodes: 0 };
         document.querySelector('.resource-card').addEventListener('dblclick', () => {
           const stats = window.__entryBench; stats.start = performance.now();
           const observer = new MutationObserver(() => sample());
@@ -52,7 +62,7 @@ const { zip } = require('./helpers/documentFixtures.cjs');
             if (reader && stats.readerMs === null) stats.readerMs = performance.now() - stats.start;
             if (reader?.querySelector('.reader-page-loading')) stats.loadingStates++;
             const images = [4, 5].map(index => reader?.querySelector(`[data-reader-page-index="${index}"] img`));
-            if (images.every(img => img?.complete && img.naturalWidth > 0)) {
+            if (images.every(img => img?.complete && img.naturalWidth === 3600 && img.naturalHeight === 5100)) {
               stats.readyMs = performance.now() - stats.start; observer.disconnect(); document.removeEventListener('load', sample, true);
             }
           };
@@ -63,10 +73,11 @@ const { zip } = require('./helpers/documentFixtures.cjs');
       await page.locator('.resource-card').dblclick(); await page.waitForFunction(() => window.__entryBench.readyMs !== null, {}, { timeout: 30000 });
       await expect(page.getByRole('textbox', { name: '跳转到页码' })).toHaveValue('5');
       const stats = await page.evaluate(() => window.__entryBench); delete stats.start;
+      assert.equal(stats.detachedDecodes, 0, 'large JPEGs should decode in the initial spread');
       const calls = await app.evaluate(() => globalThis.__entryCalls); samples.push({ round, ...stats, calls });
       await page.locator('.reader-back').click(); await expect(page.locator('.page-panel.is-visible .library-main')).toBeVisible();
     }
-    const result = { label, version: (await page.evaluate(() => window.omicomic.getAppInfo())).version, imagePixels: 2400 * 3400, encodedBytes: image.length, pageMode: 'double', selectedPages: [5, 6], samples };
+    const result = { label, version: (await page.evaluate(() => window.omicomic.getAppInfo())).version, imagePixels: 3600 * 5100, encodedBytes: image.length, pageMode: 'double', selectedPages: [5, 6], samples };
     await fs.writeFile(path.join(output, 'reader-entry-' + label + '.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
     assert.equal(samples.length, 3);
   } finally { if (app) await app.close(); }

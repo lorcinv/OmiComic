@@ -1,5 +1,7 @@
 import {loadPdfRuntime} from './loadPdfRuntime';
 import {hasAndroidRenderer} from '../android/bridge';
+import {isAndroid} from '../platform';
+import {warmDisplaySampling} from './displaySampling';
 let pending: Promise<typeof import('../pages/ReaderPage')> | undefined;
 
 export function loadReader() {
@@ -12,6 +14,7 @@ export function loadReader() {
 // Opening intent can arrive before the idle preload. Fetch the reader while
 // the manifest is being read so those independent waits do not add together.
 export function warmReader(type?: string) {
+  if (!isAndroid() && !hasAndroidRenderer()) warmDisplaySampling();
   void loadReader().catch(() => undefined);
   // Native PDF reads never use PDF.js. Starting its parser/worker on the same
   // tap competes with the native first page, especially on a cold phone WebView.

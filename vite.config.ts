@@ -15,7 +15,7 @@ export default defineConfig(({ mode }) => ({
     { find: /^pdfjs-dist\/build\//, replacement: "pdfjs-dist/legacy/build/" },
   ] : [] },
   css: mode === 'android' ? { postcss: { plugins: [androidCssCompat()] } } : undefined,
-  plugins: [react(), pdfAssets()],
+  plugins: [react(), pdfAssets(mode !== "android")],
   server: {
     host: "127.0.0.1",
     port: 5173,

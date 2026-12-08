@@ -8,7 +8,7 @@ let geometrySequence=0;
 
 /** Only geometry crosses the bridge. Native Canvas retains decoded pages; Omi
  * continues to own its toolbar, gestures, pagination, overlays and themes. */
-export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, session:number, enabled:boolean, active:boolean, settings:Pick<AppSettings,'readerMemoryCacheSizeMb'|'readerImageLoadConcurrency'>, effects:ImageAdjustments) {
+export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, session:number, enabled:boolean, active:boolean, settings:Pick<AppSettings,'readerMemoryCacheSizeMb'|'readerImageLoadConcurrency'>, effects:ImageAdjustments, previewsOpen=false) {
   useLayoutEffect(()=>{
     if(!hasAndroidRenderer())return;
     const configure=()=>{
@@ -86,7 +86,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
           const r=rectFor(page);if(r.width>0&&r.height>0&&r.right>clip.left&&r.left<clip.right&&r.bottom>clip.top&&r.top<clip.bottom&&styleFor(page).visibility!=='hidden'){expected.push(nativeRasterRectangle(r,window.devicePixelRatio||1));if(page.dataset.nativeWorkKey)visible.add(page.dataset.nativeWorkKey);}
         });
         const previews:Array<{url:string;rect:number[];clip:number[]}>=[];
-        scene?.querySelectorAll<HTMLElement>('[data-native-preview]').forEach(node=>{
+        if(previewsOpen)scene?.querySelectorAll<HTMLElement>('[data-native-preview]').forEach(node=>{
           const r=rectFor(node),railNode=node.closest('.mobile-reader-filmstrip'),rail=railNode?rectFor(railNode):undefined;
           if(!rail||r.width<=0||r.height<=0)return;
           const left=Math.max(r.left,rail.left),right=Math.min(r.right,rail.right),top=Math.max(r.top,rail.top),bottom=Math.min(r.bottom,rail.bottom);
@@ -105,5 +105,5 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
     };
     paint();
     return()=>{cancelAnimationFrame(frame);observer.disconnect();overlays.disconnect();resize.disconnect();element?.removeEventListener('scroll',mark);scene?.removeEventListener('scroll',mark,true);window.removeEventListener('resize',mark);window.visualViewport?.removeEventListener('resize',mark);};
-  },[session,enabled,active,stage]);
+  },[session,enabled,active,stage,previewsOpen]);
 }

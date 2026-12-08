@@ -74,8 +74,10 @@ function weightTexture(source: number, target: number, start: number, count: num
   gl!.activeTexture(gl!.TEXTURE0);
   return result;
 }
-async function tiledResize(input: ImageBitmap, width: number, height: number) {
-  const limit = Math.min(DISPLAY_TILE_LIMIT, gl!.getParameter(gl!.MAX_TEXTURE_SIZE));
+async function tiledResize(input: ImageBitmap, width: number, height: number, desktop = false) {
+  // Desktop jobs already reserve at most 48 MP across both lanes. A 21 MP page
+  // fits one hardware texture, avoiding fourteen overlapping 2048px uploads.
+  const limit = Math.min(desktop ? 8192 : DISPLAY_TILE_LIMIT, gl!.getParameter(gl!.MAX_TEXTURE_SIZE));
   const fits = input.width <= limit && input.height <= limit;
   const tileWidth = fits ? width : samplingTileSize(input.width, width, limit, 512), tileHeight = fits ? height : samplingTileSize(input.height, height, limit, 128);
   if (tileWidth < 1 || tileHeight < 1) throw Error('Display sampling kernel exceeds tile');
@@ -166,6 +168,8 @@ function softwareResize(input: ImageBitmap, width: number, height: number) {
     return output.transferToImageBitmap();
   } finally { strip.width = strip.height = output.width = output.height = 1; }
 }
+// Compile while the reader is still fetching the first image's metadata/bytes.
+if (gl) { try { pipeline(); } catch { program = null; } }
 self.onmessage = async (event: MessageEvent<{ id: number; bitmap?: ImageBitmap; url?: string; width: number; height: number; desktop?:boolean }>) => {
   const { id, url, width, height, desktop } = event.data;
   let input = event.data.bitmap;
@@ -179,9 +183,9 @@ self.onmessage = async (event: MessageEvent<{ id: number; bitmap?: ImageBitmap; 
     if (!input || width < 1 || height < 1 || width * height > 4_000_000) throw Error('Invalid display size');
     if (desktop ? preferDesktopViewportDisplay(input.width,input.height) : preferNativeImageDisplay(input.width, input.height)) throw Error('Use native image display');
     let sampled: ImageBitmap;
-    if (gl && !gl.isContextLost()) { try { sampled = await tiledResize(input, width, height); } catch { sampled = softwareResize(input, width, height); } }
+    if (gl && !gl.isContextLost()) { try { sampled = await tiledResize(input, width, height, desktop); } catch { sampled = softwareResize(input, width, height); } }
     else sampled = softwareResize(input, width, height);
-    self.postMessage({ id, bitmap: sampled }, { transfer: [sampled] });
-  } catch { self.postMessage({ id, error: true }); }
+    self.postMessage({ id, bitmap: sampled, recreate: gl?.isContextLost() === true }, { transfer: [sampled] });
+  } catch { self.postMessage({ id, error: true, recreate: gl?.isContextLost() === true }); }
   finally { input?.close(); }
 };

@@ -53,7 +53,8 @@ export function registerDocumentIpc(findRoot: (filePath: string) => string | nul
       const relative = path.relative(realRoot, realTarget);
       if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error("文档链接指向未授权目录。");
       const info = await stat(realTarget);
-      if (!info.isFile() || info.size > 2 * 1024 ** 3) throw new Error("文档超过 2 GB 安全上限。");
+      if (!info.isFile()) throw new Error("文档路径不是文件。");
+      if (input.type !== "pdf" && info.size > 2 * 1024 ** 3) throw new Error("文档超过 2 GB 安全上限。");
       if (session.closed) throw new Error("文档会话已取消。");
       const source = input.type === "pdf" ? await PDFDocumentSource.open(realTarget) : input.type==='mobi'?await MobiBinarySource.open(realTarget):new EPUBDocumentSource(realTarget);
       session.source = source;

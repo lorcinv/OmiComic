@@ -22,8 +22,9 @@ export function nativePreloadWindow(group: readonly number[], total: number, dir
 export function desktopPreloadWindow(group: readonly number[], total: number, direction: number, preload: number, memoryBytes: number, pageBytes: number, adjacent?: { next: readonly number[]; previous: readonly number[] }): number[] {
   if (!group.length || preload <= 0 || memoryBytes <= 0) return [];
   // Read-ahead must leave room for in-flight decoding and the visible GPU copy.
-  // Large pages use a short window even with an explicitly generous cache.
-  const windowBytes = Math.min(memoryBytes * .6, 256 * 1024 * 1024);
+  // Keep complete neighbouring spreads when the user's cache can hold them.
+  // A fixed 256 MiB cap left two 21 MP pages with no read-ahead capacity.
+  const windowBytes = Math.min(memoryBytes * .6, 768 * 1024 * 1024);
   const capacity = Math.max(0, Math.floor(windowBytes / Math.max(1,pageBytes)) - group.length);
   const first = Math.min(...group), last = Math.max(...group), forward = direction >= 0;
   const result: number[] = [];

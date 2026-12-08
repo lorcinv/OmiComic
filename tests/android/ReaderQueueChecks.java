@@ -39,6 +39,21 @@ public final class ReaderQueueChecks {
     Thread abandoned=new Thread(()->{try(ReaderDecodeGate.Permit p=gate.enter(()->true,()->{if(cancelled.get())throw new IOException("cancelled");})){throw new AssertionError("Cancelled decode entered");}catch(IOException expected){stopped.countDown();}});abandoned.start();
     cancelled.set(true);await(stopped);background.close();abandoned.join();
     try(ReaderDecodeGate.Permit p=gate.enter(()->false,()->{})){}
+    ReaderDecodeGate expanded=new ReaderDecodeGate();expanded.setConcurrency(4);
+    ReaderDecodeGate.Permit firstBackground=expanded.enter(()->true,()->{});
+    ReaderDecodeGate.Permit secondBackground=expanded.enter(()->true,()->{});
+    ReaderDecodeGate.Permit thirdBackground=expanded.enter(()->true,()->{});
+    CountDownLatch fourthBackground=new CountDownLatch(1);
+    Thread fourth=new Thread(()->{try(ReaderDecodeGate.Permit p=expanded.enter(()->true,()->{})){fourthBackground.countDown();}catch(IOException error){throw new RuntimeException(error);}});
+    fourth.start();
+    try {
+      require(!fourthBackground.await(40,TimeUnit.MILLISECONDS),"Speculation filled the fourth decode lane");
+      try(ReaderDecodeGate.Permit visible=expanded.enter(()->false,()->{})){
+        require(fourthBackground.getCount()==1,"Visible content lost its reserved lane");
+      }
+      firstBackground.close();await(fourthBackground);fourth.join();
+    } finally {firstBackground.close();secondBackground.close();thirdBackground.close();fourth.interrupt();fourth.join();}
+    expanded.setConcurrency(2);require(expanded.concurrency()==2,"Decode capacity did not shrink");
     System.out.println("reader-queue-priority, cancellation, promotion and reserved decode lane passed");
   }
 }

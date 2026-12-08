@@ -1,4 +1,4 @@
-import type { ReaderPreferences, PageSort, ImageAdjustments } from "../../electron/shared/readerPreferences";
+import type { ReaderPreferences, PageSort, ImageAdjustments, AutoReadOptions } from "../../electron/shared/readerPreferences";
 import type { StartupPage } from '../../electron/shared/startupPage';
 export type 页面名称 = "首页" | "资源库" | "阅读器";
 
@@ -51,6 +51,7 @@ export interface AppSettings {
   mobileGridColumns?: number;
   mobileListCoverSize?: number;
   readerImageAdjustments?: ImageAdjustments;
+  readerAutoRead?: AutoReadOptions;
   mobileImageAdjustments?: ImageAdjustments;
   readerVolumeKeys?: boolean;
   readerVolumeKeysReversed?: boolean;

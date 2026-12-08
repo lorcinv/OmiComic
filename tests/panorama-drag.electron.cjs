@@ -4,12 +4,13 @@ const { zip } = require('./helpers/documentFixtures.cjs');
 (async () => {
   const base = path.resolve('.cache/panorama-drag-1149'), profile = path.join(base, 'profile-' + Date.now());
   const output = path.resolve('output/loading-1149'); await fs.mkdir(base, { recursive: true });
+  await fs.mkdir(output, { recursive: true });
   const env = { ...process.env, OMICOMIC_TEST_HEADLESS: '1', OMICOMIC_TEST_PROFILE: profile };
   delete env.ELECTRON_RUN_AS_NODE; delete env.VITE_DEV_SERVER_URL;
   let app;
   const watchdog = setTimeout(() => { if (app) void app.close(); }, 60000);
   try {
-    app = await _electron.launch({ executablePath: path.resolve('release/win-unpacked/OmiComic.exe'), args: ['--disable-features=CalculateNativeWinOcclusion', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'], env });
+    app = await _electron.launch({ executablePath: path.resolve(process.env.OMICOMIC_PACKAGED_EXE || 'release/win-unpacked/OmiComic.exe'), args: ['--disable-features=CalculateNativeWinOcclusion', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'], env });
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
       win.webContents.setBackgroundThrottling(false); win.setFocusable(false); win.showInactive();
@@ -39,7 +40,7 @@ const { zip } = require('./helpers/documentFixtures.cjs');
     const cases = [];
     for (const windowMode of ['maximized', 'vertical-fit', 'restored']) {
       await app.evaluate(({ BrowserWindow, screen }, mode) => {
-        const win = BrowserWindow.getAllWindows()[0];
+        const win = BrowserWindow.getAllWindows().find(window => /\/index\.html(?:$|[?#])/.test(window.webContents.getURL()));
         if (mode === 'maximized') win.maximize();
         else {
           win.unmaximize();
@@ -60,7 +61,7 @@ const { zip } = require('./helpers/documentFixtures.cjs');
           await page.mouse.move(x - (flow === 'horizontal' ? step * 3 : 0), y - (flow === 'vertical' ? step * 3 : 0)); await page.waitForTimeout(24);
           if (step % 4 === 0) {
             const image = await Promise.race([app.evaluate(({ BrowserWindow }, rect) => {
-              return BrowserWindow.getAllWindows()[0].webContents.capturePage(rect, { stayAwake: true }).then(image => {
+              return BrowserWindow.getAllWindows().find(window => /\/index\.html(?:$|[?#])/.test(window.webContents.getURL())).webContents.capturePage(rect, { stayAwake: true }).then(image => {
                 const bytes = image.getBitmap(); let blue = 0;
                 for (let n = 0; n < bytes.length; n += 4) if (bytes[n + 1] === 90 && ((bytes[n] === 136 && bytes[n + 2] === 49) || (bytes[n] === 49 && bytes[n + 2] === 136))) blue++;
                 return blue / (bytes.length / 4);

@@ -25,22 +25,44 @@ it('uses no compositor colour filter for neutral adjustments while retaining rea
 const jobs=vi.hoisted(()=>[] as Array<(bitmap:ImageBitmap)=>void>);
 vi.mock('../src/reader/displaySampling',async original=>({
   ...await original<typeof import('../src/reader/displaySampling')>(),
+  queueDisplayRasterCommit:(run:()=>void)=>run(),
   queueDisplaySampling:(_source:unknown,_width:number,_height:number,finish:(bitmap:ImageBitmap)=>void)=>{jobs.push(finish);return vi.fn();},
 }));
 function Page({name,report,sourceWidth=0,sourceHeight=0,sourceBytes=0,allowOriginal=false}:{name:string;report:(bytes:number)=>void;sourceWidth?:number;sourceHeight?:number;sourceBytes?:number;allowOriginal?:boolean}){
   const host=useRef<HTMLDivElement>(null),sample=useReaderDisplaySampling(host,name,true,false,report,{width:sourceWidth,height:sourceHeight,encodedBytes:sourceBytes},'',undefined,allowOriginal);
   return <div ref={host} data-pending={sample.pending} data-ready={sample.ready} data-prepared={sample.prepared}><div className="reader-effects-original"><img src="data:image/png;base64,AA=="/></div><canvas ref={sample.canvas} width={0} height={0}/></div>;
 }
-it('keeps desktop source pixels ready while a quality worker is still pending',async()=>{
+it('keeps a zero-size opening layout pending and samples its first real size without debounce', async () => {
+  const originalWorker = globalThis.Worker, originalBitmap = globalThis.createImageBitmap, originalResize = globalThis.ResizeObserver;
+  let resize: ResizeObserverCallback = () => {};
+  vi.stubGlobal('Worker', class {}); vi.stubGlobal('createImageBitmap', vi.fn());
+  vi.stubGlobal('ResizeObserver', class { constructor(callback: ResizeObserverCallback) { resize = callback; } observe() {} disconnect() {} });
+  vi.useFakeTimers();
+  vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1000);
+  vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(1500);
+  const start = jobs.length, view = render(<Page name="zero-size-opening" report={vi.fn()} allowOriginal/>);
+  try {
+    await act(async () => { await Promise.resolve(); vi.advanceTimersByTime(0); });
+    expect(jobs).toHaveLength(start);
+    expect(view.container.firstElementChild?.getAttribute('data-prepared')).toBe('false');
+    act(() => resize([{ contentRect: { width: 400, height: 600 } } as ResizeObserverEntry], {} as ResizeObserver));
+    act(() => vi.advanceTimersByTime(0));
+    expect(jobs).toHaveLength(start + 1);
+  } finally {
+    view.unmount(); vi.useRealTimers();
+    vi.stubGlobal('Worker', originalWorker); vi.stubGlobal('createImageBitmap', originalBitmap); vi.stubGlobal('ResizeObserver', originalResize);
+  }
+});
+it('keeps a new desktop page hidden until its final display pixels arrive',async()=>{
   const originalWorker=globalThis.Worker,originalBitmap=globalThis.createImageBitmap;
   vi.stubGlobal('Worker',class{});vi.stubGlobal('createImageBitmap',vi.fn());vi.useFakeTimers();
   vi.spyOn(HTMLImageElement.prototype,'naturalWidth','get').mockReturnValue(1000);vi.spyOn(HTMLImageElement.prototype,'naturalHeight','get').mockReturnValue(1500);
   vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockReturnValue({left:0,top:0,right:400,bottom:600,x:0,y:0,width:400,height:600,toJSON(){}});
   const start=jobs.length,view=render(<Page name="desktop-slow-filter" report={vi.fn()} allowOriginal/>);
   try{
-    await act(async()=>{await Promise.resolve();vi.advanceTimersByTime(5000);});
+    await act(async()=>{await Promise.resolve();vi.advanceTimersByTime(0);});
     expect(jobs).toHaveLength(start+1);
-    expect(view.container.firstElementChild?.getAttribute('data-pending')).toBe('false');
+    expect(view.container.firstElementChild?.getAttribute('data-pending')).toBe('true');
     expect(view.container.firstElementChild?.getAttribute('data-prepared')).toBe('false');
     vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue({drawImage:vi.fn()} as any);
     act(()=>jobs[start]({close:vi.fn()} as any));

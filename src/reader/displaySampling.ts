@@ -1,7 +1,38 @@
 type Source = HTMLImageElement | HTMLCanvasElement;
-type Task = { id: number; source: Source; url: string; width: number; height: number; desktop: boolean; urgent: boolean; cancelled: boolean; finish: (bitmap: ImageBitmap) => void; failed?: () => void };
-let worker: Worker | null = null, active: Task | null = null, sequence = 0, timer = 0, resume = 0;
+type Task = { id: number; source: Source; url: string; width: number; height: number; desktop: boolean; urgent: boolean; cancelled: boolean; parallelPixels: number; finish: (bitmap: ImageBitmap) => void; failed?: () => void };
+type Lane = { worker: Worker | null; task: Task | null; timer: number };
+const lanes: Lane[] = Array.from({ length: 2 }, () => ({ worker: null, task: null, timer: 0 }));
+let sequence = 0, resume = 0;
 const queue: Task[] = [];
+// Count both original pixel buffers, independently of the reader's cache.
+const PARALLEL_SOURCE_PIXELS = 48_000_000;
+const WORKER_IDLE_MS = 15_000;
+export function warmDisplaySampling() {
+  if (typeof Worker === 'undefined') return;
+  for (const lane of lanes) {
+    if (lane.worker) continue;
+    const worker = lane.worker = new Worker(new URL('./displaySampling.worker.ts', import.meta.url), { type: 'module' });
+    worker.onerror = () => { if (lane.worker === worker && !lane.task) { worker.terminate(); lane.worker = null; clearTimeout(lane.timer); lane.timer = 0; } };
+    lane.timer = window.setTimeout(() => { if (!lane.task) { lane.worker?.terminate(); lane.worker = null; lane.timer = 0; } }, WORKER_IDLE_MS);
+  }
+}
+const commits: Array<{ run: () => void; urgent: boolean }> = [];
+let commitFrame = 0;
+
+export function queueDisplayRasterCommit(run: () => void, urgent = true) {
+  const commit = { run, urgent };
+  const later = urgent ? commits.findIndex(item => !item.urgent) : -1;
+  if (later < 0) commits.push(commit);
+  else commits.splice(later, 0, commit);
+  if (!commitFrame) commitFrame = requestAnimationFrame(flushDisplayCommit);
+}
+
+function flushDisplayCommit() {
+  commitFrame = 0;
+  const commit = commits.shift();
+  try { commit?.run(); }
+  finally { if (commits.length) commitFrame = requestAnimationFrame(flushDisplayCommit); }
+}
 
 // Decode image URLs in the worker even during long drags. Layout reads, canvas
 // snapshots and parent cache accounting still wait for motion to settle.
@@ -44,51 +75,79 @@ export function displaySamplingSize(width: number, height: number, shownWidth: n
 }
 
 function next() {
-  if (active || resume) return;
-  const index = queue.findIndex(task => !displaySamplingMoving() || Boolean(task.url));
-  const task = index < 0 ? undefined : queue.splice(index, 1)[0];
-  if (!task) {
-    if (queue.length) return;
-    clearTimeout(timer); timer = window.setTimeout(() => { worker?.terminate(); worker = null; }, 2000); return;
+  if (resume) return;
+  for (const lane of lanes) {
+    if (lane.task) continue;
+    const index = queue.findIndex(task => !displaySamplingMoving() || Boolean(task.url));
+    const task = queue[index];
+    const running = lanes.find(other => other.task)?.task;
+    if (task && (!running || task.parallelPixels && running.parallelPixels
+      && task.parallelPixels + running.parallelPixels <= PARALLEL_SOURCE_PIXELS)) {
+      queue.splice(index, 1);
+      start(lane, task);
+    } else if (lane.worker && !lane.timer) {
+      lane.timer = window.setTimeout(() => { lane.worker?.terminate(); lane.worker = null; lane.timer = 0; }, WORKER_IDLE_MS);
+    }
   }
-  if (task.cancelled) { next(); return; }
-  active = task; clearTimeout(timer);
+}
+
+function start(lane: Lane, task: Task) {
+  clearTimeout(lane.timer);
+  lane.task = task;
+  const worker = lane.worker ??= new Worker(new URL('./displaySampling.worker.ts', import.meta.url), { type: 'module' });
   const done = () => {
-    if (active !== task) return;
-    clearTimeout(timer); active = null;
+    if (lane.task !== task) return;
+    clearTimeout(lane.timer); lane.timer = 0; lane.task = null;
     // Let the completed page paint before another offscreen upload competes
     // with the compositor. Long drags still prepare the approaching pages.
-    if (displaySamplingMoving()) resume = window.setTimeout(() => { resume = 0; next(); }, 16);
+    if (displaySamplingMoving()) {
+      if (!resume) resume = window.setTimeout(() => { resume = 0; next(); }, 16);
+    }
     else next();
   };
-  worker ??= new Worker(new URL('./displaySampling.worker.ts', import.meta.url), { type: 'module' });
-  worker.onmessage = (event: MessageEvent<{ id: number; bitmap?: ImageBitmap }>) => {
-    const bitmap = event.data.bitmap;
-    if (event.data.id !== task.id || active !== task || task.cancelled) { bitmap?.close(); return; }
-    if (bitmap) {
-      const deliver = () => { if (task.cancelled) bitmap.close(); else task.finish(bitmap); };
-      if (task.url) deliver(); else afterDisplaySamplingMotion(deliver);
-    } else task.failed?.();
-    done();
+  const fail = () => {
+    if (lane.task !== task) return;
+    worker.terminate(); lane.worker = null;
+    try { if (!task.cancelled) task.failed?.(); } finally { done(); }
   };
-  worker.onerror = () => { worker?.terminate(); worker = null; task.failed?.(); done(); };
-  timer = window.setTimeout(() => { worker?.terminate(); worker = null; task.failed?.(); done(); }, 60000);
-  if (task.url && (displaySamplingMoving() || task.source instanceof HTMLImageElement && (!task.source.complete || !task.source.naturalWidth))) { worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop:task.desktop }); return; }
+  worker.onmessage = (event: MessageEvent<{ id: number; bitmap?: ImageBitmap; recreate?: boolean }>) => {
+    const bitmap = event.data.bitmap;
+    if (event.data.id !== task.id || lane.task !== task) { bitmap?.close(); return; }
+    try {
+      if (task.cancelled) bitmap?.close();
+      else if (bitmap) {
+        const deliver = () => { if (task.cancelled) bitmap.close(); else task.finish(bitmap); };
+        if (task.url) deliver(); else afterDisplaySamplingMotion(deliver);
+      } else task.failed?.();
+    } finally {
+      if (event.data.recreate) { worker.terminate(); lane.worker = null; }
+      done();
+    }
+  };
+  worker.onerror = fail;
+  lane.timer = window.setTimeout(fail, 60000);
+  // A full-resolution ImageBitmap upload can stall the UI for large desktop
+  // pages even after img.decode(). Decode that authorized URL in the worker.
+  if (task.url && (task.desktop || displaySamplingMoving() || task.source instanceof HTMLImageElement && (!task.source.complete || !task.source.naturalWidth))) { worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop:task.desktop }); return; }
   void (async () => {
     if (task.source instanceof HTMLImageElement) await task.source.decode();
-    if (task.cancelled || active !== task) return;
-    if (task.url && displaySamplingMoving()) { worker!.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop:task.desktop }); return; }
+    if (task.cancelled || lane.task !== task) { done(); return; }
+    if (task.url && displaySamplingMoving()) { worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop:task.desktop }); return; }
     // ImageBitmap can share the already-decoded source; no full-size Canvas or
     // PNG/data-URL encoding is introduced for large pages.
     const bitmap = await createImageBitmap(task.source,{premultiplyAlpha:'premultiply'});
-    if (task.cancelled || active !== task) { bitmap.close(); return; }
-    worker!.postMessage({ id: task.id, bitmap, width: task.width, height: task.height, desktop:task.desktop }, [bitmap]);
-  })().catch(() => { task.failed?.(); done(); });
+    if (task.cancelled || lane.task !== task) { bitmap.close(); done(); return; }
+    worker.postMessage({ id: task.id, bitmap, width: task.width, height: task.height, desktop:task.desktop }, [bitmap]);
+  })().catch(() => { if (lane.task === task) { try { if (!task.cancelled) task.failed?.(); } finally { done(); } } });
 }
 
-export function queueDisplaySampling(source: Source, width: number, height: number, finish: Task['finish'], urgent = true, failed?: () => void, desktop = false) {
+export function queueDisplaySampling(source: Source, width: number, height: number, finish: Task['finish'], urgent = true, failed?: () => void, desktop = false, parallelPixels = 0) {
   const url = source instanceof HTMLImageElement ? source.currentSrc || source.src : '';
-  const task: Task = { id: ++sequence, source, url: /^(?:omicomic-image:|blob:|data:image\/|https?:)/i.test(url) ? url : '', width, height, desktop, urgent, finish, failed, cancelled: false };
+  const task: Task = {
+    id: ++sequence, source, url: /^(?:omicomic-image:|blob:|data:image\/|https?:)/i.test(url) ? url : '',
+    width, height, desktop, urgent, finish, failed, cancelled: false,
+    parallelPixels: desktop ? parallelPixels || (source instanceof HTMLImageElement ? source.naturalWidth * source.naturalHeight : source.width * source.height) || width * height : 0,
+  };
   // Pages on screen go ahead of pages prepared just outside it.
   const later = urgent ? queue.findIndex(queued => !queued.urgent) : -1;
   if (later >= 0) queue.splice(later, 0, task); else queue.push(task);
@@ -96,7 +155,9 @@ export function queueDisplaySampling(source: Source, width: number, height: numb
   const cancel = () => {
     task.cancelled = true;
     const index = queue.indexOf(task); if (index >= 0) queue.splice(index, 1);
-    if (active === task) { clearTimeout(timer); worker?.terminate(); worker = null; active = null; next(); }
+    // A running request owns its lane until its reply or timeout. Keeping the
+    // WebGL context also keeps compiled shaders warm through window changes.
+    if (index >= 0) next();
   };
   return Object.assign(cancel, { prioritize(value: boolean) {
     task.urgent = value;
@@ -105,5 +166,6 @@ export function queueDisplaySampling(source: Source, width: number, height: numb
     queue.splice(index, 1);
     const later = value ? queue.findIndex(queued => !queued.urgent) : -1;
     if (later < 0) queue.push(task); else queue.splice(later, 0, task);
+    next();
   } });
 }

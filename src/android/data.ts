@@ -4,7 +4,7 @@ import { updateResourceRecords, withinPath } from "../../electron/services/resou
 import { androidNotify, type NativeCall } from "./bridge";
 import { sanitizeAndroidChapter } from "./epub";
 import { version as packageVersion } from "../../package.json";
-import { DEFAULT_MOBILE_PREVIEW_WIDTH, bookmarkMatches, normalizePageSort, pageIdentity, resolvePageIndex, sortReaderPages } from '../../electron/shared/readerPreferences';
+import { DEFAULT_MOBILE_PREVIEW_WIDTH, normalizeAutoRead, normalizeGlobalAutoRead, bookmarkMatches, normalizePageSort, pageIdentity, resolvePageIndex, sortReaderPages } from '../../electron/shared/readerPreferences';
 import { backupFilename, createDataBackup, parseDataBackup, mergeBackup, autoMatchBackupLocations, type DataImportPreview } from '../../electron/shared/dataBackup';
 import { mobileTypography } from '../../electron/shared/desktopTypography';
 import { normalizeThemePreferences } from '../../electron/shared/colorTheme';
@@ -65,6 +65,7 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     ...stored,
   };
   data.settings = { ...defaults, ...stored?.settings };
+  data.settings.readerAutoRead = normalizeGlobalAutoRead(stored?.settings?.readerAutoRead, Object.values(data.readingProgress));
   Object.assign(data.settings, normalizeThemePreferences(data.settings));
   data.settings.showHomePage = data.settings.showHomePage !== false;
   const startupPage = normalizeStartupPage(data.settings.startupPage);
@@ -173,6 +174,7 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     getAppData: () => read(() => data),
     updateSettings: input => write(d => {
       const settings = {...d.settings,...input,...normalizeThemePreferences({...d.settings,...input}),...mobileTypography({...d.settings,...input})};
+      settings.readerAutoRead = normalizeAutoRead(settings.readerAutoRead);
       const startupPage = normalizeStartupPage(settings.startupPage);
       if (startupPage) settings.startupPage = startupPage;
       else delete settings.startupPage;

@@ -767,6 +767,16 @@ final class LocalLibrary {
       return mediaResponse(mime,bytes);
     }finally{fileAccess.readLock().unlock();}
   }
+  String registerReaderPage(JSONObject input) throws Exception {
+    fileAccess.readLock().lock();
+    try {
+      if (closed) throw new IOException("文件服务已关闭。");
+      return registerMedia(input.getString("sourcePath"), input.optString("archiveInnerPath", null), false);
+    } finally {
+      fileAccess.readLock().unlock();
+    }
+  }
+
   private JSONObject pageImage(JSONObject input)throws Exception{
     String url=registerMedia(input.getString("sourcePath"),input.optString("archiveInnerPath",null),input.optBoolean("preview"));
     JSONObject result=new JSONObject().put("url",url);

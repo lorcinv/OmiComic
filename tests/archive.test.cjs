@@ -188,9 +188,12 @@ test('real RAR4/RAR5 compressed artwork retains entry times and empty RAR5 link 
 });
 test('10,000 pages index and last page read; bounded metadata', async t => {
  const start=performance.now();const p=await fixture(t,'many.zip',Array.from({length:10000},(_,i)=>({name:`page-${i}.jpg`})));
+ const before=archive.archiveMetrics.zipMetadataBlocks;
  assert.equal((await archive.读取压缩包图片列表(p)).length,10000);
+ const metadataBlocks=archive.archiveMetrics.zipMetadataBlocks-before;
+ assert.ok(metadataBlocks>0&&metadataBlocks<=10,`10,000 entries required ${metadataBlocks} metadata blocks`);
  assert.equal((await archive.读取压缩包单张图片(p,'page-9999.jpg')).length,13);
- t.diagnostic(JSON.stringify({scenario:'10000-entry ZIP',archiveBytes:(await fs.stat(p)).size,durationMs:Math.round(performance.now()-start)}));
+ t.diagnostic(JSON.stringify({scenario:'10000-entry ZIP',archiveBytes:(await fs.stat(p)).size,metadataBlocks,durationMs:Math.round(performance.now()-start)}));
 });
 test('20,001 entries rejected before enumeration', async t => {
  const p=await fixture(t,'overflow.zip',Array.from({length:20001},(_,i)=>({name:`${i}.jpg`})));await assert.rejects(archive.读取压缩包图片列表(p),hasCode('ARCHIVE_LIMIT_EXCEEDED'));
