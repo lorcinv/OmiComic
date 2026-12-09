@@ -21,7 +21,6 @@ const 自然排序器 = new Intl.Collator("zh-CN", { numeric: true, sensitivity:
 // Decode one candidate at a time; native thumbnails remain <=360px.
 const 缩略图最大字节数 = 64 * 1024 * 1024;
 const 缩略图最大像素数 = 40_000_000;
-const 缩略图优先字节数 = 4 * 1024 * 1024;
 const 缩略图最大边长 = 360;
 const 缩略图缓存上限 = 240;
 const 缩略图候选最大数量 = 8;
@@ -502,23 +501,8 @@ export async function 获取文件夹封面缩略图(文件夹路径: string, bu
       .map((项目) => ({ name: 项目.name, path: path.join(文件夹路径, 项目.name) }))
       .sort((左侧, 右侧) => 自然排序器.compare(左侧.name, 右侧.name));
 
-    const 封面候选列表 = 生成封面候选(图片列表).slice(0, 缩略图候选最大数量 * 2);
-    const 备用候选列表: typeof 图片列表 = [];
+    const 封面候选列表 = 生成封面候选(图片列表).slice(0, 缩略图候选最大数量);
     for (const 封面 of 封面候选列表) {
-      try {
-        const 状态 = await 文件系统.stat(封面.path);
-        if (!状态.isFile() || 状态.size > 缩略图最大字节数) continue;
-        if (状态.size > 缩略图优先字节数) {
-          备用候选列表.push(封面);
-          continue;
-        }
-        const url = await 读取图片为DataUrl(封面.path, 封面.name);
-        if (url) return 记录封面来源({ url, itemCount, childFolderCount: 子目录数, folderSummary }, [封面.path]);
-      } catch {
-        continue;
-      }
-    }
-    for (const 封面 of 备用候选列表.slice(0, 缩略图候选最大数量)) {
       try {
         const url = await 读取图片为DataUrl(封面.path, 封面.name);
         if (url) return 记录封面来源({ url, itemCount, childFolderCount: 子目录数, folderSummary }, [封面.path]);
@@ -561,7 +545,7 @@ export async function 获取压缩包封面缩略图(压缩包路径: string): P
 
 export async function 获取缩略图(输入: 缩略图输入): Promise<缩略图结果> {
   if (输入.type === "image") return 使用缩略图缓存(`image:${输入.path}`, 输入.path, () => 获取图片缩略图(输入.path));
-  if (输入.type === "folder") return 使用缩略图缓存(`folder-v2:${输入.path}`, 输入.path, () => 获取文件夹封面缩略图(输入.path));
+  if (输入.type === "folder") return 使用缩略图缓存(`folder-v3:${输入.path}`, 输入.path, () => 获取文件夹封面缩略图(输入.path));
   if (输入.type === "archive") return 使用缩略图缓存(`archive-v2:${输入.path}`, 输入.path, () => 获取压缩包封面缩略图(输入.path));
   if (输入.type === "pdf") return { url: null, pdfPath: 输入.path, sourceVersion: await 获取路径签名(输入.path) };
   if (输入.type === "epub") return 使用缩略图缓存(`epub:${输入.path}`, 输入.path, () => 读取EPUB封面(输入.path));

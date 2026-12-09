@@ -52,6 +52,15 @@ function decoder(onDecode = () => {}) {
   } };
 }
 
+async function folderWithCover(t, name, data) {
+  const folder = path.join(path.dirname(await source(t)), 'Book');
+  const cover = path.join(folder, name);
+  await fs.mkdir(folder);
+  await fs.writeFile(cover, data);
+  await fs.writeFile(path.join(folder, '001.png'), image(100, 100));
+  return { folder, cover };
+}
+
 test('file and archive covers use the asynchronous bounded native decode lane', async t => {
   const archive=await source(t),file=path.join(path.dirname(archive),'page.png'),data=image(3500,5200);
   await fs.writeFile(file,data);let calls=0,active=0,peak=0;
@@ -69,6 +78,60 @@ test('file and archive covers use the asynchronous bounded native decode lane', 
   assert.ok(results.every(r=>r.url==='data:image/png;base64,async'));assert.equal(calls,2);assert.equal(peak,1);
 });
 
+for (const name of ['000.png', 'cover.png']) {
+  test(`folder covers keep a 5 MiB ${name} ahead of a smaller 001.png`, async t => {
+    const { folder } = await folderWithCover(t, name, image(1000, 1500, 5 * 1024 * 1024));
+    const decoded = [];
+    const service = serviceWith({}, decoder(data => decoded.push(data.readUInt32BE(16))));
+
+    assert.equal((await service.获取缩略图({ path: folder, type: 'folder' })).url, 'resized:240x360');
+    assert.deepEqual(decoded, [1000]);
+  });
+}
+
+test('folder covers fall back when the priority image fails decoding', async t => {
+  const { folder } = await folderWithCover(t, 'cover.png', image(1000, 1500));
+  const decoded = [];
+  const native = decoder();
+  const service = serviceWith({}, {
+    createFromBuffer(data) {
+      const width = data.readUInt32BE(16);
+      decoded.push(width);
+      return width === 1000 ? { isEmpty: () => true } : native.createFromBuffer(data);
+    },
+  });
+
+  assert.equal((await service.获取缩略图({ path: folder, type: 'folder' })).url, 'decoded');
+  assert.deepEqual(decoded, [1000, 100]);
+});
+
+test('folder covers skip a priority image above 64 MiB before decoding', async t => {
+  const { folder, cover } = await folderWithCover(t, '000.png', image(1000, 1500));
+  await fs.truncate(cover, 64 * 1024 * 1024 + 1);
+  const decoded = [];
+  const service = serviceWith({}, decoder(data => decoded.push(data.readUInt32BE(16))));
+
+  assert.equal((await service.获取缩略图({ path: folder, type: 'folder' })).url, 'decoded');
+  assert.deepEqual(decoded, [100]);
+});
+
+test('folder covers recompute instead of reading a valid folder-v2 disk entry', async t => {
+  const { folder } = await folderWithCover(t, '000.png', image(1000, 1500));
+  const disk = require('../dist-electron/services/thumbnailDiskCache');
+  disk.configureThumbnailDiskCache(path.join(path.dirname(folder), 'cover-cache'));
+  t.after(() => disk.configureThumbnailDiskCache(undefined));
+  const stat = await fs.stat(folder);
+  const signature = `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:d`;
+  const oldKey = `folder-v2:${folder}`;
+  const pixel = await fs.readFile(path.join(__dirname, 'fixtures/images/pixel.png'));
+  const oldCover = { url: `data:image/png;base64,${pixel.toString('base64')}` };
+  await disk.writeThumbnailDisk(oldKey, signature, oldCover);
+  assert.deepEqual(await disk.readThumbnailDisk(oldKey, signature), oldCover);
+
+  const service = serviceWith({}, decoder());
+  assert.equal((await service.获取缩略图({ path: folder, type: 'folder' })).url, 'resized:240x360');
+});
+
 test('folder covers reuse memory and disk pixels and invalidate a changed nested source', async t => {
   const file=await source(t),root=path.join(path.dirname(file),'Books'),nested=path.join(root,'Chapter'),page=path.join(nested,'001.png');
   await fs.mkdir(nested,{recursive:true});await fs.writeFile(page,image(1000,1500));
@@ -80,7 +143,7 @@ test('folder covers reuse memory and disk pixels and invalidate a changed nested
   const first=await service.获取缩略图(input);assert.equal(decoded,1);assert.equal(first.childFolderCount,1);
   assert.deepEqual(await service.获取缩略图(input),first);assert.equal(decoded,1);
   const stat=await fs.stat(root),signature=`${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:d`;
-  await disk.writeThumbnailDisk(`folder:${root}`,signature,first);
+  await disk.writeThumbnailDisk(`folder-v3:${root}`,signature,first);
   service=serviceWith({},native);assert.deepEqual(await service.获取缩略图(input),first);assert.equal(decoded,1);
   await fs.writeFile(page,image(1000,1500,40));
   assert.equal((await service.获取缩略图(input)).url,first.url);assert.equal(decoded,2);

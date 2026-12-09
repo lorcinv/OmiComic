@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-Windows, macOS, and Android are all at **1.2.19**.
+The latest version is **1.2.20** for Windows and macOS and **1.2.19** for Android.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.19/OmiComic-Setup-1.2.19-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.19/OmiComic-Portable-1.2.19-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Setup-1.2.20-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Portable-1.2.20-x64.zip) |
 | Android 8.0+ | [OmiComic 1.2.19 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.19/OmiComic-1.2.19-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.19/OmiComic-1.2.19-mac-arm64.zip) |
-| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.19/OmiComic-1.2.19-mac-x64.zip) |
+| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-arm64.zip) |
+| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.19**　Smoother panorama dragging and fast scrolling, stable sharp PC rendering, and globally saved reading speed. Fixes trailing-underscore page order, large PDF reading and Android drawer flicker. [Release notes](docs/releases/v1.2.19.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.20**　Fixed an issue on Windows and macOS where a smaller image could replace the intended cover for an image folder. [Release notes](docs/releases/v1.2.20.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

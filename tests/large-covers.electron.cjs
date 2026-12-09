@@ -21,8 +21,8 @@ function bmp(width=16, height=16) {
   data.writeUInt16LE(1,26); data.writeUInt16LE(24,28); data.writeUInt32LE(bytes,34);
   data.fill(Buffer.from([160,125,85]),54); return data;
 }
-function largePng() {
-  const width=2400,height=2400,stride=width*3+1;
+function largePng(width = 2400, height = 2400) {
+  const stride=width*3+1;
   const data=Buffer.alloc(stride*height);
   for(let row=0;row<height;row++)data.fill(Buffer.from([85,125,160]),row*stride+1,(row+1)*stride);
   const table=Uint32Array.from({length:256},(_,crc)=>{for(let bit=0;bit<8;bit++)crc=crc&1?0xedb88320^(crc>>>1):crc>>>1;return crc>>>0;});
@@ -111,4 +111,48 @@ test('PC large scan covers decode, coalesce, retain first-page order, and render
   await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
   const result={version:await app.evaluate(({app})=>app.getVersion()),executable,realLibraryCovers:7,largeImageBytes:largeImage.length,sizes,sample:sampleResult,deleteDialogThemes:['mist','night','sand'],fileActionSubmitted:false};
   await fs.writeFile('test-results/large-covers-smoke.json',JSON.stringify(result,null,2)+'\n');t.diagnostic(JSON.stringify(result));
+});
+
+test('PC image folders display large priority covers in the real library', { timeout: 45000 }, async t => {
+  const prefix = 'omicomic-folder-covers-';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  let app;
+  t.after(async () => {
+    if (app) await app.close();
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith(prefix));
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const books = path.join(root, 'Books');
+  const profile = path.join(root, 'profile');
+  await fs.mkdir(books);
+  await fs.mkdir(profile);
+  const large = largePng(1400, 1400);
+  const small = await fs.readFile('tests/fixtures/images/pixel.png');
+  assert.ok(large.length > 4 * 1024 * 1024 && large.length <= 64 * 1024 * 1024);
+  assert.ok(small.length < 4 * 1024 * 1024);
+  const folders = [['Numbered cover', '000.png'], ['Named cover', 'cover.png']];
+  for (const [name, cover] of folders) {
+    const folder = path.join(books, name);
+    await fs.mkdir(folder);
+    await fs.writeFile(path.join(folder, cover), large);
+    await fs.writeFile(path.join(folder, '001.png'), small);
+  }
+  const roots = [{ path: books, name: 'Books', addedAt: 1, lastOpenedAt: 1 }];
+  await fs.writeFile(path.join(profile, 'omicomic-data.json'), JSON.stringify({
+    version: 1, library: { roots, lastActiveRootPath: books, lastCurrentPath: books },
+  }));
+  const env = { ...process.env, OMICOMIC_TEST_PROFILE: profile, OMICOMIC_TEST_HEADLESS: '1' };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.VITE_DEV_SERVER_URL;
+  const packaged = process.env.OMICOMIC_PACKAGED_EXE;
+  app = await _electron.launch({ executablePath: packaged || require('electron'), args: packaged ? [] : ['.'], env });
+  const page = await app.firstWindow();
+  await page.locator('.omi-home__library').click();
+  for (const [name] of folders) {
+    const card = page.locator('.resource-card').filter({ has: page.getByText(name, { exact: true }) });
+    const cover = card.locator('.resource-preview img');
+    await expect(cover).toBeVisible({ timeout: 15000 });
+    await expect.poll(() => cover.evaluate(img => [img.naturalWidth, img.naturalHeight])).toEqual([360, 360]);
+  }
 });
