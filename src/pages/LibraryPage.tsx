@@ -7728,7 +7728,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         <button className="mobile-settings-link" onClick={() => { if(资源信息目标.kind==='bookmark') 设置书签重命名(资源信息目标.item); else 打开详情文件操作("rename"); 设置手机详情菜单(false); }}><MobileIcon name="rename"/>{资源信息目标.kind==='bookmark' ? t("重命名书签") : t("重命名")}</button>
         <button className="mobile-settings-link" onClick={() => { 打开详情文件操作("delete"); 设置手机详情菜单(false); }}><MobileIcon name="delete"/>{t("删除")}</button>
       </MobileSheet>}
-      {手机布局 && isActive && 手机侧栏 === "library" && <MobileLibraryDrawer roots={根目录列表} current={当前目录?.path ?? null} onClose={() => 设置手机侧栏(null)} onOpen={(path,root) => { 设置手机筛选展开(false); void 打开目录(path,root); }} onReorder={paths => void 保存根目录顺序(paths)} onManage={设置手机根目录管理} onAdd={() => { 设置手机侧栏(null); void 添加目录(); }} onFile={() => { 设置手机侧栏(null); void 直接打开文件(); }} />}
+      {手机布局 && isActive && 手机侧栏 === "library" && <MobileLibraryDrawer roots={根目录列表} current={当前目录?.path ?? null} onClose={() => 设置手机侧栏(null)} onOpen={(path,root) => { 设置手机筛选展开(false); void 打开目录(path,root); }} onReorder={paths => void 保存根目录顺序(paths)} onManage={设置手机根目录管理} onAdd={() => { void 添加目录(); }} onFile={() => { void 直接打开文件(); }} />}
       {手机布局 && isActive && 手机根目录管理 && <MobileSheet title={手机根目录管理.name} showClose={false} onClose={() => 设置手机根目录管理(null)}>
         <button className="mobile-settings-link" onClick={() => { 设置待删除根目录(手机根目录管理); 设置手机根目录管理(null); }}><MobileIcon name="delete"/>{t("删除资源库")}</button>
       </MobileSheet>}

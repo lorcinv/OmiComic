@@ -24,7 +24,7 @@ Keep each comic in its own folder or archive, then add their parent folder to th
 
 **macOS**: Use Add folder, or drag one folder from your file manager onto any OmiComic screen. Adding it keeps your current view. Use Open file for individual comic files; files outside the library appear in Temporary.
 
-**Android**: Open Library, tap the top-left menu, then Add folder. Choose the folder in the system picker and grant access, then tap a comic card to read.
+**Android**: Open Library, tap the top-left menu, then Add folder. Choose the folder in the system picker and grant access, then tap a comic card to read. Add folder and Open file keep the drawer open while the system picker opens.
 
 </details>
 
@@ -254,7 +254,7 @@ EPUB and MOBI progress is chapter-based. Use Previous/Next and the progress bar 
 <details>
 <summary>How do I enable auto-reading?</summary>
 
-Press play to start and pause to stop. Normal mode advances at intervals; panorama scrolls continuously. Leaving the reader or reaching the end stops it.
+Press play to start and pause to stop. Normal mode advances at intervals; panorama scrolls continuously. Leaving the reader or reaching the end stops it. Auto-reading and panorama scrolling speeds are global settings shared by details and the reader, and persist after restart.
 
 **Windows**: Open Settings → Comic reading settings from the comic details to set interval and speed. Manual actions stop playback.
 
