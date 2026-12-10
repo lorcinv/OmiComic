@@ -153,6 +153,12 @@
 [data-omi-layout="desktop"] .glass-select-options.is-compact .glass-select-option { grid-template-columns:minmax(0,1fr) 14px; gap:6px; padding:7px; }
 [data-omi-layout="desktop"] .glass-select-options.is-compact .glass-select-check { grid-column:2; }
 
+/* Electron includes clipped cards in its hit-test regions as they scroll past the toolbar. */
+[data-omi-layout="desktop"] .resource-list-scroll .resource-card {
+  app-region: initial;
+  -webkit-app-region: initial;
+}
+
 /* Keep title-bar actions on one line; narrow windows share the floating rail. */
 [data-omi-layout="desktop"] .library-controls { grid-template-columns:minmax(0,480px) max-content max-content max-content max-content; min-width:0; max-width:100%; }
 [data-omi-layout="desktop"] .library-main { position:relative; }
