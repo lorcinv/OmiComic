@@ -1,4 +1,4 @@
-param([string]$Serial='emulator-5580', [string]$JavaHome='', [ValidateSet('open','restore')][string]$Mode='open', [switch]$SkipBuild)
+param([string]$Serial='emulator-5580', [string]$JavaHome='', [ValidateSet('open','restore','azw3')][string]$Mode='open', [switch]$SkipBuild)
 $ErrorActionPreference='Stop'
 if (!$Serial.StartsWith('emulator-')) { throw 'Use a disposable test emulator.' }
 $projectRoot=Split-Path -Parent $PSScriptRoot
@@ -13,6 +13,15 @@ function Run([string]$Tool,[string[]]$Arguments) { & $Tool @Arguments; if ($LAST
 if (!$SkipBuild) {
   New-Item -ItemType Directory -Force -Path $build,(Join-Path $build 'classes'),(Join-Path $build 'dex'),(Join-Path $build 'assets') | Out-Null
   Copy-Item -LiteralPath 'tests/fixtures/images/portrait-3000x4000.png' -Destination (Join-Path $build 'assets/external.png')
+  $azw3Fixtures=@'
+const {readFileSync,writeFileSync}=require('node:fs');
+const {join}=require('node:path');
+const {azw3Fixtures}=require('./tests/helpers/mobiFixture.cjs');
+const {standalone,hybrid}=azw3Fixtures(readFileSync(join(process.argv[1],'external.png')));
+writeFileSync(join(process.argv[1],'kf8.azw3'),standalone);
+writeFileSync(join(process.argv[1],'hybrid.AZW3'),hybrid);
+'@
+  Run 'node' @('-e',$azw3Fixtures,(Join-Path $build 'assets'))
   Add-Type -AssemblyName System.IO.Compression
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $fixture=Join-Path $build 'assets/external.cbz'

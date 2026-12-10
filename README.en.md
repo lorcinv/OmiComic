@@ -19,12 +19,12 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-The latest version is **1.2.20** for Windows and macOS and **1.2.19** for Android.
+Windows, macOS, and Android are all at **1.2.20**.
 
 | Platform | Package |
 | --- | --- |
 | Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Setup-1.2.20-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Portable-1.2.20-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.19 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.19/OmiComic-1.2.19-android.apk) |
+| Android 8.0+ | [OmiComic 1.2.20 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-android.apk) |
 | macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-arm64.zip) |
 | macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-x64.zip) |
 
@@ -33,7 +33,7 @@ The latest version is **1.2.20** for Windows and macOS and **1.2.19** for Androi
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.20**　Fixed an issue on Windows and macOS where a smaller image could replace the intended cover for an image folder. [Release notes](docs/releases/v1.2.20.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.20**　Fixed an issue on Windows and macOS where a smaller image could replace the intended cover for an image folder; added DRM-free `.azw3` (standalone KF8 and hybrid MOBI/KF8) library scanning, cover extraction, and external open support on Android. [Release notes](docs/releases/v1.2.20.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 
@@ -43,7 +43,7 @@ https://github.com/user-attachments/assets/fd510975-c555-45ca-9d2b-286f09397135
 
 ## Features
 
-- **Direct local format support**: open image folders, individual images, ZIP/CBZ, RAR/CBR, 7z/CB7, PDF, EPUB and DRM-free MOBI, with animated GIF, WebP and APNG playback.
+- **Direct local format support**: open image folders, individual images, ZIP/CBZ, RAR/CBR, 7z/CB7, PDF, EPUB and DRM-free MOBI/AZW3, with animated GIF, WebP and APNG playback.
 - **Effortless library organization**: manage your collection with bookshelves, categories, tags, favorites, bookmarks and fast search by title, tags or description.
 - **Flexible reading modes**: switch between single-page, double-page, panorama, immersive and auto reading, with wide-spread splitting, chapter navigation and real-time image adjustments.
 - **Seamless resume and backup**: reading progress is saved automatically for instant resume from Home, with JSON backup export and import across reinstalls or devices.

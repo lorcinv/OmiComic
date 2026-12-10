@@ -2,9 +2,22 @@
 function mobiFixture(pages,images=[],options={}){
   const text=Buffer.from('<html><head><title>Omi fixture</title></head><body>'+pages.join('<mbp:pagebreak/>')+'</body></html>');
   const texts=[];for(let n=0;n<text.length;n+=4096)texts.push(text.subarray(n,n+4096));
-  const first=Buffer.alloc(280);first.writeUInt16BE(options.compression??1,0);first.writeUInt32BE(text.length,4);first.writeUInt16BE(texts.length,8);first.writeUInt16BE(4096,10);first.writeUInt16BE(options.encryption??0,12);
-  first.write('MOBI',16);first.writeUInt32BE(232,20);first.writeUInt32BE(2,24);first.writeUInt32BE(65001,28);first.writeUInt32BE(1234,32);first.writeUInt32BE(6,36);first.writeUInt32BE(260,84);first.writeUInt32BE(11,88);first.writeUInt32BE(texts.length+1,108);first.writeUInt32BE(0x40,128);first.writeUInt32BE(0xffffffff,244);first.write('EXTH',248);first.writeUInt32BE(12,252);first.writeUInt32BE(0,256);first.write('Omi fixture',260);
+  const tags=options.exthTags??[],titleOffset=260+tags.length*12;
+  const first=Buffer.alloc(titleOffset+20);first.writeUInt16BE(options.compression??1,0);first.writeUInt32BE(text.length,4);first.writeUInt16BE(texts.length,8);first.writeUInt16BE(4096,10);first.writeUInt16BE(options.encryption??0,12);
+  first.write('MOBI',16);first.writeUInt32BE(232,20);first.writeUInt32BE(2,24);first.writeUInt32BE(65001,28);first.writeUInt32BE(1234,32);first.writeUInt32BE(6,36);first.writeUInt32BE(titleOffset,84);first.writeUInt32BE(11,88);first.writeUInt32BE(texts.length+1,108);first.writeUInt32BE(0x40,128);first.writeUInt32BE(0xffffffff,244);writeExth(first,248,tags);first.write('Omi fixture',titleOffset);
   return palmBook([first,...texts,...images]);
+}
+
+function writeExth(header, offset, tags) {
+  header.write('EXTH', offset);
+  header.writeUInt32BE(12 + tags.length * 12, offset + 4);
+  header.writeUInt32BE(tags.length, offset + 8);
+  for (const [type, value] of tags) {
+    offset += 12;
+    header.writeUInt32BE(type, offset);
+    header.writeUInt32BE(12, offset + 4);
+    header.writeUInt32BE(value, offset + 8);
+  }
 }
 
 function palmBook(records) {
@@ -56,11 +69,11 @@ function kf8SkeletonIndex(chapters) {
 }
 
 /** Small, original KF8 with a stored OPF spine and one optional SVG flow. */
-function kf8Fixture(pages, order, images, svgFlow) {
+function kf8Fixture(pages, order, images, svgFlow, exthTags = []) {
   const chapters = pages.map(body => Buffer.from('<html><head></head><body>' + body + '</body></html>'));
   const main = Buffer.concat(chapters);
   const text = svgFlow ? Buffer.concat([main, Buffer.from(svgFlow)]) : main;
-  const header = Buffer.alloc(292);
+  const header = Buffer.alloc(292 + exthTags.length * 12);
   header.writeUInt16BE(1, 0);
   header.writeUInt32BE(text.length, 4);
   header.writeUInt16BE(1, 8);
@@ -79,8 +92,7 @@ function kf8Fixture(pages, order, images, svgFlow) {
   header.writeUInt32BE(3, 248);
   header.writeUInt32BE(4, 252);
   header.writeUInt32BE(0xffffffff, 260);
-  header.write('EXTH', 280);
-  header.writeUInt32BE(12, 284);
+  writeExth(header, 280, exthTags);
   const fdst = Buffer.alloc(svgFlow ? 28 : 20);
   fdst.write('FDST');
   fdst.writeUInt32BE(12, 4);
@@ -97,4 +109,20 @@ function kf8Fixture(pages, order, images, svgFlow) {
   return palmBook([header, text, fdst, ...kf8SkeletonIndex([]), ...kf8SkeletonIndex(chapters), ...images, resc]);
 }
 
-module.exports={mobiFixture,kf8Fixture};
+function azw3Fixtures(cover) {
+  const invalid = Buffer.from('Invalid cover');
+  const pages = ['<p>KF8 first chapter</p>', '<p>KF8 second chapter</p>'];
+  const standalone = kf8Fixture(pages, [0, 1], [invalid, cover], undefined, [[201, 0], [202, 1]]);
+  const legacy = mobiFixture(['<p>Legacy chapter</p>'], [invalid], {exthTags: [[121, 4], [201, 0]]});
+  const secondary = kf8Fixture(pages, [0, 1], [cover], undefined, [[201, 0]]);
+  const records = book => {
+    const count = book.readUInt16BE(76);
+    return Array.from({length: count}, (_, index) => {
+      const start = book.readUInt32BE(78 + index * 8);
+      return book.subarray(start, index + 1 < count ? book.readUInt32BE(86 + index * 8) : book.length);
+    });
+  };
+  return {standalone, hybrid: palmBook([...records(legacy), Buffer.from('BOUNDARY'), ...records(secondary)])};
+}
+
+module.exports={mobiFixture,kf8Fixture,azw3Fixtures};

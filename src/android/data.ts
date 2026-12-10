@@ -117,7 +117,7 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
   const external: Array<{ resource: 阅读资源结果; initialPageIndex: number }> = [];
   const listeners = new Set<() => void>();
   const openExternalPath = async (path: string) => {
-    const type = /\.(zip|cbz|rar|cbr|7z|cb7)$/i.test(path)?'archive':/\.pdf$/i.test(path)?'pdf':/\.epub$/i.test(path)?'epub':/\.mobi$/i.test(path)?'mobi':'image';
+    const type = /\.(zip|cbz|rar|cbr|7z|cb7)$/i.test(path)?'archive':/\.pdf$/i.test(path)?'pdf':/\.epub$/i.test(path)?'epub':/\.(mobi|azw3)$/i.test(path)?'mobi':'image';
     const opened=await api.getResourcePages({path,type});if(!opened.ok)return opened;
     const resource=opened.data,initialPageIndex=data.readingProgress[resource.resourceKey]?.currentPageIndex??0;
     const saved=await write(d=>{const item={resourceKey:resource.resourceKey,sourcePath:resource.sourcePath,sourceType:resource.sourceType,title:resource.title,currentPageIndex:initialPageIndex,totalPages:resource.total,updatedAt:Date.now()};d.recentOpened=[item,...d.recentOpened.filter(i=>i.resourceKey!==item.resourceKey)].slice(0,d.settings.recentOpenedLimit);d.removedRecentResourceKeys=d.removedRecentResourceKeys.filter(key=>key!==item.resourceKey);return null;});

@@ -130,7 +130,7 @@ final class LocalLibrary {
     }
     Entry entry=stat(uri,"/");
     String name=ExternalFiles.name(entry.name,ExternalFiles.extension(entry.mime).isEmpty()?mime:entry.mime);
-    if(entry.directory||!ExternalFiles.supported(name))throw new IOException("不支持此文件格式。请选择图片、漫画压缩包、PDF、EPUB 或 MOBI。");
+    if(entry.directory||!ExternalFiles.supported(name))throw new IOException("不支持此文件格式。请选择图片、漫画压缩包、PDF、EPUB、MOBI 或 AZW3。");
     if("content".equals(uri.getScheme())){
       boolean persistent=false;
       for(android.content.UriPermission permission:resolver.getPersistedUriPermissions())if(permission.getUri().equals(uri)&&permission.isReadPermission()){persistent=true;break;}
@@ -286,7 +286,7 @@ final class LocalLibrary {
   }
   private String extension(String name){int i=name.lastIndexOf('.');return i<0?"":name.substring(i+1).toLowerCase(Locale.ROOT);}
   private boolean image(String name){return Arrays.asList("jpg","jpeg","png","apng","webp","gif","bmp").contains(extension(name));}
-  private String type(Entry e){if(e.directory)return "folder";String ext=extension(e.name);if(image(e.name))return "image";if(ext.equals("pdf")||ext.equals("epub")||ext.equals("mobi"))return ext;if(Arrays.asList("zip","cbz","rar","cbr","7z","cb7").contains(ext))return "archive";return "unknown";}
+  private String type(Entry e){if(e.directory)return "folder";String ext=extension(e.name);if(image(e.name))return "image";if(ext.equals("azw3"))return "mobi";if(ext.equals("pdf")||ext.equals("epub")||ext.equals("mobi"))return ext;if(Arrays.asList("zip","cbz","rar","cbr","7z","cb7").contains(ext))return "archive";return "unknown";}
   private JSONObject item(Entry e)throws Exception{return new JSONObject().put("id",e.path).put("path",e.path).put("name",e.name).put("type",type(e)).put("extension",extension(e.name)).put("size",e.size).put("modifiedAt",e.modified);}
   private JSONObject directory(String path)throws Exception{
     Entry e=resolve(path);if(!e.directory)throw new IOException("这不是一个目录。");JSONArray items=new JSONArray();
@@ -902,7 +902,7 @@ final class LocalLibrary {
       return result;
     }
     if(type.equals("mobi")){
-      String key=hash("mobi-cover-v1:"+identity(entry)+":"+mediaEpoch);byte[] bytes=thumbnails.get(key);
+      String key=hash("mobi-cover-v2:"+identity(entry)+":"+mediaEpoch);byte[] bytes=thumbnails.get(key);
       if(bytes==null)try{bytes=mobiCover(entry);if(bytes!=null)thumbnails.put(key,bytes);}catch(Exception unsupported){/* A missing cover never prevents reading. */}
       if(bytes!=null)result.put("url","data:image/jpeg;base64,"+Base64.encodeToString(bytes,Base64.NO_WRAP));
       return result;
@@ -958,31 +958,88 @@ final class LocalLibrary {
     if(at<0||at>bytes.length-4)throw new IOException("MOBI 书目无效。");
     return ((bytes[at]&255L)<<24)|((bytes[at+1]&255L)<<16)|((bytes[at+2]&255L)<<8)|(bytes[at+3]&255L);
   }
+  private static final class MobiCoverMetadata {
+    long resourceStart,version,cover=0xffffffffL,thumbnail=0xffffffffL,kf8Header=0xffffffffL;
+  }
+  private static MobiCoverMetadata mobiCoverMetadata(byte[] record)throws IOException{
+    if(record==null||record.length<132||!new String(record,16,4,StandardCharsets.US_ASCII).equals("MOBI"))return null;
+    long exthOffset=16+mobiUint(record,20);
+    if(exthOffset<132||exthOffset>record.length-12)return null;
+    int exth=(int)exthOffset;
+    if(!new String(record,exth,4,StandardCharsets.US_ASCII).equals("EXTH"))return null;
+    long end=exthOffset+mobiUint(record,exth+4),count=mobiUint(record,exth+8);
+    if(end<exthOffset+12||end>record.length||count>1000)return null;
+    MobiCoverMetadata metadata=new MobiCoverMetadata();
+    metadata.resourceStart=mobiUint(record,108);metadata.version=mobiUint(record,36);
+    int cursor=exth+12;
+    for(int n=0;n<count;n++){
+      if(cursor+8>end)return null;
+      long kind=mobiUint(record,cursor),size=mobiUint(record,cursor+4);
+      if(size<8||size>end-cursor)return null;
+      if(size>=12){
+        if(kind==121)metadata.kf8Header=mobiUint(record,cursor+8);
+        if(kind==201)metadata.cover=mobiUint(record,cursor+8);
+        if(kind==202)metadata.thumbnail=mobiUint(record,cursor+8);
+      }
+      cursor+=(int)size;
+    }
+    return metadata;
+  }
+  private static byte[] mobiRecord(SeekableSource source,long[] offsets,int index,int limit)throws IOException{
+    long start=offsets[index],length=offsets[index+1]-start;
+    if(length>limit)return null;
+    byte[] bytes=new byte[(int)length];
+    try(DataInputStream input=new DataInputStream(source.stream(start,length))){input.readFully(bytes);}
+    return bytes;
+  }
+  private static byte[] mobiCoverImage(byte[] encoded){
+    BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(encoded,0,encoded.length,bounds);
+    if(bounds.outWidth<=0||bounds.outHeight<=0||(long)bounds.outWidth*bounds.outHeight>100_000_000L)return null;
+    BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;while(Math.max(bounds.outWidth,bounds.outHeight)/options.inSampleSize>480)options.inSampleSize*=2;
+    Bitmap bitmap=BitmapFactory.decodeByteArray(encoded,0,encoded.length,options);if(bitmap==null)return null;
+    try{ByteArrayOutputStream out=new ByteArrayOutputStream();return bitmap.compress(Bitmap.CompressFormat.JPEG,80,out)?out.toByteArray():null;}finally{bitmap.recycle();}
+  }
   private byte[] mobiCover(Entry entry)throws Exception{
     try(SeekableSource source=source(entry,false)){
+      long size=source.size();if(size<78)return null;
       byte[] header=source.range(0,78);if(!new String(header,60,8,StandardCharsets.US_ASCII).equals("BOOKMOBI"))return null;
-      int count=((header[76]&255)<<8)|(header[77]&255);if(count<2||count>20000)return null;
-      byte[] table=source.range(78,78+count*8);long first=mobiUint(table,0),next=mobiUint(table,8);
-      if(first<78+count*8||next<=first||next-first>1024*1024||next>source.size())return null;
-      byte[] record=source.readAt(first,(int)(next-first));long resourceStart=mobiUint(record,108),length=mobiUint(record,20);
-      if(length<232||length>record.length-28)return null;int exth=(int)(16+length);
-      if(!new String(record,exth,4,StandardCharsets.US_ASCII).equals("EXTH"))return null;
-      long end=exth+mobiUint(record,exth+4),records=mobiUint(record,exth+8);if(end>record.length||records>1000)return null;
-      long cover=-1,thumbnail=-1;int cursor=exth+12;
-      for(int n=0;n<records;n++){
-        long kind=mobiUint(record,cursor),size=mobiUint(record,cursor+4);if(size<8||size>end-cursor)return null;
-        if(size>=12&&kind==201)cover=mobiUint(record,cursor+8);if(size>=12&&kind==202)thumbnail=mobiUint(record,cursor+8);cursor+=(int)size;
+      int count=((header[76]&255)<<8)|(header[77]&255),tableEnd=78+count*8;
+      if(count<2||count>20000||tableEnd>=size)return null;
+      byte[] table=source.range(78,tableEnd);long[] offsets=new long[count+1];
+      for(int n=0;n<count;n++){
+        long start=mobiUint(table,n*8);
+        if(start<tableEnd||start>=size||(n>0&&start<=offsets[n-1]))return null;
+        offsets[n]=start;
       }
-      long offset=cover>=0&&cover<0xffffffffL?cover:thumbnail;
-      long index=resourceStart+offset;if(offset<0||index<0||index>=count)return null;
-      long start=mobiUint(table,(int)index*8),stop=index+1<count?mobiUint(table,((int)index+1)*8):source.size();
-      if(start<78+count*8||stop<=start||stop>source.size()||stop-start>8*1024*1024)return null;
-      byte[] encoded=new byte[(int)(stop-start)];for(int at=0;at<encoded.length;at+=1024*1024){byte[] part=source.readAt(start+at,Math.min(1024*1024,encoded.length-at));System.arraycopy(part,0,encoded,at,part.length);}
-      BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(encoded,0,encoded.length,bounds);
-      if(bounds.outWidth<=0||bounds.outHeight<=0||(long)bounds.outWidth*bounds.outHeight>100_000_000L)return null;
-      BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;while(Math.max(bounds.outWidth,bounds.outHeight)/options.inSampleSize>480)options.inSampleSize*=2;
-      Bitmap bitmap=BitmapFactory.decodeByteArray(encoded,0,encoded.length,options);if(bitmap==null)return null;
-      try{ByteArrayOutputStream out=new ByteArrayOutputStream();bitmap.compress(Bitmap.CompressFormat.JPEG,80,out);return out.toByteArray();}finally{bitmap.recycle();}
+      offsets[count]=size;
+      MobiCoverMetadata primary=mobiCoverMetadata(mobiRecord(source,offsets,0,1024*1024));
+      if(primary==null)return null;
+      MobiCoverMetadata kf8=null;
+      if(primary.version<8&&primary.kf8Header>0&&primary.kf8Header<count){
+        MobiCoverMetadata secondary=mobiCoverMetadata(mobiRecord(source,offsets,(int)primary.kf8Header,1024*1024));
+        if(secondary!=null&&secondary.version>=8)kf8=secondary;
+      }
+
+      // Hybrid KF8 metadata may point to shared MOBI resources or to KF8-local records.
+      long[] shared={primary.resourceStart};
+      long[] hybrid=kf8==null?shared:new long[]{primary.resourceStart,primary.kf8Header+kf8.resourceStart};
+      MobiCoverMetadata[] metadata=kf8==null?new MobiCoverMetadata[]{primary}:new MobiCoverMetadata[]{primary,kf8};
+      Set<Integer> tried=new HashSet<>();
+      for(boolean thumbnail:new boolean[]{false,true}){
+        for(MobiCoverMetadata book:metadata){
+          long offset=thumbnail?book.thumbnail:book.cover;
+          if(offset>=count)continue;
+          for(long base:book==primary?shared:hybrid){
+            long index=base+offset;
+            if(base==0||index>=count||!tried.add((int)index))continue;
+            byte[] encoded=mobiRecord(source,offsets,(int)index,8*1024*1024);
+            if(encoded==null)continue;
+            byte[] cover=mobiCoverImage(encoded);
+            if(cover!=null)return cover;
+          }
+        }
+      }
+      return null;
     }
   }
   private JSONObject change(JSONObject input)throws Exception{
@@ -1041,8 +1098,9 @@ final class LocalLibrary {
   private JSONObject openDocument(JSONObject input)throws Exception{
     if(documents.size()>=6)throw new IOException("打开的文档过多，请先返回资源库。");
     Doc d=new Doc();d.path=input.getString("path");Entry documentEntry=resolve(d.path);boolean mobi=input.getString("type").equals("mobi");
-    if(mobi&&documentEntry.size>Integer.MAX_VALUE)throw new IOException("MOBI 文件超过 2 GiB。");
-    if(mobi){d.source=SeekableSource.open(resolver,documentEntry.uri);if(d.source==null)throw new IOException("请先将 MOBI 保存到手机本地目录再打开。");}
+    String mobiFormat=extension(documentEntry.name).equals("azw3")?"AZW3":"MOBI";
+    if(mobi&&documentEntry.size>Integer.MAX_VALUE)throw new IOException(mobiFormat+" 文件超过 2 GiB。");
+    if(mobi){d.source=SeekableSource.open(resolver,documentEntry.uri);if(d.source==null)throw new IOException("请先将 "+mobiFormat+" 保存到手机本地目录再打开。");}
     else d.source=source(documentEntry,!input.optString("purpose").equals("thumbnail"));JSONArray chapters=new JSONArray();
     try {
     if(input.getString("type").equals("epub")){
@@ -1070,7 +1128,7 @@ final class LocalLibrary {
       }
       if(d.chapters.isEmpty())throw new IOException("EPUB 没有可阅读章节。");
     }
-    if(mobi){long length=d.source.size();if(length<78||length>Integer.MAX_VALUE)throw new IOException("MOBI 文件大小无效或超过 2 GiB。");byte[] header=d.source.range(0,78);if(!new String(header,60,8,StandardCharsets.US_ASCII).equals("BOOKMOBI"))throw new IOException("文件不是有效的 MOBI。");}
+    if(mobi){long length=d.source.size();if(length<78||length>Integer.MAX_VALUE)throw new IOException(mobiFormat+" 文件大小无效或超过 2 GiB。");byte[] header=d.source.range(0,78);if(!new String(header,60,8,StandardCharsets.US_ASCII).equals("BOOKMOBI"))throw new IOException("文件不是有效的 "+mobiFormat+"。");}
     JSONObject opened=new JSONObject().put("size",d.source.size()).put("chapters",chapters);
     if(input.getString("type").equals("pdf")){
       android.os.ParcelFileDescriptor descriptor=null;
@@ -1079,10 +1137,10 @@ final class LocalLibrary {
     }
     if(mobi&&d.source.size()>256L*1024*1024){
       byte[] header=d.source.range(0,78);int count=((header[76]&255)<<8)|(header[77]&255);
-      if(count<2||count>20000||78L+count*8>d.source.size())throw new IOException("MOBI 记录表无效。");
+      if(count<2||count>20000||78L+count*8>d.source.size())throw new IOException(mobiFormat+" 记录表无效。");
       byte[] table=d.source.range(78,78+count*8),signatures=new byte[count*4];long previous=-1;
       for(int n=0;n<count;n++){int at=n*8;long offset=((long)(table[at]&255)<<24)|((long)(table[at+1]&255)<<16)|((long)(table[at+2]&255)<<8)|(table[at+3]&255);
-        if(offset<78L+count*8||offset<=previous||offset>d.source.size()-4)throw new IOException("MOBI 记录范围无效。");
+        if(offset<78L+count*8||offset<=previous||offset>d.source.size()-4)throw new IOException(mobiFormat+" 记录范围无效。");
         byte[] signature=d.source.range((int)offset,(int)offset+4);System.arraycopy(signature,0,signatures,n*4,4);previous=offset;
       }
       opened.put("recordSignatures",Base64.encodeToString(signatures,Base64.NO_WRAP));

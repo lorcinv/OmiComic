@@ -23,13 +23,14 @@ final class ExternalFiles {
       case "image/gif":return "gif";case "image/bmp":return "bmp";
       case "application/pdf":return "pdf";case "application/epub+zip":return "epub";
       case "application/x-mobi":case "application/x-mobipocket-ebook":return "mobi";
+      case "application/vnd.amazon.ebook":case "application/azw3":case "application/x-azw3":case "application/x-mobi8-ebook":return "azw3";
       case "application/zip":case "application/x-zip":case "application/x-zip-compressed":case "application/x-cbz":case "application/vnd.comicbook+zip":return "cbz";
       case "application/x-rar":case "application/x-rar-compressed":case "application/vnd.rar":case "application/x-cbr":case "application/vnd.comicbook-rar":return "cbr";
       case "application/x-7z-compressed":case "application/x-cb7":return "cb7";
       default:return "";
     }
   }
-  static boolean supported(String name){return name!=null&&name.toLowerCase(Locale.ROOT).matches(".+\\.(jpg|jpeg|png|apng|webp|gif|bmp|zip|cbz|rar|cbr|7z|cb7|pdf|epub|mobi)");}
+  static boolean supported(String name){return name!=null&&name.toLowerCase(Locale.ROOT).matches(".+\\.(jpg|jpeg|png|apng|webp|gif|bmp|zip|cbz|rar|cbr|7z|cb7|pdf|epub|mobi|azw3)");}
   static String name(String name,String mime){
     String safe=name==null?"":name.replace('/','_').replace('\\','_').replace('\0','_').trim();
     if(safe.isEmpty()||safe.equals(".")||safe.equals(".."))safe="打开的文件";

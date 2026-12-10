@@ -563,6 +563,7 @@ function 获取文件资源Key(文件: 文件条目): string | null {
   if (文件.type === "image") return `folder:${获取父目录路径(文件.path)}`;
   if (文件.type === "archive") return `archive:${文件.path}`;
   if (文件.type === "pdf") return `pdf:${文件.path}`;
+  if (文件.type === "mobi" && 文件.extension === "azw3" && isAndroid()) return `mobi:${文件.path}`;
   if ((文件.type === "epub" || 文件.type==="mobi")) return `epub:${文件.path}`;
   if (文件.type === "unknown") return `file:${文件.path}`;
   return null;

@@ -19,12 +19,12 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・macOS が **1.2.20**、Android が **1.2.19** です。
+Windows・macOS・Android の最新版はすべて **1.2.20** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
 | Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Setup-1.2.20-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Portable-1.2.20-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.19 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.19/OmiComic-1.2.19-android.apk) |
+| Android 8.0+ | [OmiComic 1.2.20 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-android.apk) |
 | macOS · Apple Silicon（M シリーズ、arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-arm64.zip) |
 | macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-x64.zip) |
 
@@ -33,7 +33,7 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.20 の主な更新**　Windows と macOS で、画像フォルダーの表紙がファイルサイズの小さい別の画像に置き換わる問題を修正しました。 [更新内容](docs/releases/v1.2.20.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.20 の主な更新**　Windows と macOS で、画像フォルダーの表紙がファイルサイズの小さい別の画像に置き換わる問題を修正しました。Android 版では DRM なし `.azw3`（単独 KF8・ハイブリッド MOBI/KF8）のライブラリ認識、表紙抽出、外部アプリからの直接開封に対応しました。 [更新内容](docs/releases/v1.2.20.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 
@@ -43,7 +43,7 @@ https://github.com/user-attachments/assets/fd510975-c555-45ca-9d2b-286f09397135
 
 ## 機能
 
-- **幅広いローカル形式に対応**：画像フォルダー、単一画像、ZIP/CBZ、RAR/CBR、7z/CB7、PDF、EPUB、DRM なし MOBI を直接開け、GIF・アニメーション WebP・APNG の再生にも対応。
+- **幅広いローカル形式に対応**：画像フォルダー、単一画像、ZIP/CBZ、RAR/CBR、7z/CB7、PDF、EPUB、DRM なし MOBI/AZW3 を直接開け、GIF・アニメーション WebP・APNG の再生にも対応。
 - **手軽にライブラリ整理**：本棚、カテゴリー、タグ、お気に入り、しおりで作品を管理し、タイトル・タグ・紹介文から素早く検索。
 - **自在な読書スタイル**：単ページ、見開き、パノラマ、没入、自動読書に加え、見開き分割、章目次ジャンプ、明るさ・コントラストなどの画質調整に対応。
 - **続きからすぐ再開、データも安心**：読書進捗を自動保存してホームからすぐ再開。JSON バックアップの書き出し・読み込みにも対応。

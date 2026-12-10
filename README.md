@@ -19,12 +19,12 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows 和 macOS 最新版为 **1.2.20**，Android 最新版为 **1.2.19**。
+Windows、macOS 和 Android 最新版均为 **1.2.20**。
 
 | 平台 | 安装包 |
 | --- | --- |
 | Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Setup-1.2.20-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Portable-1.2.20-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.19 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.19/OmiComic-1.2.19-android.apk) |
+| Android 8.0+ | [OmiComic 1.2.20 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-android.apk) |
 | macOS · Apple Silicon（M 系列，arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-arm64.zip) |
 | macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-x64.zip) |
 
@@ -33,7 +33,7 @@ Windows 和 macOS 最新版为 **1.2.20**，Android 最新版为 **1.2.19**。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.20 更新亮点**　修复 Windows 和 macOS 上图片文件夹的优先封面因文件较大而被跳过的问题。 [本次更新](docs/releases/v1.2.20.md) · [版本记录](docs/releases/README.md)
+> **1.2.20 更新亮点**　修复 Windows 和 macOS 上图片文件夹的优先封面因文件较大而被跳过的问题；Android 版新增支持无 DRM 的 `.azw3`（含纯 KF8 及混合 MOBI/KF8）书库扫描、封面提取与外部直开。 [本次更新](docs/releases/v1.2.20.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 
@@ -43,7 +43,7 @@ https://github.com/user-attachments/assets/fd510975-c555-45ca-9d2b-286f09397135
 
 ## 功能
 
-- **全格式本地直读**：支持图片文件夹、单张图片、ZIP/CBZ、RAR/CBR、7z/CB7、PDF、EPUB、无 DRM 的 MOBI，支持 GIF、动态 WebP、APNG 原画播放。
+- **全格式本地直读**：支持图片文件夹、单张图片、ZIP/CBZ、RAR/CBR、7z/CB7、PDF、EPUB、无 DRM 的 MOBI/AZW3，支持 GIF、动态 WebP、APNG 原画播放。
 - **顺手整理书库**：通过书架、分类、标签、收藏和书签管理本地漫画，支持按名称、标签或简介快速搜索。
 - **自由切换阅读方式**：提供单页、双页、全景、沉浸和自动阅读，支持横页跨页拆分、章节目录跳转，以及亮度、对比度等画面微调。
 - **断点续读、数据可控**：自动保存阅读进度，首页一键继续阅读；支持 JSON 备份导出恢复，重装或换设备不丢记录。
