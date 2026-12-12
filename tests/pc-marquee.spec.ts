@@ -32,7 +32,10 @@ for (const view of ['directory', 'favorites']) test(`PC marquee retains offscree
   expect(await count()).toBeGreaterThan(await cards.count());
   // Shrinking the same gesture must remove rows outside the rectangle; this is
   // geometric selection, rather than permanently accumulating visited cards.
+  // Leave the autoscroll zone before restoring the first row.
+  await page.mouse.move(viewport.x + viewport.width - 180, viewport.y + viewport.height / 2);
   await scroller.evaluate(element => { element.scrollTop = 0; });
+  await expect(scroller.locator(`[data-selection-key="${first}"]`)).toBeVisible();
   await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBe(0);
   await page.mouse.move(viewport.x + viewport.width - 180, start.y + start.height - 8);
   await expect.poll(count).toBeLessThan(initial);

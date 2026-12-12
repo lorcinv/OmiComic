@@ -1,6 +1,6 @@
 import { primaryModifier } from '../platform';
 import { parseSplitIdentity } from '../../electron/shared/splitPages';
-import { directoryOrder } from "../library/directoryOrder";
+import { compareDirectoryNames, directoryOrder } from "../library/directoryOrder";
 import { cardDropAtPoint } from "../utils/cardDrag";
 import { FontSizeControl } from "../components/FontSizeControl";
 import HomeArtworkSettings from '../components/HomeArtworkSettings';
@@ -18,10 +18,10 @@ import { useContinuousLibrary } from '../hooks/useContinuousLibrary';
 import { useRememberedScroll } from '../hooks/useRememberedScroll';
 import { readViewMemory, saveViewMemory } from '../library/viewMemory';
 import { effectiveStartupPage, startupPages, type LibraryStartupPage } from '../../electron/shared/startupPage';
-import { useCoverQueue } from '../hooks/useMobileCoverQueue';
+import { mergeCovers, useCoverQueue, type CoverState as 缩略图状态 } from '../hooks/useMobileCoverQueue';
 import { useEmptyFolders } from '../hooks/useEmptyFolders';
 import BookReaderSettings from '../components/BookReaderSettings';
-import { DEFAULT_MOBILE_PREVIEW_WIDTH, FIT_MODE_OPTIONS, pageIdentity, resolvePageIndex } from '../../electron/shared/readerPreferences';
+import { DEFAULT_DESKTOP_PREVIEW_WIDTH, DEFAULT_MOBILE_PREVIEW_WIDTH, FIT_MODE_OPTIONS, pageIdentity, resolvePageIndex } from '../../electron/shared/readerPreferences';
 import { getResourceThumbnail, clearResourceThumbnailCache } from "../reader/thumbnailClient";
 import ResourcePlaceholder from "../components/ResourcePlaceholder";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -140,7 +140,6 @@ interface 历史状态 {
 }
 
 type 历史操作 = "push" | "none";
-type 缩略图加载状态 = "idle" | "loading" | "loaded" | "error";
 type 资源库视图 = "directory" | "bookshelf" | "recent" | "favorites" | "bookmarks" | "virtual-folder";
 type ReadingDisplayState = "unread" | "started" | "completed";
 type 管理视图 = "recent" | "favorites" | "bookmarks" | "virtual-folder";
@@ -170,21 +169,34 @@ interface 手机资源操作目标 {
   view: 选择视图; key: string; input: ResourceMetaInput; info: 资源信息目标 | null;
 }
 
-interface 缩略图状态 {
-  byteSize?: number;
-  itemCount?: number;
-  childFolderCount?: number;
-  folderSummary?: { folders: number; books: number; images: number; unsupported: number };
-  sourceVersion?: string;
-  retryAfter?: number;
-  status: 缩略图加载状态;
-  url: string | null;
-}
-
 interface 可阅读页数状态 {
   status: "loading" | "loaded" | "error";
   count: number | null;
   sourceVersion?: string;
+}
+
+// Desktop IPC can finish dozens of path and page-count requests between
+// paints. Keep the workers running, but commit each table at most once per frame.
+function cardMetadataBatch<T>(publish: (entries: Map<string, T>) => void) {
+  let pending = new Map<string, T>();
+  let frame: number | undefined;
+  function flush() {
+    frame = undefined;
+    const batch = pending;
+    pending = new Map();
+    publish(batch);
+  }
+  return {
+    put(key: string, value: T) {
+      pending.set(key, value);
+      if (isAndroid()) flush();
+      else frame ??= requestAnimationFrame(flush);
+    },
+    cancel() {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      pending.clear();
+    },
+  };
 }
 
 interface 卡片进度显示状态 {
@@ -373,7 +385,7 @@ const 排序方式选项: readonly GlassSelectOption<排序方式>[] = [
   { value: "time-desc", label: "修改时间降序" },
   { value: "type", label: "类型" },
 ];
-const 文件名排序器 = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+const 文件名排序器 = { compare: compareDirectoryNames };
 const 常用拼音首字母: Record<string, string> = {
   小: "x",
   春: "c",
@@ -1031,6 +1043,9 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [智能识别跨页图, 设置智能识别跨页图] = useState(默认设置.smartDetectSpreadPage);
   const [滚轮翻页, 设置滚轮翻页] = useState(默认设置.wheelPageTurn);
   const [沉浸自动隐藏延迟, 设置沉浸自动隐藏延迟] = useState<沉浸自动隐藏延迟>(默认设置.immersiveAutoHideDelay);
+  const [桌面预览行宽, 设置桌面预览行宽] = useState(DEFAULT_DESKTOP_PREVIEW_WIDTH);
+  const [桌面进度预览, 设置桌面进度预览] = useState(true);
+  const [桌面点击进度条不显示预览, 设置桌面点击进度条不显示预览] = useState(false);
   const [隐藏阅读器底部按钮, 设置隐藏阅读器底部按钮] = useState(默认设置.readerHideFooterControls);
   const [隐藏沉浸模式进度条, 设置隐藏沉浸模式进度条] = useState(默认设置.readerHideImmersiveProgress);
   const [界面语言, 设置界面语言] = useState<'zh-CN'|'en'|'ja'>('zh-CN');
@@ -1328,6 +1343,14 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     }
   }, []);
 
+  function 同步预览设置(设置: AppSettings): void {
+    设置手机显示设置(设置);
+    设置手机预览宽度(设置.mobilePreviewWidth ?? DEFAULT_MOBILE_PREVIEW_WIDTH);
+    设置桌面预览行宽(设置.desktopPreviewWidth ?? DEFAULT_DESKTOP_PREVIEW_WIDTH);
+    设置桌面进度预览(设置.desktopReaderPreviews !== false);
+    设置桌面点击进度条不显示预览(设置.desktopHidePreviewOnRailClick === true);
+  }
+
   function 应用界面设置(设置: AppSettings): void {
     设置 = { ...设置, cardScale: 规范卡片缩放(设置.cardScale), detailThumbnailScale: 规范卡片缩放(设置.detailThumbnailScale) };
     界面设置快照.current = 设置;
@@ -1335,9 +1358,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       ...current,
       readerInit: { settings: 设置, progress: 阅读进度表[current.resourceKey] ?? current.readerInit?.progress ?? null },
     } : current);
-    设置手机显示设置(设置);
+    同步预览设置(设置);
     设置手机每页数量(设置.mobilePageSize ?? 50);
-    设置手机预览宽度(设置.mobilePreviewWidth ?? DEFAULT_MOBILE_PREVIEW_WIDTH);
     设置音量键翻页(Boolean(设置.readerVolumeKeys));
     设置反转音量键(Boolean(设置.readerVolumeKeysReversed));
     应用主题设置(设置);
@@ -2917,10 +2939,18 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       const 结果 = await window.omicomic.getAppData();
       if (已取消 || !结果.ok) return;
       设置根目录列表(结果.data.library.roots);
-      if (isAndroid() && 保存序号 === 设置保存请求序号.current) {
-        const { readerVolumeKeys, readerVolumeKeysReversed, mobileReaderDoubleTapZoom } = 结果.data.settings;
-        界面设置快照.current = { ...界面设置快照.current, readerVolumeKeys, readerVolumeKeysReversed, mobileReaderDoubleTapZoom };
-        设置音量键翻页(Boolean(readerVolumeKeys));设置反转音量键(Boolean(readerVolumeKeysReversed));
+      if (保存序号 === 设置保存请求序号.current) {
+        const { readerVolumePanoramaPages, readerAutoRead, readerVolumeKeys, readerVolumeKeysReversed,
+          mobileReaderDoubleTapZoom, mobilePanoramaTapPaging, mobileReaderPreviews, mobileHidePreviewOnRailClick, mobilePreviewWidth,
+          desktopReaderPreviews, desktopHidePreviewOnRailClick, desktopPreviewWidth } = 结果.data.settings;
+        界面设置快照.current = { ...界面设置快照.current, readerVolumePanoramaPages, readerAutoRead,
+          readerVolumeKeys, readerVolumeKeysReversed, mobileReaderDoubleTapZoom, mobilePanoramaTapPaging,
+          mobileReaderPreviews, mobileHidePreviewOnRailClick, mobilePreviewWidth, desktopReaderPreviews, desktopHidePreviewOnRailClick, desktopPreviewWidth };
+        同步预览设置(界面设置快照.current);
+        if (isAndroid()) {
+          设置音量键翻页(Boolean(readerVolumeKeys));
+          设置反转音量键(Boolean(readerVolumeKeysReversed));
+        }
       }
       设置阅读进度表(结果.data.readingProgress);
       设置最近打开列表(结果.data.recentOpened);
@@ -3684,12 +3714,10 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   ]);
 
   const 封面目标 = useMemo(()=>缩略图目标项目.filter(file=>支持真实缩略图(file.type)),[缩略图目标项目]);
-  useCoverQueue(封面目标,isActive&&!资源信息目标&&!正在打开资源路径&&!backgroundPaused,(文件,结果)=>{
-    空目录.observe(文件,结果);
-    设置缩略图表(原表=>({...原表,[文件.path]:结果.ok&&结果.data.url
-      ? {status:'loaded',url:结果.data.url,itemCount:结果.data.itemCount,childFolderCount:结果.data.childFolderCount,folderSummary:结果.data.folderSummary,byteSize:结果.data.byteSize,sourceVersion:`${文件.size??''}:${文件.modifiedAt??''}`}
-      : {status:'error',url:null,itemCount:结果.ok?结果.data.itemCount:undefined,childFolderCount:结果.ok?结果.data.childFolderCount:undefined,folderSummary:结果.ok?结果.data.folderSummary:undefined,retryAfter:(!结果.ok||结果.data.retryable)?Date.now()+10_000:undefined,sourceVersion:`${文件.size??''}:${文件.modifiedAt??''}`}}));
-  },isAndroid()?2:6);
+  useCoverQueue(封面目标,isActive&&!资源信息目标&&!正在打开资源路径&&!backgroundPaused, updates => {
+    for (const { file, result } of updates) 空目录.observe(file, result);
+    设置缩略图表(previous => mergeCovers(previous, updates));
+  },isAndroid()?2:6,!isAndroid());
   useEffect(() => {
     const 本次序号 = ++路径状态请求序号.current;
     if (!isActive || backgroundPaused || (isAndroid() && 正在打开资源路径)) return;
@@ -3699,7 +3727,9 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       路径项目Map.set(文件.path, 文件);
     }
     const 路径项目 = Array.from(路径项目Map.values());
-    const 当前路径集合 = new Set(路径项目.map((文件) => 文件.path));
+    const 更新路径 = cardMetadataBatch<资源路径状态>(batch => {
+      设置资源路径状态表(previous => ({ ...previous, ...Object.fromEntries(batch) }));
+    });
 
     设置资源路径状态表((原表) => {
       const 新表: Record<string, 资源路径状态> = {};
@@ -3723,24 +3753,11 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             const 结果 = await window.omicomic.checkResourcePath({ path: 文件.path, type: 文件.type });
             if (本次序号 !== 路径状态请求序号.current) return;
             if (随机模式 && 结果.ok && (!结果.data.exists || !结果.data.readable)) 随机浏览.rejectPath(文件.path);
-            设置资源路径状态表((原表) => {
-              if (!当前路径集合.has(文件.path)) return 原表;
-              return {
-                ...原表,
-                [文件.path]: 结果.ok
-                  ? 结果.data
-                  : { path: 文件.path, exists: false, readable: false, reason: 结果.error.message },
-              };
-            });
+            更新路径.put(文件.path, 结果.ok ? 结果.data
+              : { path: 文件.path, exists: false, readable: false, reason: 结果.error.message });
           } catch {
             if (本次序号 !== 路径状态请求序号.current) return;
-            设置资源路径状态表((原表) => {
-              if (!当前路径集合.has(文件.path)) return 原表;
-              return {
-                ...原表,
-                [文件.path]: { path: 文件.path, exists: false, readable: false, reason: "资源原路径不存在或当前不可读取。" },
-              };
-            });
+            更新路径.put(文件.path, { path: 文件.path, exists: false, readable: false, reason: "资源原路径不存在或当前不可读取。" });
           }
         }
       }
@@ -3751,7 +3768,10 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     }
 
     void 检查路径批次();
-    return () => { if (路径状态请求序号.current === 本次序号) 路径状态请求序号.current += 1; };
+    return () => {
+      更新路径.cancel();
+      if (路径状态请求序号.current === 本次序号) 路径状态请求序号.current += 1;
+    };
   }, [缩略图目标项目, isActive, backgroundPaused, isAndroid() ? 正在打开资源路径 : null]);
 
   useEffect(() => {
@@ -3932,6 +3952,13 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       return 新表;
     });
 
+    const 更新页数 = cardMetadataBatch<可阅读页数状态>(batch => {
+      设置可阅读页数表(previous => {
+        const next = { ...previous };
+        for (const [key, value] of batch) if (key in previous) next[key] = value;
+        return next;
+      });
+    });
     async function 加载可阅读页数批次(): Promise<void> {
       const 待统计项目 = 可统计项目.filter((文件) => {
         const key = 获取可阅读页数Key(文件);
@@ -3960,24 +3987,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             });
             if (本次序号 !== 可阅读页数请求序号.current) return;
 
-            设置可阅读页数表((原表) => {
-              if (!(key in 原表)) return 原表;
-              return {
-                ...原表,
-                [key]: 结果.ok
-                  ? { status: "loaded", count: 结果.data, sourceVersion: `${文件.size ?? ''}:${文件.modifiedAt ?? ''}` }
-                  : { status: "error", count: null },
-              };
-            });
+            更新页数.put(key, 结果.ok
+              ? { status: "loaded", count: 结果.data, sourceVersion: `${文件.size ?? ''}:${文件.modifiedAt ?? ''}` }
+              : { status: "error", count: null });
           } catch {
             if (本次序号 !== 可阅读页数请求序号.current) return;
-            设置可阅读页数表((原表) => {
-              if (!(key in 原表)) return 原表;
-              return {
-                ...原表,
-                [key]: { status: "error", count: null },
-              };
-            });
+            更新页数.put(key, { status: "error", count: null });
           }
         }
       }
@@ -3988,7 +4003,10 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     }
 
     void 加载可阅读页数批次();
-    return () => { if (可阅读页数请求序号.current === 本次序号) 可阅读页数请求序号.current += 1; };
+    return () => {
+      更新页数.cancel();
+      if (可阅读页数请求序号.current === 本次序号) 可阅读页数请求序号.current += 1;
+    };
   }, [缩略图目标项目, isActive, backgroundPaused, isAndroid() ? 正在打开资源路径 : null]);
 
   useEffect(() => {
@@ -7597,7 +7615,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   <em>{Math.round(进度百分比)}%</em>
                 </div>
                 <span className="resource-detail-progress-track" aria-hidden="true">
-                  <span style={{ width: `${进度百分比}%` }} />
+                  <span className={`resource-detail-progress-fill${进度百分比 >= 100 ? " is-completed" : ""}`} style={{ width: `${进度百分比}%` }} />
                 </span>
               </div>
               <div className="resource-detail-primary-actions">
@@ -9626,6 +9644,22 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     />
                     <span>{t("默认进入沉浸模式")}</span>
                   </label>
+                  {!手机布局 && <label className="settings-toggle">
+                    <input type="checkbox" checked={桌面进度预览} onChange={event => 保存界面设置({ desktopReaderPreviews: event.target.checked })} />
+                    <span>{t("拖动进度时显示页面预览")}</span>
+                  </label>}
+                  {!手机布局 && <label className="settings-toggle">
+                    <input type="checkbox" checked={桌面点击进度条不显示预览} disabled={!桌面进度预览} onChange={event => 保存界面设置({ desktopHidePreviewOnRailClick: event.target.checked })} />
+                    <span>{t("点击进度条时不显示页面预览")}</span>
+                  </label>}
+                  {!手机布局 && <label className="settings-row book-reader-slider">
+                    <span>{t("缩略预览行宽")}</span>
+                    <span>
+                      <input type="range" aria-label={t("缩略预览行宽")} min={64} max={180} step={8} value={桌面预览行宽}
+                        onChange={event => 保存界面设置({ desktopPreviewWidth: Number(event.target.value) })} />
+                      <output>{桌面预览行宽} px</output>
+                    </span>
+                  </label>}
                   {isAndroid() && <div className="mobile-volume-settings">
                     <label className="settings-toggle"><input type="checkbox" checked={音量键翻页} onChange={event => { 设置音量键翻页(event.target.checked); 保存界面设置({ readerVolumeKeys: event.target.checked }); }} /><span>{t("音量键翻页")}</span></label>
                     <p>{t("阅读时，音量＋上一页、音量－下一页。退出阅读后恢复调节音量。")}</p>

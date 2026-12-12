@@ -1,3 +1,4 @@
+import { queuePagePreview, readDesktopPreview } from '../reader/pagePreviewQueue';
 import { t, tr } from '../i18n';
 import { useEffect, useRef, useState } from "react";
 import { isAndroid, singleTapNavigation } from "../platform";
@@ -16,43 +17,6 @@ interface 资源详情缩略图Props {
   eager?: boolean;
   nativeImage?: string | null;
   documentSource?: DocumentSource;
-}
-
-interface 资源详情缩略图加载任务 {
-  cancelled: () => boolean;
-  priority:()=>number;
-  run: () => Promise<void>;
-}
-
-const 资源详情缩略图加载队列: 资源详情缩略图加载任务[] = [];
-const 资源详情缩略图最大并发数 = 2;
-let 资源详情缩略图加载中数量 = 0;
-
-function 推进资源详情缩略图加载队列(): void {
-  资源详情缩略图加载队列.sort((a,b)=>a.priority()-b.priority());
-  while (资源详情缩略图加载中数量 < 资源详情缩略图最大并发数 && 资源详情缩略图加载队列.length > 0) {
-    const 任务 = 资源详情缩略图加载队列.shift();
-    if (!任务 || 任务.cancelled()) continue;
-    资源详情缩略图加载中数量 += 1;
-    void 任务.run()
-      .catch(() => undefined)
-      .finally(() => {
-        资源详情缩略图加载中数量 -= 1;
-        推进资源详情缩略图加载队列();
-      });
-  }
-}
-
-function 调度资源详情缩略图加载(run: () => Promise<void>,priority:()=>number): () => void {
-  let 已取消 = false;
-  const 任务 = { cancelled: () => 已取消, run, priority };
-  资源详情缩略图加载队列.push(任务);
-  queueMicrotask(推进资源详情缩略图加载队列);
-  return () => {
-    已取消 = true;
-    const 索引 = 资源详情缩略图加载队列.indexOf(任务);
-    if (索引 >= 0) 资源详情缩略图加载队列.splice(索引, 1);
-  };
 }
 
 export default function 资源详情缩略图({ page, selected, selectable = true, onSelect, onOpen, previewPriority, eager = false, nativeImage, documentSource }: 资源详情缩略图Props) {
@@ -77,18 +41,8 @@ export default function 资源详情缩略图({ page, selected, selectable = tru
       if (已开始) return;
       已开始 = true;
       设置状态({ status: "loading", url: null });
-      if (documentSource && (page.type === 'pdf-page' || page.type === 'epub-chapter')) {
-        const controller = new AbortController();
-        const cancelQueue=调度资源详情缩略图加载(async()=>{
-          try{
-            const url=await documentSource.readPreview(page.index,controller.signal);
-            if(!已取消&&!controller.signal.aborted){已完成=true;设置状态({status:'loaded',url});}
-          }catch{if(!已取消&&!controller.signal.aborted)设置状态({status:'error',url:null});}
-        },()=>优先级.current);
-        取消排队 = () => {cancelQueue();controller.abort();};
-        return;
-      }
-      if (手机模式) {
+      const documentPage = documentSource && (page.type === 'pdf-page' || page.type === 'epub-chapter');
+      if (手机模式 && !documentPage) {
         const 请求 = requestMobilePagePreview(page, 优先级.current);
         手机请求.current = 请求;
         取消排队 = () => { 请求.cancel(); if (手机请求.current === 请求) 手机请求.current = undefined; };
@@ -99,24 +53,19 @@ export default function 资源详情缩略图({ page, selected, selectable = tru
         });
         return;
       }
-      取消排队 = 调度资源详情缩略图加载(async () => {
-        if (已取消) return;
+      取消排队 = queuePagePreview(async signal => {
         try {
-          const 结果 = await window.omicomic.getPageImage({
-            sourcePath: page.sourcePath,
-            virtualPath: page.virtualPath,
-            archiveInnerPath: page.archiveInnerPath,
-            type: page.type,
-            preview: true,
-          });
-          if (已取消) return;
-          设置状态(结果.ok && 结果.data.url
-            ? { status: "loaded", url: 结果.data.url }
-            : { status: "error", url: null });
+          const url = documentPage
+            ? await documentSource.readPreview(page.index, signal)
+            : await readDesktopPreview(page, signal);
+          if (!signal.aborted) {
+            已完成 = true;
+            设置状态({ status: "loaded", url });
+          }
         } catch {
-          if (!已取消) 设置状态({ status: "error", url: null });
+          if (!signal.aborted) 设置状态({ status: "error", url: null });
         }
-      },()=>优先级.current);
+      }, () => 优先级.current);
     }
 
     if (eager || typeof IntersectionObserver !== "function") {

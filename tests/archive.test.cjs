@@ -27,6 +27,151 @@ function zip(entries) {
 async function temp(t) { const dir=await fs.mkdtemp(path.join(os.tmpdir(),'omicomic-archive-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));return dir; }
 async function fixture(t,name,entries) { const dir=await temp(t);const p=path.join(dir,name);await fs.writeFile(p,zip(entries));return p; }
 const hasCode = code => error => error.code === code;
+test('top-level STORE reads exact bytes through short positioned reads and reuses a validated offset', async t => {
+  const data = Buffer.alloc(256 * 1024 + 19, 137), name = '章/001.jpg';
+  const file = await fixture(t,'short.zip',[{name,data}]);
+  await archive.读取压缩包图片列表(file);
+  const open = fs.open, positions = [], opened = [];
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    if (args[0] !== file) return handle;
+    opened.push(handle);
+    const read = handle.read.bind(handle);
+    handle.read = (buf, offset, length, position) => {
+      positions.push(position);
+      return read(buf, offset, Math.min(length, position < 30 ? 7 : 4093), position);
+    };
+    return handle;
+  });
+  const before = archive.archiveMetrics.storedReads;
+  for (let i=0;i<2;i++) assert.deepEqual(await archive.读取压缩包单张图片(file,name),data);
+  assert.equal(archive.archiveMetrics.storedReads-before,2);
+  assert.equal(opened.length,1);
+  assert.equal(positions.filter(n=>n===0).length,1);
+  assert.ok(positions.length>100);
+  const replacement = Buffer.from('new image');
+  await fs.writeFile(file,zip([{name:'0.png'},{name,data:replacement}]));
+  assert.deepEqual(await archive.读取压缩包单张图片(file,name),replacement);
+  assert.equal(opened[0].fd,-1);
+  archive.closeStoredZipHandles();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(opened.at(-1).fd,-1);
+});
+
+test('STORE closes an idle handle and falls back to incremental CRC when zlib lacks crc32', async t => {
+  const zlib = require('node:zlib'), {zipCrc32} = require('../dist-electron/services/storedZipReader');
+  const original=zlib.crc32;
+  try {
+    zlib.crc32=undefined;
+    assert.equal(zipCrc32(Buffer.from('56789'),zipCrc32(Buffer.from('1234'))),0xcbf43926);
+  } finally { zlib.crc32=original; }
+  const file=await fixture(t,'idle.zip',[{name:'a.png'}]);
+  await archive.读取压缩包图片列表(file);
+  const open=fs.open;
+  let current;
+  t.mock.method(fs,'open',async (...args)=>current=await open(...args));
+  t.mock.timers.enable({apis:['setTimeout']});
+  await archive.读取压缩包单张图片(file,'a.png');
+  t.mock.timers.tick(29999);
+  assert.notEqual(current.fd,-1);
+  t.mock.timers.tick(1);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(current.fd,-1);
+});
+
+test('STORE rejects changed archives, a damaged payload, and invalid local headers', async t => {
+  const name='a.jpg', entries=[{name}];
+  for(const offset of [0,30,36,28]) {
+    const file=await fixture(t,'broken.zip',entries);
+    const bytes=zip(entries);
+    if (offset===28) bytes.writeUInt16LE(65535,28); else bytes[offset]^=1;
+    await fs.writeFile(file,bytes);
+    await assert.rejects(archive.读取压缩包单张图片(file,name),hasCode('ARCHIVE_READ_FAILED'));
+  }
+  const file=await fixture(t,'changed.zip',entries);
+  await archive.读取压缩包图片列表(file);
+  const open=fs.open;
+  t.mock.method(fs,'open',async (...args)=>{
+    const handle=await open(...args), read=handle.read.bind(handle);
+    if(args[0]===file) handle.read=async (...args)=>{
+      const result=await read(...args);
+      if(args[3]===35) await fs.appendFile(file,'!');
+      return result;
+    };
+    return handle;
+  });
+  await assert.rejects(archive.读取压缩包单张图片(file,name),hasCode('ARCHIVE_READ_FAILED'));
+});
+
+test('STORE accepts zero-byte CRC and rejects payloads crossing the central directory',async t=>{
+  const name='a.jpg';
+  const empty=await fixture(t,'empty.zip',[{name,data:Buffer.alloc(0)}]);
+  assert.deepEqual(await archive.读取压缩包单张图片(empty,name),Buffer.alloc(0));
+  // A well-formed local extra field consumes the four bytes of the real payload.
+  // Without a directory bound, reading the central signature would pass the CRC.
+  const bytes=zip([{name,data:Buffer.from([0xfe,0xca,0,0])}]);
+  const central=30+Buffer.byteLength(name)+4;
+  bytes.writeUInt16LE(4,28);
+  for (const at of [14,central+16]) bytes.writeUInt32LE(crc32(bytes.subarray(central,central+4)),at);
+  const file=await fixture(t,'overlap.zip',[]);
+  await fs.writeFile(file,bytes);
+  await assert.rejects(archive.读取压缩包单张图片(file,name),hasCode('ARCHIVE_READ_FAILED'));
+});
+
+test('DEFLATE, ZIP64 version, nested and encrypted entries stay outside direct STORE',async t=>{
+  const before=archive.archiveMetrics.storedReads;
+  const data=Buffer.from('verified');
+  const deflated=await fixture(t,'deflated.zip',[{name:'a.jpg',deflate:true,data}]);
+  assert.deepEqual(await archive.读取压缩包单张图片(deflated,'a.jpg'),data);
+  const nested=await fixture(t,'outer.zip',[{name:'nested.zip',data:zip([{name:'a.jpg',data}])}]);
+  const [entry]=await archive.读取压缩包图片列表(nested);
+  assert.deepEqual(await archive.读取压缩包单张图片(nested,entry.virtualPath),data);
+  const version=zip([{name:'a.jpg',data}]);
+  version.writeUInt16LE(45,4); version.writeUInt16LE(45,35+data.length+6);
+  const file=await fixture(t,'version.zip',[]);
+  await fs.writeFile(file,version);
+  assert.deepEqual(await archive.读取压缩包单张图片(file,'a.jpg'),data);
+  const encrypted=await fixture(t,'encrypted.zip',[{name:'a.jpg',encrypted:true}]);
+  await assert.rejects(archive.读取压缩包单张图片(encrypted,'a.jpg'),hasCode('ARCHIVE_ENCRYPTED'));
+  assert.equal(archive.archiveMetrics.storedReads,before);
+});
+
+test('body and preview borrow the same verified STORE buffer in either order', async t=>{
+  const {prepareDesktopImage,readCachedDesktopArchiveBytes}=require('../dist-electron/services/desktopImageService');
+  const {statSignature}=require('../dist-electron/services/storedZipReader');
+  const file=await fixture(t,'shared.zip',[{name:'a.jpg'},{name:'b.jpg'}]);
+  const stamp=statSignature(await fs.stat(file)), before=archive.archiveMetrics.zipReads;
+  for(const name of ['a.jpg','b.jpg']){
+    let pixels;
+    const page={innerPath:name,load:(signal,priority)=>archive.读取压缩包单张图片(file,name,undefined,priority,false,signal)};
+    const preview=()=>readCachedDesktopArchiveBytes(file,'image/jpeg',stamp,page);
+    const body=()=>prepareDesktopImage(file,'image/jpeg',bytes=>{pixels=bytes;return null;},page);
+    if(name==='a.jpg'){const image=await preview();await body();assert.equal(image,pixels);}
+    else {await body();assert.equal(await preview(),pixels);}
+  }
+  assert.equal(archive.archiveMetrics.zipReads-before,2);
+});
+test('cached single-page reads skip catalog copies and public entries do not alias the cache',async t=>{
+ const entries=Array.from({length:67},(_,i)=>({name:i+'.png',data:Buffer.from(String(i))}));
+ const file=await fixture(t,'cached.cbz',entries);
+ const listing=await archive.读取压缩包图片列表(file),covers=await archive.读取压缩包封面列表(file);
+ listing[1].virtualPath='changed';covers[0].size=Number.MAX_SAFE_INTEGER;
+ const original=Array.prototype.map;
+ let copies=0;
+ Array.prototype.map=function(...args){
+  if(this.length===entries.length&&this[0]?.virtualPath==='0.png')copies++;
+  return original.apply(this,args);
+ };
+ try{
+  for(const name of ['0.png','1.png','66.png'])assert.equal((await archive.读取压缩包单张图片(file,name)).toString(),name.split('.')[0]);
+  assert.equal(copies,0);
+ }finally{Array.prototype.map=original;}
+ assert.equal((await archive.读取压缩包图片列表(file))[1].virtualPath,'1.png');
+ const outer=await fixture(t,'outer.cbz',[{name:'child.cbz',data:zip(entries)}]);
+ const [page]=await archive.读取压缩包图片列表(outer);
+ page.archiveChain[0]='changed.cbz';
+ assert.equal((await archive.读取压缩包单张图片(outer,page.virtualPath)).toString(),'0');
+});
 test('ZIP/CBZ naturally sorted, nested Unicode, exact bytes', async t => {
  const p=await fixture(t,'comic.cbz',[{name:'章/10.jpg'},{name:'章/2.jpg'},{name:'README.txt'}]);
  assert.deepEqual((await archive.读取压缩包图片列表(p)).map(e=>e.virtualPath),['章/2.jpg','章/10.jpg']);
@@ -81,6 +226,31 @@ test('trailing underscore pages stay in order in desktop folders, CBZ and nested
  }
 });
 
+test('desktop folder, CBZ and nested ZIP agree on separated sections and calibrated scans', async t => {
+ const { listDirectoryImages } = require('../dist-electron/services/directoryService.js');
+ const { sortReaderPages } = require('../dist-electron/shared/readerPreferences.js');
+ const cases = require('./helpers/pageOrderCases.cjs');
+ const folder = await temp(t);
+ for (const name of [...cases.reported].reverse()) await fs.writeFile(path.join(folder, name), name);
+ const files = await listDirectoryImages(folder, { authorizedRoot: folder });
+ const rows = files.map((name, index) => ({ name, index, type: 'folder-image', sourcePath: path.join(folder, name) }));
+ assert.deepEqual(sortReaderPages(rows, 'name-asc').map(page => page.name), cases.reported);
+
+ for (const [label, expected] of Object.entries(cases)) {
+   const entries = [...expected].reverse().map(name => ({ name, data: Buffer.from(name) }));
+   for (const nested of [false, true]) {
+     const file = nested ? await fixture(t, label + '.zip', [{ name: 'part.zip', data: zip(entries) }])
+       : await fixture(t, label + '.cbz', entries);
+     // Resolve cold, before the full index can supply the answer.
+     const [cover] = await archive.读取压缩包封面列表(file);
+     const pages = await archive.读取压缩包图片列表(file);
+     assert.deepEqual(pages.map(page => page.archiveChain?.at(-1) ?? page.virtualPath), expected, label);
+     assert.equal(cover.virtualPath, pages[0].virtualPath);
+     assert.equal((await archive.读取压缩包单张图片(file, cover.virtualPath)).toString(), expected[0]);
+   }
+ }
+});
+
 test('nested ZIP/ZIP and ZIP/RAR pages retain exact names, bytes, and natural page order', async t => {
  const inner=zip([{name:'页10.png',data:Buffer.from('ten')},{name:'页2.png',data:Buffer.from('two')}]);
  const p=await fixture(t,'nested.zip',[{name:'卷 [1].zip',data:inner},{name:'卷2.rar',data:rar([{name:'1.jpg',data:Buffer.from('rar inner')}])}]);
@@ -108,6 +278,46 @@ test('nested archives reject corrupt containers, unsafe names and excessive dept
  let nested=zip([{name:'1.png'}]);for(let n=0;n<4;n++)nested=zip([{name:`level-${n}.zip`,data:nested}]);
  const dir=await temp(t),p=path.join(dir,'too-deep.zip');await fs.writeFile(p,nested);
  await assert.rejects(archive.读取压缩包图片列表(p),hasCode('ARCHIVE_LIMIT_EXCEEDED'));
+});
+
+test('recursive STORE ZIP/CBZ bypasses only the staging limit, including cold covers', async t => {
+ const { nestedArchiveMetrics } = require('../dist-electron/services/nestedArchiveCache');
+ const data=Buffer.from('page'), inner=zip([{name:'01.jpg',data}]);
+ const file=await fixture(t,'outer.zip',[{name:'book.cbz',data:zip([{name:'ch.zip',data:inner}])}]);
+ const before={...nestedArchiveMetrics}, limit=ARCHIVE_LIMITS.nestedBytes;
+ assert.equal(limit,512*1024**2);
+ // Exercise the actual boundary without reserving half a GiB on non-sparse filesystems.
+ ARCHIVE_LIMITS.nestedBytes=inner.length-1;
+ try {
+   const [cover]=await archive.读取压缩包封面列表(file);
+   assert.deepEqual(cover.archiveChain,['book.cbz','ch.zip','01.jpg']);
+   assert.deepEqual(await archive.读取压缩包单张图片(file,cover.virtualPath,1024,'background',true),data);
+   assert.deepEqual(await archive.读取压缩包图片列表(file),[cover]);
+   assert.deepEqual(await archive.读取压缩包单张图片(file,cover.virtualPath),data);
+   assert.equal(nestedArchiveMetrics.queued,before.queued);
+   assert.equal(nestedArchiveMetrics.extractions,before.extractions);
+ } finally { ARCHIVE_LIMITS.nestedBytes=limit; }
+});
+
+test('DEFLATE over 512 MiB is rejected before queuing any nested extraction', async t => {
+ const { nestedArchiveMetrics } = require('../dist-electron/services/nestedArchiveCache');
+ // Keep the declared expansion ratio below the separate bomb guard.
+ const data=require('node:crypto').randomBytes(600*1024);
+ const file=await fixture(t,'outer.zip',[{name:'big.zip',data,deflate:true,declaredSize:512*1024**2+1}]);
+ const before=nestedArchiveMetrics.queued;
+ for(const list of [archive.读取压缩包封面列表,archive.读取压缩包图片列表]){
+   await assert.rejects(list(file),err=>err.code==='ARCHIVE_LIMIT_EXCEEDED' && /512 MiB/.test(err.message));
+ }
+ assert.equal(nestedArchiveMetrics.queued,before);
+});
+
+test('stored child cannot overlap the parent central directory', async t => {
+ const bytes=zip([{name:'ch.zip',data:zip([{name:'01.jpg'}])}]);
+ const central=bytes.readUInt32LE(bytes.length-6);
+ for (const pos of [18,22,central+20,central+24]) bytes.writeUInt32LE(bytes.readUInt32LE(pos)+1,pos);
+ const file=path.join(await temp(t),'overlap.zip');
+ await fs.writeFile(file,bytes);
+ await assert.rejects(archive.读取压缩包图片列表(file),hasCode('ARCHIVE_READ_FAILED'));
 });
 
 test('nested covers open stored ZIP ranges and stage only a deflated child', async t => {
@@ -273,9 +483,15 @@ test('7z 32 MiB stored page and high-compression bomb refusal', async t => {
  const bomb=path.join(dir,'ratio.7z');await exec(path7za,['a','-t7z','-mx=1',bomb,page]);await assert.rejects(archive.读取压缩包图片列表(bomb),hasCode('ARCHIVE_LIMIT_EXCEEDED'));
  t.diagnostic(`1 entry; ${data.length} output bytes; stored ${(await fs.stat(normal)).size} bytes; bomb ${(await fs.stat(bomb)).size} bytes rejected`);
 });
-test('7z literal wildcard selector does not read other pages', {skip:process.platform==='win32'}, async t => {
- const dir=await temp(t);await fs.writeFile(path.join(dir,'a*.jpg'),'literal');await fs.writeFile(path.join(dir,'abc.jpg'),'other');const p=path.join(dir,'wild.7z');
- await exec(path7za,['a','-t7z',p,'a*.jpg','abc.jpg'],{cwd:dir});assert.equal((await archive.读取压缩包单张图片(p,'a*.jpg')).toString(),'literal');
+test('7z literal wildcard selector does not read other pages', async t => {
+ const dir=await temp(t),p=path.join(dir,'wild.7z');
+ // Stream the literal member name directly into 7z. Windows forbids '*' on disk.
+ await fs.writeFile(path.join(dir,'abc.jpg'),'other');
+ await exec(path7za,['a','-t7z',p,'abc.jpg'],{cwd:dir});
+ const adding=exec(path7za,['a','-t7z',p,'-sia*.jpg'],{cwd:dir});
+ adding.child.stdin.end('literal');
+ await adding;
+ assert.equal((await archive.读取压缩包单张图片(p,'a*.jpg')).toString(),'literal');
 });
 test('metadata cache invalidates after archive replacement; parallel reads stay correct', async t => {
  const p=await fixture(t,'cache.cbz',[{name:'old.jpg'}]);assert.equal((await archive.读取压缩包图片列表(p))[0].virtualPath,'old.jpg');

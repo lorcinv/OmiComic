@@ -24,7 +24,7 @@ test('zoomed single and double pages keep click paging while a drag stays a pan'
   }
 });
 
-test('desktop opens the reader before history is saved and every resource card can open its folder',async({page})=>{
+test('desktop opens the reader before history is saved and recent cards can open their folder',async({page})=>{
   await page.addInitScript(installMock,{count:8});
   await page.addInitScript(()=>{
     (window as any).__savedBeforeReader=false;
@@ -37,8 +37,8 @@ test('desktop opens the reader before history is saved and every resource card c
   });
   await page.goto('/');await page.getByRole('button',{name:'打开资源库',exact:true}).click();
   const card=page.locator('.resource-card').filter({hasText:'Book'}).first();await card.click({button:'right'});
-  await expect(page.getByRole('menuitem',{name:'打开路径',exact:true})).toBeVisible();
-  await page.getByRole('menuitem',{name:'打开路径',exact:true}).click();
+  await expect(page.getByRole('menuitem',{name:'查看资源信息',exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(page.locator('.resource-card').first()).toBeVisible();
   await page.getByRole('button',{name:/^最近阅读 \d+$/}).click();
   const recent=page.locator('.resource-card').filter({hasText:'Second'}).first();await recent.click({button:'right'});

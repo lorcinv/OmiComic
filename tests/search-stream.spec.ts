@@ -68,7 +68,7 @@ for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'PC'} pins strea
   }
   await page.getByRole('switch', { name: '随机阅读', exact: true }).click();
   if (mobile) {
-    await page.getByRole('button', { name: '关闭显示选项', exact: true }).click();
+    await page.locator('.mobile-sheet-overlay').last().dispatchEvent('click');
     await page.getByRole('button', { name: '搜索', exact: true }).click();
     await input.fill('Hit');
   }

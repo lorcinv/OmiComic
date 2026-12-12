@@ -106,9 +106,9 @@ for (const mobile of [false, true]) test.describe(mobile ? 'Android search sessi
     await expect(page.locator('.reader-layout')).toBeVisible();
     await back(page); await expect(input).toHaveValue('Target');
     await input.fill('Artists');
-    await expect(page.locator('.resource-card')).toHaveCount(2); // own folder + file path; never Volumes/Series
+    await expect(page.locator('.resource-card')).toHaveCount(1); // Descendants do not match on a parent directory's name.
     await expect(page.locator('.resource-card').first()).toContainText('Artists');
-    await expect(page.locator('.resource-card').last()).toContainText('Target JK');
+    await expect(page.locator('.resource-card').filter({hasText:'Target JK'})).toHaveCount(0);
     await input.fill('Volumes');
     await expect(page.locator('.resource-card').filter({hasText:/^Volumes/})).toHaveCount(1);
   });
@@ -151,7 +151,7 @@ for (const mobile of [false, true]) test.describe(mobile ? 'Android search sessi
     test('random shares the base catalog and the mobile redraw stays readable text', async ({ page }) => {
       await setup(page, true); await page.getByRole('button', { name: '显示选项', exact: true }).click();
       await page.getByRole('switch', { name: '随机阅读', exact: true }).click();
-      await page.getByRole('button', { name: '关闭显示选项', exact: true }).click();
+      await page.locator('.mobile-sheet-overlay').last().dispatchEvent('click');
       const button = page.getByRole('button', { name: '重随机', exact: true }); await expect(button).toBeEnabled();
       await expect(button).toHaveText('重随机'); await expect(button.locator('svg')).toHaveCount(0);
       await expect.poll(() => page.evaluate(() => (window as any).__regression.scans)).toBe(1);

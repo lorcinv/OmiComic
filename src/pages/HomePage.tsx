@@ -223,7 +223,7 @@ export default function HomePage({ onBrowse, onSettings, onOpenReader, refreshTo
                       {book.thumbnail ? <img src={book.thumbnail} alt="" onError={() => setBooks(items => items.map(item => item.resourceKey === book.resourceKey ? { ...item, thumbnail: null } : item))} /> : <div className="omi-home__cover-placeholder" aria-hidden="true"><ResourcePlaceholder type={book.sourceType} /></div>}
                       {(!mobile || heldBook === book.resourceKey) && <span className="omi-home__cover-action">{!mobile && opening === book.resourceKey ? t("正在打开…") : t("继续阅读")}<Arrow /></span>}
                     </div>
-                    <span className="omi-home__progress-track" aria-hidden="true"><span style={{ width: `${progress}%`, minWidth: progress > 0 ? 'max(2px, calc(2.05px / var(--omi-home-scale, 1)))' : 0 }} /></span>
+                    <span className={`omi-home__progress-track${progress >= 100 ? ' is-completed' : ''}`} aria-hidden="true"><span style={{ width: `${progress}%`, minWidth: progress > 0 ? 'max(2px, calc(2.05px / var(--omi-home-scale, 1)))' : 0 }} /></span>
                     <span className="omi-home__book-title" title={mobile ? undefined : book.title}>{book.title}</span>
                     {mobile && <span className="omi-home__book-format">{book.sourceType === 'epub' || book.sourceType === 'mobi' || book.sourceType === 'pdf' ? book.sourceType.toUpperCase() : t('漫画')}</span>}
                     <span className="omi-home__book-progress">{total ? `${page} / ${total}${unit === '页' ? '' : ` ${t(unit)}`}` : t("打开阅读")}<span>{total ? `${percent}%` : ""}</span></span>

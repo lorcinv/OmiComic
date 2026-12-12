@@ -19,21 +19,21 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows、macOS 和 Android 最新版均为 **1.2.20**。
+Windows、macOS 和 Android 最新版均为 **1.2.21**。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Setup-1.2.20-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Portable-1.2.20-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.20 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-android.apk) |
-| macOS · Apple Silicon（M 系列，arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-arm64.zip) |
-| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-x64.zip) |
+| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-Setup-1.2.21-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-Portable-1.2.21-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.21 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-android.apk) |
+| macOS · Apple Silicon（M 系列，arm64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-mac-arm64.zip) |
+| macOS · Intel（x64） | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-mac-x64.zip) |
 
 - **Windows**：安装版运行 EXE 按提示安装；免安装版完整解压后运行 `OmiComic.exe`。
 - **Android**：安装 APK，可直接覆盖升级。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.20 更新亮点**　修复 Windows 和 macOS 上图片文件夹的优先封面因文件较大而被跳过的问题；Android 版新增支持无 DRM 的 `.azw3`（含纯 KF8 及混合 MOBI/KF8）书库扫描、封面提取与外部直开。 [本次更新](docs/releases/v1.2.20.md) · [版本记录](docs/releases/README.md)
+> **1.2.21 更新亮点**　高清漫画打开更快，桌面端新增可拖动的页面预览条，Android 端滑动侧栏和跳页更流畅。各平台统一按 Windows 默认顺序排序，支持直读超过 512 MiB 的未二次压缩 ZIP 或 CBZ 分卷。 [本次更新](docs/releases/v1.2.21.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

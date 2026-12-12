@@ -367,6 +367,8 @@ contextBridge.exposeInMainWorld("omicomic", {
   getAppInfo: (): Promise<应用信息> => ipcRenderer.invoke("应用:获取信息"),
   getAppData: (): Promise<操作结果<OmiComicAppData>> =>
     ipcRenderer.invoke("数据:获取应用数据"),
+  getReaderInit: (resourceKey: string): Promise<操作结果<{ settings: AppSettings; progress: ReadingProgress | null }>> =>
+    ipcRenderer.invoke("数据:获取阅读初始化", resourceKey),
   getHomeArtwork: () => ipcRenderer.invoke('主界面:获取图案'),
   openResourceDirectory: (input: {sourcePath:string;sourceType:资源类型}) => ipcRenderer.invoke('外部文件:浏览目录',input),
   exportDataBackup: () => ipcRenderer.invoke('数据备份:导出'),
@@ -495,6 +497,7 @@ contextBridge.exposeInMainWorld("omicomic", {
   getPageImage: (输入: 获取页面图片输入): Promise<操作结果<页面图片结果>> =>
     ipcRenderer.invoke("阅读:获取页面图片", 输入),
   cancelPageImage: (id: number): void => ipcRenderer.send("阅读:取消页面图片", id),
+  setReaderDecoding: (busy: boolean): void => ipcRenderer.send("阅读:正文解码", busy),
   getBookmarkPagePreview: (输入: 书签页预览输入): Promise<操作结果<书签页预览结果>> =>
     ipcRenderer.invoke("书签:获取页面预览", 输入),
   getThumbnail: (输入: 缩略图输入): Promise<操作结果<缩略图结果>> =>

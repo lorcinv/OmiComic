@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import ReaderOutlineSidebar from '../src/components/ReaderOutlineSidebar';
 import type { DocumentSource } from '../src/reader/documentSource';
@@ -176,5 +176,97 @@ describe('reader outline', () => {
     expect(dialog.queryAllByRole('button')).toHaveLength(0);
     expect(await dialog.findByRole('button', { name: '序章 第 2 页' })).toBeTruthy();
     expect(dialog.getAllByRole('button')).toHaveLength(1);
+  });
+});
+
+describe('outline preview budget', () => {
+  const props = { currentPage: 0, onJump: vi.fn(), onClose: vi.fn(), mobile: false };
+
+  it('waits for visibility and cancels an obsolete chapter preview before caching a retry', async () => {
+    const original = globalThis.IntersectionObserver;
+    const changes = new Map<Element, (visible: boolean) => void>();
+    class Observer {
+      constructor(private callback: IntersectionObserverCallback, options: IntersectionObserverInit) {
+        expect(options.rootMargin).toBe('160px');
+      }
+      observe(target: Element) {
+        changes.set(target, isIntersecting => this.callback([{ target, isIntersecting } as IntersectionObserverEntry], this as any));
+      }
+      disconnect() {}
+    }
+    const getPageImage = vi.fn().mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue({ ok: true, data: { url: 'data:image/png;base64,AA' } });
+    const cancelPageImage = vi.fn();
+    window.omicomic = { getPageImage, cancelPageImage } as any;
+    globalThis.IntersectionObserver = Observer as any;
+    try {
+      const resource = book(['第01话-001.jpg', '第01话-002.jpg', '第02话-001.jpg'], 'folder');
+      resource.pages[2].sourcePath = '/lazy/chapter2.jpg';
+      const open = () => render(<ReaderOutlineSidebar {...props} resource={resource}/>);
+      const visible = async (value: boolean) => {
+        const button = screen.getByRole('button', { name: '第02话 第 3 页' });
+        const thumb = button.querySelector('.reader-outline-thumb')!;
+        expect(thumb.getAttribute('aria-hidden')).toBe('true');
+        expect(thumb.textContent).toBe('');
+        await act(async () => changes.get(thumb)!(value));
+      };
+      const view = open();
+      expect(getPageImage).not.toHaveBeenCalled();
+      await visible(true);
+      expect(getPageImage).toHaveBeenCalledWith(expect.objectContaining({ preview: true, sourcePath: '/lazy/chapter2.jpg' }));
+      await visible(false);
+      expect(cancelPageImage).toHaveBeenCalledWith(getPageImage.mock.calls[0][0].readerRequestId);
+      await visible(true);
+      expect(screen.getByRole('button', { name: '第02话 第 3 页' }).querySelector('img')?.alt).toBe('');
+      view.unmount();
+      const cached = open();
+      await visible(true);
+      expect(getPageImage).toHaveBeenCalledTimes(2);
+      cached.unmount();
+      resource.pages[2].modifiedAt = 2;
+      open();
+      await visible(true);
+      expect(getPageImage).toHaveBeenCalledTimes(3);
+    } finally { globalThis.IntersectionObserver = original; }
+  });
+
+  it.each([false, true])('centres a long list, bounds reads and cancels on scroll and close (mobile %s)', async mobile => {
+    const resource = book(Array.from({length: 4000}, (_, i) => i + '.jpg'), 'folder');
+    resource.pages.forEach(page => { page.sourcePath = '/long/' + page.name; });
+    const getPageImage = vi.fn(() => new Promise(() => {})), cancelPageImage = vi.fn();
+    window.omicomic = { getPageImage, cancelPageImage } as any;
+    const view = render(<ReaderOutlineSidebar {...props} resource={resource} mobile={mobile} currentPage={2500}/>);
+    const scroller = document.querySelector<HTMLElement>(mobile ? '.mobile-sheet-content' : '.reader-sidebar-content')!;
+    expect(scroller.scrollTop).toBeGreaterThan(100000);
+    expect(screen.getAllByRole('button').length).toBeLessThan(30);
+    expect(screen.getByRole('button', { name: '2501 2501' }).getAttribute('aria-current')).toBe('page');
+    await waitFor(() => expect(getPageImage).toHaveBeenCalledTimes(2));
+    expect(getPageImage.mock.calls[0][0]).toMatchObject({ sourcePath: '/long/2500.jpg', preview: true });
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole('button', { name: '2501 2501' })).toBeNull();
+    expect(screen.getByRole('button', { name: '0001 1' })).toBeTruthy();
+    await waitFor(() => expect(getPageImage).toHaveBeenCalledTimes(4));
+    expect(cancelPageImage).toHaveBeenCalledTimes(2);
+    view.unmount();
+    await act(async () => {});
+    expect(cancelPageImage).toHaveBeenCalledTimes(4);
+    expect(getPageImage).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['pdf', 'epub', 'mobi'] as const)('only renders document thumbnails for PDF (%s)', async sourceType => {
+    const readPreview = vi.fn((_index: number, _signal: AbortSignal) => new Promise(() => {}));
+    const source = { readOutline: async () => [{ title: 'Intro', depth: 0, target: { page: 1 } }], outlinePage: () => 1, readPreview } as any;
+    const resource = { ...book(['a','b']), sourceType };
+    const view = render(<ReaderOutlineSidebar {...props} resource={resource} source={source}/>);
+    const row = await screen.findByRole('button', { name: 'Intro 第 2 页' });
+    if (sourceType === 'pdf') {
+      await waitFor(() => expect(readPreview).toHaveBeenCalledWith(1, expect.any(AbortSignal)));
+      view.unmount();
+      expect(readPreview.mock.calls[0][1].aborted).toBe(true);
+    } else {
+      expect(row.querySelector('.reader-outline-thumb')).toBeNull();
+      expect(readPreview).not.toHaveBeenCalled();
+    }
   });
 });

@@ -8,18 +8,19 @@ const { zip } = require('./helpers/documentFixtures.cjs');
 const { pdf } = require('./android/filmstrip-fixtures.cjs');
 
 test('packaged reader persists split halves and distinct bookmarks with unchanged folder/CBZ sources', { timeout:180000 }, async t => {
-  const executable=path.resolve(process.env.OMICOMIC_PACKAGED_EXE||'release/local/2026-11-15-split-pages/win-unpacked/OmiComic.exe');
-  await fs.mkdir(path.resolve('.cache/split-pages-20261115'),{recursive:true});
-  const root=await fs.mkdtemp(path.resolve('.cache/split-pages-20261115/runtime-'));
+  const packaged=process.env.OMICOMIC_PACKAGED_EXE;
+  const executable=packaged?path.resolve(packaged):require('electron');
+  const temp=path.resolve(require('node:os').tmpdir());
+  const root=await fs.mkdtemp(path.join(temp,'omi-split-'));
   const book=path.join(root,'Split book');await fs.mkdir(book);
   const wide=new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><path fill="#db5555" d="M0 0h600v900H0z"/><path fill="#347dc2" d="M600 0h600v900H600z"/></svg>').render().asPng();
   const portrait=new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><path fill="#6a9c78" d="M0 0h600v900H0z"/></svg>').render().asPng();
   await fs.writeFile(path.join(book,'01.png'),wide);await fs.writeFile(path.join(book,'02.png'),portrait);await fs.writeFile(path.join(book,'03.png'),wide);
   const archive=path.join(root,'Split.cbz'),archiveBytes=zip([['01.png',wide],['02.png',portrait],['03.png',wide]]);await fs.writeFile(archive,archiveBytes);
   let app;
-  t.after(async()=>{if(app)await app.close();assert.equal(path.dirname(root),path.resolve('.cache/split-pages-20261115'));await fs.rm(root,{recursive:true,force:true});});
+  t.after(async()=>{if(app)await app.close();assert.equal(path.dirname(root),temp);assert.ok(path.basename(root).startsWith('omi-split-'));await fs.rm(root,{recursive:true,force:true});});
   const env={...process.env,OMICOMIC_TEST_HEADLESS:'1',OMICOMIC_TEST_PROFILE:path.join(root,'profile')};delete env.ELECTRON_RUN_AS_NODE;delete env.VITE_DEV_SERVER_URL;
-  const launch=async(file)=>{app=await _electron.launch({executablePath:executable,args:[file],env});const page=await app.firstWindow();await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(w=>w.isVisible())),false);return page;};
+  const launch=async(file)=>{app=await _electron.launch({executablePath:executable,args:packaged?[file]:['.',file],env});const page=await app.firstWindow();await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(w=>w.isVisible())),false);return page;};
   const input=page=>page.getByRole('textbox',{name:'跳转到页码'});
   const checks=[];
   for(const file of [path.join(book,'01.png'),archive]){
@@ -90,5 +91,6 @@ test('packaged reader persists split halves and distinct bookmarks with unchange
   t.diagnostic('Split keyboard passed in both reading directions, windowed and immersive.');
   assert.deepEqual(await fs.readFile(document),pdfBytes);checks.push({source:'PDF',restore:'1R',sharedCanvas:true});
   await app.close();app=null;
+  await fs.mkdir('test-results',{recursive:true});
   await fs.writeFile('test-results/split-packaged.json',JSON.stringify({executable,hidden:true,checks,sourceBytesUnchanged:true},null,2));
 });

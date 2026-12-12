@@ -21,13 +21,17 @@ async function open(page: Page, options: { count?: number; delay?: number; tall?
     ctx.putImageData(pixels,0,0); ctx.fillStyle='#8e9dac';ctx.fillRect(100,0,100,100);
     const picture = {url:canvas.toDataURL(),width:canvas.width,height:canvas.height};
     (window as any).__requests=[];
-    api.getAppData = async()=>{const result=await baseData();result.data.readingProgress=state.progress;result.data.bookmarks=state.marks;result.data.settings.readerDefaultFitMode='fit-window';result.data.settings.readerPreloadPages=0;result.data.settings.readerImageAdjustments=state.readerImageAdjustments;return result;};
+    if(delay<0)(window as any).__pageGate=new Promise(resolve=>{(window as any).__releasePage=resolve;});
+    api.getAppData = async()=>{const result=await baseData();result.data.readingProgress=state.progress;result.data.bookmarks=state.marks;result.data.settings.readerDefaultFitMode='fit-window';result.data.settings.readerPreloadPages=0;result.data.settings.doublePageFirstSingle=false;result.data.settings.readerImageAdjustments=state.readerImageAdjustments;return result;};
     api.updateSettings = async(input:any)=>{const result=await baseUpdate(input);if(result.ok&&input.readerImageAdjustments){state.readerImageAdjustments=result.data.readerImageAdjustments;persist();}return result;};
     api.getRecentOpened = async()=>({ok:true,data:Object.values(state.progress).sort((a:any,b:any)=>b.updatedAt-a.updatedAt)});
     api.getReadingProgress = async(key:string)=>({ok:true,data:state.progress[key]??null});
     api.saveReadingProgress = async(input:any)=>{const saved={...input,updatedAt:Date.now(),readerViewState:input.readerViewState??state.progress[input.resourceKey]?.readerViewState};state.progress[input.resourceKey]=saved;persist();(window as any).__saved.push(saved);return {ok:true,data:saved};};
     api.getResourcePages = async({path}:any)=>{const p=await prefs();const key=`folder:${path}`;return {ok:true,data:{key,resourceKey:key,sourcePath:path,sourceType:'folder',title:'Book',pages:p.sortReaderPages(basePages,p.normalizePageSort(state.progress[key]?.readerViewState?.pageSort)),total:count}};};
-    api.getPageImage = async(input:any)=>{(window as any).__requests.push(input.sourcePath);if(delay&&/page1\./.test(input.sourcePath))await new Promise(r=>setTimeout(r,delay));return {ok:true,data:picture};};
+    api.getPageImage = async(input:any)=>{(window as any).__requests.push(input.sourcePath);if(delay&&/page1\./.test(input.sourcePath)){
+      if(delay<0)await (window as any).__pageGate;
+      else await new Promise(r=>setTimeout(r,delay));
+    }return {ok:true,data:picture};};
     api.getBookmarks=async()=>({ok:true,data:state.marks});
     api.isPageBookmarked=async(key:string,_index:number,id:string)=>({ok:true,data:state.marks.some((b:any)=>b.resourceKey===key&&b.pageId===id)});
     api.toggleBookmark=async(input:any)=>{const at=state.marks.findIndex((b:any)=>b.resourceKey===input.resourceKey&&b.pageId===input.pageId);if(at<0)state.marks.push({...input,id:input.pageId});else state.marks.splice(at,1);persist();return {ok:true,data:{bookmarked:at<0}};};
@@ -76,16 +80,16 @@ test('page sorting preserves the image, bookmark, per-book preferences and fresh
   await settings(page);await expect(page.getByRole('combobox',{name:'页面排序'})).toContainText('文件名自然降序');await page.keyboard.press('Escape');await expect(page.locator('.settings-window')).toHaveCount(0);await resume(page);await expect(page.locator('.reader-layout')).toBeVisible();
 });
 
-test('reader settings follow the detail or last read book and persist auto read without starting it',async({page})=>{
+test('reader settings apply globally across books and persist auto read without starting it',async({page})=>{
   await open(page);await settings(page);
   await slider(page,'翻页间隔',7);await slider(page,'滚动速度',150);await expect(page.locator('.book-reader-settings')).toHaveAttribute('aria-busy','false');
   await page.screenshot({path:'test-results/general-reader-settings.png'});
   await resume(page);await expect(play(page)).toBeVisible();await page.getByRole('button',{name:'返回',exact:true}).click();
   await page.getByRole('button',{name:/^资源库/}).click();await page.locator('.resource-card').filter({hasText:'Book'}).getByRole('button',{name:'打开资源信息'}).click();
   await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('tab',{name:/^漫画阅读设置/}).click();
-  await expect(page.getByRole('slider',{name:'翻页间隔',exact:true})).toHaveValue('5');
+  await expect(page.getByRole('slider',{name:'翻页间隔',exact:true})).toHaveValue('7');
   await expect(page.getByRole('combobox',{name:'当前漫画'})).toHaveCount(0);
-  await expect(page.getByRole('slider',{name:'滚动速度',exact:true})).toHaveValue('80');
+  await expect(page.getByRole('slider',{name:'滚动速度',exact:true})).toHaveValue('150');
   await page.getByRole('button',{name:'关闭设置',exact:true}).click();
   await page.locator('.resource-detail-back').click();
   await page.getByRole('button',{name:/^最近阅读/}).click();
@@ -113,7 +117,7 @@ test('auto paging advances groups, waits for loads, stops at the end and never r
   await page.waitForTimeout(1100);await expect(page.getByRole('textbox',{name:'跳转到页码'})).toHaveValue('2');
   await expect(page.getByRole('textbox',{name:'跳转到页码'})).toHaveValue('3',{timeout:6000});
   await pause(page).click();await jump(page,1);await page.getByRole('button',{name:'当前单页，点击切换双页',exact:true}).click();
-  await expect(page.locator('.reader-page-spread > figure')).toHaveCount(2);await play(page).click();
+  await expect(page.locator('.reader-page-spread > figure:not([aria-hidden])')).toHaveCount(2);await play(page).click();
   await expect(page.getByRole('textbox',{name:'跳转到页码'})).toHaveValue('3');await expect(page.getByRole('textbox',{name:'跳转到页码'})).toHaveValue('6');
   await expect(play(page)).toBeVisible();await expect(page.getByRole('slider',{name:'阅读进度',exact:true})).toHaveAttribute('aria-valuenow','6');
   await page.getByRole('button',{name:'返回',exact:true}).click();await page.reload();await page.getByRole('button',{name:'继续上次阅读',exact:true}).click();await expect(play(page)).toBeVisible();
@@ -122,7 +126,7 @@ test('auto paging advances groups, waits for loads, stops at the end and never r
 test('manual actions, panels, blur and background pause without automatic resume',async({page})=>{
   await open(page,{count:20});await interval(page);
   const actions=[async()=>page.getByRole('button',{name:'下一页',exact:true}).click(),async()=>jump(page,4),async()=>page.locator('.reader-stage').click({position:{x:5,y:5}}),async()=>page.getByRole('slider',{name:'阅读进度',exact:true}).click({position:{x:50,y:4}}),async()=>page.getByRole('button',{name:'阅读设置',exact:true}).click(),async()=>adjust(page),async()=>page.evaluate(()=>window.dispatchEvent(new Event('blur'))),async()=>page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));})];
-  for(const action of actions){if(await page.locator('.reader-tool-panel').count())await page.keyboard.press('Escape');await play(page).click();await expect(pause(page)).toBeVisible();await action();await expect(play(page)).toBeVisible();if(await page.getByRole('listbox').count())await page.keyboard.press('Escape');}
+  for(const action of actions){if(await page.locator('.reader-tool-panel,.mobile-reader-previews').count())await page.keyboard.press('Escape');await play(page).click();await expect(pause(page)).toBeVisible();await action();await expect(play(page)).toBeVisible();if(await page.getByRole('listbox').count())await page.keyboard.press('Escape');}
   const before=await page.getByRole('textbox',{name:'跳转到页码'}).inputValue();await page.waitForTimeout(1200);await expect(page.getByRole('textbox',{name:'跳转到页码'})).toHaveValue(before);
 });
 
@@ -139,11 +143,14 @@ test('continuous auto scroll waits for pages and reaches the actual last edge of
 });
 
 test('continuous reading waits at a slow next page instead of scrolling through it',async({page})=>{
-  await open(page,{count:3,delay:3500});await page.getByRole('button',{name:'开启全景连环画',exact:true}).click();
+  await open(page,{count:3,delay:-1});
   await settings(page);await slider(page,'滚动速度',400);await resume(page);
+  await page.getByRole('button',{name:'开启全景连环画',exact:true}).click();
+  await expect(page.locator('.reader-stage')).toHaveClass(/is-panorama/);
   const before=await page.locator('.reader-page-spread').evaluate(el=>(el as HTMLElement).style.getPropertyValue('--reader-panorama-translate'));
   await play(page).click();await page.waitForTimeout(1100);await expect(pause(page)).toBeVisible();
   expect(Math.abs(parseFloat(await page.locator('.reader-page-spread').evaluate(el=>(el as HTMLElement).style.getPropertyValue('--reader-panorama-translate')))-parseFloat(before))).toBeLessThan(1);
+  await page.evaluate(()=>(window as any).__releasePage());
   await expect.poll(async()=>Math.abs(parseFloat(await page.locator('.reader-page-spread').evaluate(el=>(el as HTMLElement).style.getPropertyValue('--reader-panorama-translate')))-parseFloat(before)),{timeout:5000}).toBeGreaterThan(3);
 });
 
@@ -171,7 +178,7 @@ test('all color effects alter rendered pixels, compare restores original, reset 
 
 test('worker processing is real, bounded for large pages, consistent in pairs and removable',async({page})=>{
   test.setTimeout(60000);
-  await open(page,{count:30,large:true});await chooseReaderFit(page,'原始尺寸');
+  await open(page,{count:30,large:true});await chooseReaderFit(page,'适应窗口');
   await page.evaluate(()=>{const times:number[]=[];(window as any).__processingFrames=times;(window as any).__sampleProcessing=true;let last=performance.now();const frame=(now:number)=>{times.push(now-last);last=now;if((window as any).__sampleProcessing)requestAnimationFrame(frame);};requestAnimationFrame(frame);});
   const start=Date.now();await adjust(page);await slider(page,'锐化',80);await slider(page,'降噪',75);await page.keyboard.press('Escape');
   await expect(page.locator('.reader-effects').first()).toHaveAttribute('data-processing','ready',{timeout:15000});

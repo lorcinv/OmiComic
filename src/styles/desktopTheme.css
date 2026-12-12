@@ -17,6 +17,7 @@
   --玻璃基色: #f5f7fa;
   --玻璃边缘: #d8dfe8;
   --进度强调色: #9aadca;
+  --进度完成色: #76b593;
 }
 
 [data-omi-layout="desktop"] {
@@ -114,8 +115,11 @@
   content: none;
 }
 
-[data-omi-layout="desktop"] :is(.resource-progress-fill, .progress-completed .resource-progress-fill, .resource-detail-progress-fill, .omi-home__progress-track > span) {
+[data-omi-layout="desktop"] :is(.resource-progress-fill, .resource-detail-progress-fill, .omi-home__progress-track > span) {
   background: var(--进度强调色);
+}
+[data-omi-layout="desktop"] :is(.progress-completed .resource-progress-fill, .resource-detail-progress-fill.is-completed, .omi-home__progress-track.is-completed > span) {
+  background: var(--进度完成色);
 }
 [data-omi-layout="desktop"] :is(.omi-home__book-progress, .reader-page-info, .reader-page-jump input, .reader-progress-label, .reader-progress-count, .bookshelf-folder-info > span, .resource-detail-progress-copy, .resource-detail-progress-percent) {
   font-size: calc(var(--desktop-info-size, 12px) * var(--desktop-font-scale, 1));

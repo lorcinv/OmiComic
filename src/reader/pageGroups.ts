@@ -48,6 +48,11 @@ export function groupIndices(index: number, total: number, settings: PageGroupSe
     ? [start, start + 1] : [start];
 }
 
+export function progressGroup(index: number, current: number[], scrubbing: boolean, total: number, settings: PageGroupSettings, spread: (index: number) => boolean): number[] {
+  if (!scrubbing && current.includes(index)) return current;
+  return groupIndices(index, total, settings, spread);
+}
+
 export function nextGroup(index: number, total: number, settings: PageGroupSettings, spread: (index: number) => boolean): number {
   const group = groupIndices(index, total, settings, spread);
   return normalizeGroup((group.at(-1) ?? index) + 1, total, settings, spread);

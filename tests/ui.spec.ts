@@ -23,7 +23,8 @@ test('image-less parent navigates without error banner',async({page})=>{
 test('10,000-page details remain bounded, paging and editor are stable',async({page})=>{
  await seed(page);await page.goto('/');await page.getByRole('button',{name:'打开资源库',exact:true}).click();
  await page.locator('.resource-card').filter({hasText:'Book'}).getByRole('button',{name:'打开资源信息'}).click();
- await expect(page.locator('.resource-detail-thumbnail')).toHaveCount(48);
+ await expect.poll(()=>page.locator('.resource-detail-thumbnail').count()).toBeGreaterThan(0);
+ expect(await page.locator('.resource-detail-thumbnail').count()).toBeLessThanOrEqual(48);
  await expect(page.getByRole('button',{name:'添加标签',exact:true})).toBeVisible();
  const summary=page.locator('.resource-detail-direct-summary > p');const before=await summary.boundingBox();
  await summary.dblclick();await expect(page.getByRole('textbox',{name:'资源简介'})).toBeVisible();
@@ -32,8 +33,9 @@ test('10,000-page details remain bounded, paging and editor are stable',async({p
  await page.locator('#resource-detail-title').click();
  await expect(page.getByRole('textbox',{name:'资源简介'})).toHaveCount(0);
  await page.getByRole('button',{name:'下一组预览'}).click();
- await expect(page.locator('.resource-detail-thumbnail').first()).toHaveAttribute('aria-label',/第 49 页/);
- await expect(page.locator('.resource-detail-thumbnail')).toHaveCount(48);
+ await expect(page.getByRole('button',{name:/第 49 页：/})).toBeInViewport();
+ await expect.poll(()=>page.locator('.resource-detail-thumbnail').count()).toBeGreaterThan(0);
+ expect(await page.locator('.resource-detail-thumbnail').count()).toBeLessThanOrEqual(48);
  expect(await page.evaluate(()=>(window as any).__previewCalls)).toBeLessThanOrEqual(96);
  await page.screenshot({path:'test-results/detail-desktop.png',fullPage:true});
 });

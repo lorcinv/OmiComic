@@ -44,7 +44,7 @@ const index=(page:Page)=>page.locator('[role="slider"][aria-label="阅读进度"
 for(const flow of ['horizontal','vertical'])test(`desktop ${flow} panorama keeps adjacent geometry and drag after shrink, enlarge and reset`,async({page})=>{
   await open(page);await panorama(page);if(flow==='vertical')await page.getByRole('button',{name:'当前横向阅读，点击切换纵向阅读',exact:true}).click();
   await page.getByRole('button',{name:'缩放',exact:true}).click();const slider=page.getByRole('slider',{name:'缩放比例'});
-  await slider.fill('-100');await expect(page.locator('.reader-stage')).toHaveAttribute('data-reader-zoom','0.5');
+  await slider.fill('-100');await expect(page.locator('.reader-stage')).toHaveAttribute('data-reader-zoom','0.25');
   const geometry=()=>page.locator('.reader-page-frame').evaluateAll((nodes,flow)=>{const rects=nodes.slice(0,3).map(e=>e.getBoundingClientRect());return rects.slice(1).every((r,n)=>Math.abs(flow==='vertical'?r.top-rects[n].bottom:r.left-rects[n].right)<1);},flow);
   await expect.poll(geometry).toBe(true);await slider.fill('40');await page.getByRole('button',{name:'重置大小',exact:true}).click();await expect(page.locator('.reader-stage')).toHaveAttribute('data-reader-zoom','1');
   await page.keyboard.press('Escape');const box=(await page.locator('.reader-stage').boundingBox())!,known=page.locator('[data-reader-page-index="12"]');
@@ -62,7 +62,7 @@ test.describe('touch interaction',()=>{
   test('phone panorama paging setting follows volume controls and has no zoom panel',async({page})=>{
     await open(page,true);await page.locator('.reader-stage').tap();await page.getByRole('button',{name:'阅读设置',exact:true}).click();
     const checkbox=page.getByRole('checkbox',{name:'全景点击翻页'});await expect(checkbox).not.toBeChecked();await checkbox.check();
-    const labels=await page.locator('.mobile-volume-settings .settings-toggle').allTextContents();expect(labels.map(x=>x.trim())).toEqual(['音量键翻页','反转音量键翻页方向','全景点击翻页']);
+    const labels=await page.locator('.mobile-volume-settings .settings-toggle').allTextContents();expect(labels.map(x=>x.trim())).toEqual(['双击放大画面','音量键翻页','反转音量键翻页方向','全景点击翻页','拖动进度时显示页面预览','点击进度条时不显示页面预览']);
     await expect(page.getByRole('button',{name:'缩放',exact:true})).toHaveCount(0);await page.getByRole('button',{name:'开启全景连环画',exact:true}).click();await page.evaluate(()=>window.dispatchEvent(new Event('omi-back')));await expect(page.locator('.mobile-sheet-overlay')).toHaveCount(0);await page.waitForTimeout(250);
     const b=(await page.locator('.reader-stage').boundingBox())!;await page.touchscreen.tap(b.x+b.width*.9,b.y+b.height/2);await expect.poll(()=>index(page)).toBe('14');
   });
@@ -79,7 +79,7 @@ test.describe('touch interaction',()=>{
     await touch('touchStart');await touch('touchMove',x+direction*25);await expect(page.locator('.reader-swipe-preview .has-display-raster')).toHaveCount(groupSize);await expect.poll(()=>page.locator('.reader-swipe-preview img').evaluateAll((images:HTMLImageElement[])=>images.every(image=>image.complete&&image.naturalWidth>0))).toBe(true);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await touch('touchMove',x+direction*120);
     await expect(page.locator('.reader-swipe-preview')).toBeVisible();expect(Number(await index(page))).toBe(first);
     await expect.poll(async()=>direction*await page.locator('.reader-page-spread').evaluate(e=>Number.parseFloat((e as HTMLElement).style.translate))).toBeGreaterThan(80);
-    await page.screenshot({path:`output/reader-1152/mobile-follow-${mode}.png`});await touch('touchEnd');await expect.poll(async()=>Number(await index(page))).toBe(first+groupSize);await expect(page.locator('.reader-swipe-preview')).toHaveCount(0);
+    await page.screenshot({path:test.info().outputPath(`mobile-follow-${mode}.png`)});await touch('touchEnd');await expect.poll(async()=>Number(await index(page))).toBe(first+groupSize);await expect(page.locator('.reader-swipe-preview')).toHaveCount(0);
   });
   for(const panoramaMode of [false,true])test(`a real pinch and centre double tap reset enlarged and shrunk ${panoramaMode?'panorama':'ordinary'} pages`,async({page,context})=>{
     await open(page,true);if(panoramaMode)await panorama(page,true);await expect(page.locator('.mobile-sheet-overlay')).toHaveCount(0);await page.waitForTimeout(200);

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { installMock } from './mock';
+import { expectReaderPixels } from './readerPixels';
 test.use({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
 const book=(page:Page)=>page.locator('.page-panel.is-visible .mobile-resource-card').filter({has:page.getByText('Book',{exact:true})});
 const back=(page:Page)=>page.evaluate(()=>window.dispatchEvent(new Event('omi-back')));
@@ -61,14 +62,24 @@ test('reader enters only after decode; cancelling a slow open cannot resurrect t
 });
 
 test('prepared reader is decoded before reveal and neighbours reuse their actual DOM images',async({page})=>{
-  await setup(page);await book(page).click();const shown=page.locator('.page-panel.is-visible .reader-page-frame:not([aria-hidden]) .reader-image');await expect(shown).toBeVisible();
+  await setup(page);await book(page).click();const shown=page.locator('.page-panel.is-visible .reader-page-frame:not([aria-hidden]) .reader-image');
+  await expectReaderPixels(shown);
+  expect(await shown.evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth===600&&img.naturalHeight===900)).toBe(true);
   await expect.poll(()=>page.locator('.reader-page-frame[data-reader-page-index="1"] img').evaluate(el=>(el as HTMLImageElement).complete)).toBe(true);
   await page.evaluate(()=>{(window as any).__warmImage=document.querySelector('[data-reader-page-index="1"] img');});
   await page.keyboard.press('ArrowRight');await expect(shown).toHaveAttribute('alt','page1.png');
+  await expectReaderPixels(shown);
   expect(await shown.evaluate(el=>el===(window as any).__warmImage)).toBe(true);
   const result=await page.evaluate(async()=>{
     let blank=0,count=0;const start=performance.now();
-    while(performance.now()-start<1000){await new Promise(requestAnimationFrame);count++;const img=document.querySelector('.reader-page-frame:not([aria-hidden]) .reader-image') as HTMLImageElement;if(!img?.complete||!img.naturalWidth)blank++;}
+    while(performance.now()-start<1000){
+      await new Promise(requestAnimationFrame);count++;
+      const figure=document.querySelector('.page-panel.is-visible .reader-page-frame:not([aria-hidden])');
+      const img=figure?.querySelector<HTMLImageElement>('.reader-image');
+      const visible=figure&&[...figure.querySelectorAll('.reader-image,.reader-processed-image,.reader-display-raster')]
+        .some(el=>getComputedStyle(el).visibility==='visible'&&el.getClientRects().length&&(!(el instanceof HTMLCanvasElement)||el.width&&el.height));
+      if(!img?.complete||!img.naturalWidth||!visible)blank++;
+    }
     return {blank,count};
   });
   expect(result.blank).toBe(0);expect(result.count).toBeGreaterThan(5);

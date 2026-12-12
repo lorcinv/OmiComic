@@ -23,12 +23,17 @@ const pose=(page:Page)=>page.locator('.reader-page-spread').evaluate(e=>{
   const translate=(e as HTMLElement).style.translate.split(' ').map(parseFloat);
   return{x:translate[0]||0,y:translate[1]||0};
 });
-const index=(page:Page)=>page.locator('[aria-label="阅读进度"]').getAttribute('aria-valuenow');
+const index=(page:Page)=>page.locator('.reader-page-frame:not([aria-hidden])').first().getAttribute('data-reader-page-index');
 async function input(page:Page,context:BrowserContext,mobile:boolean) {
-  const cdp=mobile?await context.newCDPSession(page):null;
+  const session=await context.newCDPSession(page);
+  const cdp=mobile?session:null;
   const box=(await page.locator('.reader-stage').boundingBox())!,x=box.x+box.width/2,y=box.y+box.height/2;
   const send=async(kind:'down'|'move'|'up'|'cancel',dx=0,dy=0,timestamp?:number)=>{
     if(cdp)await cdp.send('Input.dispatchTouchEvent',{type:({down:'touchStart',move:'touchMove',up:'touchEnd',cancel:'touchCancel'} as const)[kind],timestamp,touchPoints:kind==='up'||kind==='cancel'?[]:[{x:x+dx,y:y+dy,id:1}]});
+    else if(timestamp!==undefined)await session.send('Input.dispatchMouseEvent',{
+      type:kind==='down'?'mousePressed':kind==='move'?'mouseMoved':'mouseReleased',
+      x:x+dx,y:y+dy,timestamp,button:'left',buttons:kind==='up'?0:1,clickCount:kind==='move'?0:1,
+    });
     else if(kind==='down'){await page.mouse.move(x+dx,y+dy);await page.mouse.down();}
     else if(kind==='move')await page.mouse.move(x+dx,y+dy);
     else await page.mouse.up();
@@ -40,13 +45,13 @@ async function input(page:Page,context:BrowserContext,mobile:boolean) {
     await page.waitForTimeout(100);
   };
   const drag=async(dx:number,dy:number,paused=false)=>{
-    // Fixed touch sampling times separate gesture speed from test-driver IPC
+    // Fixed input timestamps separate gesture speed from test-driver IPC
     // latency. Android instrumentation separately exercises real event times.
-    const started=Date.now()/1000;await send('down',0,0,mobile?started:undefined);
-    for(let n=1;n<=6;n++){await send('move',dx*n/6,dy*n/6,mobile?started+n*.016:undefined);if(n<6)await page.waitForTimeout(12);}
+    const started=Date.now()/1000;await send('down',0,0,started);
+    for(let n=1;n<=6;n++){await send('move',dx*n/6,dy*n/6,started+n*.016);if(n<6)await page.waitForTimeout(12);}
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     if(paused)await page.waitForTimeout(180);const held=await pose(page);
-    await send('up',0,0,mobile?started+.112+(paused?.180:0):undefined);return held;
+    await send('up',dx,dy,started+.112+(paused?.180:0));return held;
   };
   return{send,pinch,drag,cdp,x,y};
 }

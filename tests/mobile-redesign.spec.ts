@@ -98,7 +98,7 @@ test('reader live seeking, persistent range, double-page and toolbar actions',as
 
 
 test('phone double spread, pinch zoom, double-tap reset and global image settings',async ({page}) => {
-  await page.addInitScript(() => { const api=window.omicomic,old=api.getAppData; api.getAppData=async()=>{const r=await old();if(r.ok)r.data.settings.readerDefaultFitMode='fit-window';return r;}; });
+  await page.addInitScript(() => { const api=window.omicomic,old=api.getAppData; api.getAppData=async()=>{const r=await old();if(r.ok)Object.assign(r.data.settings,{readerDefaultFitMode:'fit-window',doublePageFirstSingle:false});return r;}; });
   await library(page);await page.locator('.mobile-resource-card').filter({has:page.getByText('Book',{exact:true})}).tap();
   const stage=page.locator('.reader-stage'),spread=page.locator('.reader-page-spread');
   await expectReaderPixels(spread.locator('.reader-page-frame:not([aria-hidden]) img'));await stage.tap();
@@ -113,6 +113,7 @@ test('phone double spread, pinch zoom, double-tap reset and global image setting
   await expect.poll(()=>spread.evaluate(el=>Number(getComputedStyle(el).scale))).toBeGreaterThan(2);
   await stage.tap({position:{x:195,y:400}});await stage.tap({position:{x:195,y:400}});
   await expect.poll(()=>spread.evaluate(el=>Number(getComputedStyle(el).scale))).toBe(1);
+  if(!await page.getByRole('button',{name:'阅读设置',exact:true}).isVisible()) await stage.tap();
   await page.getByRole('button',{name:'阅读设置',exact:true}).tap();await page.getByRole('button',{name:'画面调整',exact:true}).tap();
   await page.getByRole('slider',{name:'亮度',exact:true}).fill('115');
   await expect.poll(()=>page.evaluate(async()=>{const r=await window.omicomic.getAppData();return r.ok?r.data.settings.mobileImageAdjustments?.brightness:0;})).toBe(115);

@@ -4538,6 +4538,15 @@ a,
   accent-color: var(--强调色);
 }
 
+.settings-toggle:has(input:disabled) {
+  color: var(--次文字);
+  cursor: not-allowed;
+}
+
+.settings-toggle:has(input:disabled) > span {
+  opacity: 0.55;
+}
+
 /* 设置使用独立的居中窗口；资源信息与标签筛选仍沿用右侧抽屉。 */
 .settings-window-overlay {
   position: fixed;
@@ -5799,6 +5808,8 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
 }
 .reader-tool-heading button { width: 28px; height: 28px; padding: 0; border-radius: 8px; }
 .reader-tool-section { display: grid; gap: 12px; padding: 14px 0; border-top: 1px solid var(--边框色); }
+.reader-tool-adjustments-lead .reader-tool-group-title { font-size: 1.08em; }
+.reader-tool-section .reader-tool-subtitle { margin-top: 2px; color: var(--次文字); }
 .reader-tool-section .glass-select { width: 100%; }
 .reader-tool-panel p { margin: 0; color: var(--次文字); font-size: calc(11px * var(--desktop-font-scale, 1)); line-height: 1.65; }
 .reader-tool-panel .reader-tool-comparison { margin: 8px 0 14px; }

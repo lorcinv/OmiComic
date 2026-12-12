@@ -43,11 +43,12 @@ test.describe('mobile favorite corner', () => {
       const measurements = [];
       for (const width of theme === 'mist' ? [320, 390, 740] : [390]) {
         await page.setViewportSize({ width, height: 844 }); await expect(favorite).toBeVisible();
-        const bounds = await card.boundingBox(), action = await favorite.boundingBox();
+        // Capture all three rectangles in the same layout pass during rotation.
+        const [bounds, action, heart] = await favorite.evaluate(button =>
+          [button.closest('.resource-card')!, button, button.querySelector('svg')!].map(el=>el.getBoundingClientRect().toJSON()));
         expect(Math.abs(action!.y - bounds!.y - 2)).toBeLessThan(1);
         expect(Math.abs(action!.x + action!.width - bounds!.x - bounds!.width + 1)).toBeLessThan(1);
         expect(action!.height).toBe(40); expect(action!.width).toBe(40);
-        const heart = await favorite.locator('svg').boundingBox();
         expect(heart!.y - action!.y).toBeCloseTo(6, 0);
         expect(action!.x + action!.width - heart!.x - heart!.width).toBeCloseTo(6, 0);
         if (layout === 'list') {

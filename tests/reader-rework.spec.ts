@@ -11,20 +11,22 @@ test.beforeEach(async ({page}) => {
   await page.emulateMedia({reducedMotion:'reduce'});
 });
 
-test('PC ctrl-wheel zoom, left drag, reset and live seek bubble',async ({page}) => {
+test('PC ctrl-wheel zoom, left drag, reset and live seek bubble with previews off',async ({page}) => {
+  await page.addInitScript(() => { void window.omicomic.updateSettings({ desktopReaderPreviews: false, doublePageFirstSingle: false }); });
   await page.goto('/');await page.getByRole('button',{name:'继续上次阅读',exact:true}).click();
   const stage=page.locator('.reader-stage'), spread=page.locator('.reader-page-spread');
   await expectReaderPixels(spread.locator('img'));
   await stage.hover();await page.keyboard.down('Control');await page.mouse.wheel(0,-600);await page.keyboard.up('Control');
-  await expect(page.getByRole('button',{name:'重置大小'})).toBeVisible();
-  expect(await spread.evaluate(el=>Number(getComputedStyle(el).scale))).toBeGreaterThan(2);
+  await expect.poll(async()=>Number(await stage.getAttribute('data-reader-zoom'))).toBeGreaterThan(2);
   const box=(await stage.boundingBox())!;
   await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2+60,box.y+box.height/2+80,{steps:5});await page.mouse.up();
   expect(await spread.evaluate(el=>getComputedStyle(el).translate)).not.toBe('0px');
+  await page.getByRole('button',{name:'缩放',exact:true}).click();
   await page.getByRole('button',{name:'重置大小'}).click();
-  await expect(page.getByRole('button',{name:'重置大小'})).toHaveCount(0);
+  await expect(stage).toHaveAttribute('data-reader-zoom','1');
+  await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'当前单页，点击切换双页'}).click();
-  await expect(spread.locator('figure')).toHaveCount(2);
+  await expect(spread.locator('figure:not([aria-hidden=true])')).toHaveCount(2);
   const rail=page.getByRole('slider',{name:'阅读进度'}), r=(await rail.boundingBox())!;
   await page.mouse.move(r.x+10,r.y+r.height/2);await page.mouse.down();await page.mouse.move(r.x+r.width*.5,r.y+r.height/2,{steps:3});
   await expect.poll(async()=>Number(await rail.getAttribute('aria-valuenow'))).toBeGreaterThan(5);

@@ -14,7 +14,7 @@ import me.zhanghai.android.libarchive.ArchiveException;
 
 /** ZIP/RAR4/RAR5/7z reader. Only requested pages are decoded; nothing is extracted to shared storage. */
 final class NativeArchives implements Closeable {
-  private static final long MAX_IMAGE=64L*1024*1024, MAX_TOTAL=8L*1024*1024*1024;
+  private static final long MAX_IMAGE=64L*1024*1024, MAX_TOTAL=ZipArchive.MAX_TOTAL;
   private static final int MAX_ENTRIES=30000, CACHE_BYTES=24*1024*1024;
   private static final long MAX_NESTED=512L*1024*1024;
   private static final String NESTED_PREFIX="__omi_nested_v1__/";
@@ -30,10 +30,10 @@ final class NativeArchives implements Closeable {
     }
   }
   private static final class PageEntry {
-    final int ordinal; final Long modifiedAt;
+    final int ordinal; final Long modifiedAt; final long size;
     final String nestedArchive,childName;
-    PageEntry(int ordinal,Long modifiedAt){this(ordinal,modifiedAt,null,null);}
-    PageEntry(int ordinal,Long modifiedAt,String nestedArchive,String childName){this.ordinal=ordinal;this.modifiedAt=modifiedAt;this.nestedArchive=nestedArchive;this.childName=childName;}
+    PageEntry(int ordinal,Long modifiedAt,long size){this(ordinal,modifiedAt,size,null,null);}
+    PageEntry(int ordinal,Long modifiedAt,long size,String nestedArchive,String childName){this.ordinal=ordinal;this.modifiedAt=modifiedAt;this.size=size;this.nestedArchive=nestedArchive;this.childName=childName;}
   }
   private final Map<String,LinkedHashMap<String,PageEntry>> indexes=new LinkedHashMap<>(4,.75f,true);
   private final Map<String,Integer> indexNameBytes=new HashMap<>();
@@ -128,7 +128,7 @@ final class NativeArchives implements Closeable {
     ZipArchive parent=zipIndex(source,key);
     String lower=name.toLowerCase(Locale.ROOT);
     if(parent!=null&&(lower.endsWith(".zip")||lower.endsWith(".cbz"))){
-      SeekableSource slice=parent.storedArchive(source,name,MAX_NESTED);
+      SeekableSource slice=parent.storedArchive(source,name,ZipArchive.MAX_TOTAL);
       if(slice!=null){
         boolean usable=false;
         try{
@@ -137,14 +137,15 @@ final class NativeArchives implements Closeable {
         }finally{if(!usable)slice.close();}
       }
     }
-    return new SeekableSource(stage(source,key,name));
+    return new SeekableSource(stage(source,key,name,parent));
   }
-  private synchronized File stage(SeekableSource source,String key,String name)throws IOException{
+  private synchronized File stage(SeekableSource source,String key,String name,ZipArchive zip)throws IOException{
+    // Unsupported methods inside a stored ZIP also require a staged file for libarchive.
+    if(zip!=null)zip.checkCopySize(name,MAX_NESTED);
     String id=childKey(key,name);File cached=nestedFiles.get(id);if(cached!=null&&cached.isFile())return cached;
     if(!nestedDirectory.isDirectory()&&!nestedDirectory.mkdirs())throw new IOException("无法创建内层压缩包缓存。");
     String suffix=name.substring(name.lastIndexOf('.'));File file=File.createTempFile("nested-",suffix,nestedDirectory);
     try(OutputStream output=new BufferedOutputStream(new FileOutputStream(file))){
-      ZipArchive zip=zipIndexes.get(key);
       if(zip!=null)zip.copyTo(source,name,output,MAX_NESTED);
       else try(Handle handle=open(source)){
         long entry;int count=0;boolean found=false;
@@ -169,7 +170,7 @@ final class NativeArchives implements Closeable {
     if(zip!=null){
       LinkedHashMap<String,PageEntry> index=new LinkedHashMap<>();
       int ordinal=0;
-      for(ZipArchive.Entry entry:zip.entries.values())index.put(entry.name,new PageEntry(ordinal++,entry.modified));
+      for(ZipArchive.Entry entry:zip.entries.values())index.put(entry.name,new PageEntry(ordinal++,entry.modified,entry.size));
       return index;
     }
     LinkedHashMap<String,PageEntry> saved=loadIndex(key);
@@ -195,7 +196,7 @@ final class NativeArchives implements Closeable {
             try{modifiedAt=Math.addExact(Math.multiplyExact(ArchiveEntry.mtime(entry),1000),ArchiveEntry.mtimeNsec(entry)/1000000);}
             catch(ArithmeticException invalidTime){/* Invalid timestamps remain absent. */}
           }
-          if(index.put(name,new PageEntry(ordinal,modifiedAt))!=null)throw new IOException("压缩包中存在重复的图片路径。");
+          if(index.put(name,new PageEntry(ordinal,modifiedAt,size))!=null)throw new IOException("压缩包中存在重复的图片路径。");
         }
         ordinal++;
       }
@@ -225,9 +226,16 @@ final class NativeArchives implements Closeable {
           for(String page:images(nested,nestedKey,depth+1)){
             if(flattened.size()>=MAX_ENTRIES)throw new IOException("压缩包条目过多。");
             String virtual=nestedName(row.getKey(),page);names.add(virtual);
-            if(flattened.put(virtual,new PageEntry(-1,modifiedAt(nestedKey,page),row.getKey(),page))!=null)throw new IOException("内层压缩包图片路径重复。");
+            PageEntry child=indexes.get(nestedKey).get(page);
+            if(flattened.put(virtual,new PageEntry(-1,child.modifiedAt,child.size,row.getKey(),page))!=null)throw new IOException("内层压缩包图片路径重复。");
           }
         }
+      }
+      // Count leaf images once, including those from previously cached child indexes.
+      long total=0;
+      for(PageEntry page:flattened.values()){
+        if(page.size>MAX_TOTAL-total)throw new IOException("压缩包展开内容超过手机端读取上限。");
+        total+=page.size;
       }
       index=flattened;
     }
@@ -330,17 +338,18 @@ final class NativeArchives implements Closeable {
       MetadataBudget names=new MetadataBudget();
       for(int i=0;i<rows.length();i++){
         JSONArray row=rows.getJSONArray(i);String name=row.getString(0);int ordinal=row.getInt(1);
-        // Older indexes omit timestamps; rebuild them once after upgrading.
-        if(row.length()!=3)return null;
+        // Rebuild older indexes without sizes before enforcing the flattened limit.
+        if(row.length()!=4)return null;
+        long size=row.getLong(3);if(size<0||size>MAX_TOTAL)return null;
         Long modifiedAt=row.isNull(2)?null:row.getLong(2);
         names.add(name);
-        if((!image(name)&&!archive(name))||ordinal<0||ordinal>=MAX_ENTRIES||result.put(name,new PageEntry(ordinal,modifiedAt))!=null)return null;
+        if((!image(name)&&!archive(name))||ordinal<0||ordinal>=MAX_ENTRIES||result.put(name,new PageEntry(ordinal,modifiedAt,size))!=null)return null;
       }
       return result;
     }catch(Exception invalid){return null;}
   }
   private void saveIndex(String key,Map<String,PageEntry> index) {
-    JSONArray rows=new JSONArray();for(Map.Entry<String,PageEntry> entry:index.entrySet())rows.put(new JSONArray().put(entry.getKey()).put(entry.getValue().ordinal).put(entry.getValue().modifiedAt==null?JSONObject.NULL:entry.getValue().modifiedAt));
+    JSONArray rows=new JSONArray();for(Map.Entry<String,PageEntry> entry:index.entrySet())rows.put(new JSONArray().put(entry.getKey()).put(entry.getValue().ordinal).put(entry.getValue().modifiedAt==null?JSONObject.NULL:entry.getValue().modifiedAt).put(entry.getValue().size));
     disk.put("raw4\n"+key,rows.toString().getBytes(StandardCharsets.UTF_8));
   }
   private interface CoverRead<T>{T read(SeekableSource source,String key)throws IOException;}
@@ -386,19 +395,23 @@ final class NativeArchives implements Closeable {
     return readEntry(handle,entry,MAX_IMAGE);
   }
   private static byte[] readEntry(long handle,long entry,long limit)throws IOException {
-    long expected=ArchiveEntry.size(entry);
-    if(expected<0||expected>limit)throw new IOException("文件内容超过手机端读取上限。");
-    byte[] buffer=new byte[65536];ByteBuffer target=ByteBuffer.allocateDirect(buffer.length);
-    try(ByteArrayOutputStream output=new ByteArrayOutputStream((int)expected)){
-      while(true){
-        target.clear();Archive.readData(handle,target);int count=target.position();if(count==0)break;
-        if(count>limit-output.size())throw new IOException("文件内容超过手机端读取上限。");
-        target.flip();target.get(buffer,0,count);output.write(buffer,0,count);
-      }
-      byte[] data=output.toByteArray();
-      if(data.length!=expected)throw new IOException("压缩包图片数据不完整。");
-      return data;
+    return readEntryBytes(ArchiveEntry.size(entry),limit,target->Archive.readData(handle,target));
+  }
+  interface ChunkReader { void read(ByteBuffer target)throws IOException; }
+  static byte[] readEntryBytes(long expected,long limit,ChunkReader reader)throws IOException {
+    if(expected<0||expected>limit||expected>Integer.MAX_VALUE)throw new IOException("文件内容超过手机端读取上限。");
+    byte[] data=new byte[(int)expected];
+    ByteBuffer target=ByteBuffer.allocateDirect(65536);
+    int offset=0;
+    while(true){
+      target.clear();reader.read(target);
+      int count=target.position();
+      if(count==0)break;
+      if(count>data.length-offset)throw new IOException("压缩包图片数据超出声明大小。");
+      target.flip();target.get(data,offset,count);offset+=count;
     }
+    if(offset!=data.length)throw new EOFException("压缩包图片数据不完整。");
+    return data;
   }
   synchronized void forget(String path) {
     if(currentKey!=null&&matches(currentKey,path))closeReader();

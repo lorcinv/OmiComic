@@ -63,7 +63,7 @@ for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'PC'} home opt-o
   await expect(page.locator('.omi-home')).toHaveCount(0);
   await openSettings(page, mobile); await checkbox.check();
   await expect.poll(() => page.evaluate(() => (window as any).__homeToggle.flags)).toEqual([true]);
-  await page.screenshot({ path: `output/implementation-1145/home-toggle-${mobile ? 'mobile' : 'pc'}.png` });
+  await page.screenshot({ path: test.info().outputPath(`home-toggle-${mobile ? 'mobile' : 'pc'}.png`) });
   await closeSettings(page, mobile);
   if (mobile) await page.evaluate(() => window.dispatchEvent(new Event('omi-back', { cancelable: true })));
   else await page.getByRole('button', { name: 'OmiComic', exact: true }).click();
@@ -71,9 +71,9 @@ for (const mobile of [false, true]) test(`${mobile ? 'mobile' : 'PC'} home opt-o
   if (mobile) {
     await page.getByRole('button', { name: '设置', exact: true }).click();
     await page.getByRole('button', { name: /外观与主题/ }).click();
-    await checkbox.uncheck();
+    await checkbox.click();
     await expect.poll(() => page.evaluate(() => (window as any).__homeToggle.flags)).toEqual([true,false]);
-    await closeSettings(page, mobile);
+    if (await page.getByRole('button', { name: '返回设置', exact: true }).isVisible()) await closeSettings(page, mobile);
     await expect(page.locator('.page-panel.is-visible .resource-card').first()).toBeVisible();
     await openSettings(page, mobile);
     await expect(checkbox).not.toBeChecked();

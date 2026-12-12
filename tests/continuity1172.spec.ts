@@ -28,7 +28,7 @@ for(const mobile of[false,true])test.describe(mobile?'phone continuity':'desktop
  test.use(mobile?{viewport:{width:390,height:844},isMobile:true,hasTouch:true}:{});
  test('PDF details show decoded page thumbnails and their page can be opened',async({page})=>{
   await seed(page,true);const card=page.locator(mobile?'.mobile-resource-card':'.resource-card').filter({has:page.locator('strong',{hasText:/^Book$/})});await card.getByRole('button',{name:'打开资源信息',exact:true}).click();
-  const grid=page.locator('.resource-detail-thumbnail-grid');await expect(grid.locator('.resource-detail-thumbnail')).toHaveCount(3);await expect.poll(()=>grid.locator('img').evaluateAll(images=>images.filter(img=>(img as HTMLImageElement).complete&&(img as HTMLImageElement).naturalWidth>0).length)).toBe(3);
+  const grid=page.locator('.resource-detail-thumbnail-grid');await expect(grid.locator('.resource-detail-thumbnail')).toHaveCount(3);await grid.locator('.resource-detail-thumbnail').last().scrollIntoViewIfNeeded();await expect.poll(()=>grid.locator('img').evaluateAll(images=>images.filter(img=>(img as HTMLImageElement).complete&&(img as HTMLImageElement).naturalWidth>0).length)).toBe(3);
   await expect(page.getByText('PDF 文档',{exact:true})).toHaveCount(0);await page.screenshot({path:`test-results/pdf-detail-${mobile?'mobile':'desktop'}.png`});
   const second=grid.getByRole('button',{name:/第 2 页：/});if(mobile)await second.tap();else await second.dblclick();await expect(page.locator('[data-reader-page-index="1"] canvas.reader-pdf-canvas')).toBeVisible();
  });

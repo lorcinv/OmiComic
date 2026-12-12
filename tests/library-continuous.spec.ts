@@ -77,7 +77,7 @@ test('columns, window size and page size preserve the visible item; short last p
   await expect.poll(async () => (await firstVisible(page))?.index).toBe(60);
   await expect(current(page)).toHaveValue('1');
   await jump(page, 2);
-  await expect(page.locator('[data-library-index="129"]')).toBeAttached();
+  await expect(current(page)).toHaveValue('2');
   await list(page).evaluate(element => { element.scrollTop = element.scrollHeight; });
   await expect(current(page)).toHaveValue('2');
   await expect(page.locator('[data-library-index="129"]')).toBeVisible();

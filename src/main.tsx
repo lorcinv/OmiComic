@@ -26,14 +26,14 @@ async function start() {
       connectAndroid(),
       import('./android/data'),
     ]);
-    window.omicomic = await createAndroidApi(native);
-  }
-  if (import.meta.env.MODE !== "android") {
+    const [api] = await Promise.all([createAndroidApi(native), initializeSystemTheme()]);
+    window.omicomic = api;
+  } else {
     const info = await window.omicomic.getAppInfo();
     document.documentElement.dataset.platform = info.platform;
     externalOpenRequestId = info.externalOpenRequestId;
+    await initializeSystemTheme();
   }
-  await initializeSystemTheme();
   ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App externalOpenRequestId={externalOpenRequestId} />

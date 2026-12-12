@@ -70,11 +70,13 @@ test.describe('phone polish',()=>{
     await shelf.dispatchEvent('contextmenu');await expect(page.getByRole('button',{name:'重置封面',exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'置顶',exact:true})).toBeVisible();await back(page);
     await shelf.click();await expect(page.locator('.mobile-resource-card')).toHaveCount(1);await page.getByRole('button',{name:'书架',exact:true}).click();await expect(page.locator('.mobile-bookshelf-card')).toHaveCount(2);
   });
-  test('compact rail, fit window, retained virtual filmstrip and direct panorama scrubbing',async({page})=>{
+  test('compact rail, saved fit mode, retained virtual filmstrip and direct panorama scrubbing',async({page})=>{
     await setup(page);await page.evaluate(()=>{document.documentElement.dataset.platform='android'; window.omicomic.getReadingProgress=async()=>({ok:true,data:{readerViewState:{fitMode:'fit-height',pageMode:'single',flow:'horizontal',panorama:false},currentPageIndex:0} as any});});await library(page);await page.locator('.mobile-resource-card').filter({has:page.getByText('Book',{exact:true})}).click();
     await expectReaderPixels(page.locator('.reader-page-spread .reader-page-frame:not([aria-hidden]) img'));await page.locator('.reader-stage').tap();await page.getByRole('button',{name:'阅读设置',exact:true}).click();
-    await expect(page.getByRole('combobox',{name:'缩放方式'})).toContainText('适应窗口');
-    await expect(page.getByRole('slider',{name:'全景音量键翻页间隔'})).toHaveValue('1');await back(page);
+    await expect(page.getByRole('combobox',{name:'缩放方式'})).toContainText('适应高度');
+    await page.getByRole('button',{name:'翻页设置'}).click();
+    await expect(page.getByRole('slider',{name:'全景翻页页数'})).toHaveValue('1');
+    await back(page);await expect(page.locator('.is-mobile-tool-panel')).toHaveCount(0);await back(page);
     expect((await page.locator('.reader-footer').boundingBox())!.height).toBe((await page.locator('.reader-toolbar').boundingBox())!.height);
     const rail=page.getByRole('slider',{name:'阅读进度'}),r=(await rail.boundingBox())!;
     await page.mouse.move(r.x+3,r.y+22);await page.mouse.down();await page.mouse.move(r.x+r.width*.6,r.y+22,{steps:8});await page.mouse.up();
@@ -115,7 +117,17 @@ for(const mobile of [false,true]) test.describe(mobile?'phone panorama gestures'
     await expect(rail).toHaveAttribute('aria-valuenow','6');const first=await spread.evaluate(el=>getComputedStyle(el).transform);
     await page.mouse.move(r.x+r.width*.425,r.y+r.height/2);await expect(rail).toHaveAttribute('aria-valuenow','6');
     expect(await spread.evaluate(el=>getComputedStyle(el).transform)).not.toBe(first);expect(await page.evaluate(()=>(window as any).__ghosts)).toBe(0);await page.mouse.up();
-    if(mobile){await expect(page.locator('.mobile-reader-previews')).toBeVisible();const film=page.locator('.mobile-reader-filmstrip');await film.dispatchEvent('pointerdown');await film.evaluate(el=>el.scrollLeft=2*96);await expect(rail).toHaveAttribute('aria-valuenow','3');await film.dispatchEvent('pointerup');await back(page);}
+    if(mobile){
+      await expect(page.locator('.mobile-reader-previews')).toBeVisible();
+      await expect(rail).not.toHaveClass(/is-dragging/);
+      const film=page.locator('.mobile-reader-filmstrip');
+      const touch={pointerType:'touch',isPrimary:true,pointerId:1,button:0};
+      await film.dispatchEvent('pointerdown',touch);
+      await film.evaluate(el=>el.scrollLeft=2*96);
+      await expect(rail).toHaveAttribute('aria-valuenow','3');
+      await film.dispatchEvent('pointerup',touch);
+      await back(page);
+    }
     await page.mouse.click(r.x+r.width*.8,r.y+r.height/2);await expect.poll(()=>page.evaluate(()=>(window as any).__ghosts)).toBeGreaterThan(0);await expect(rail).toHaveAttribute('aria-valuenow','10');
   });
 });

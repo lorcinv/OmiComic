@@ -9,7 +9,7 @@ async function open(page: Page, sizes = [[600, 900], [600, 900], [1200, 1000], [
   await page.addInitScript(({ sizes, resumeIndex }) => {
     const api = (window as any).omicomic, getData = api.getAppData;
     api.getAppData = async () => {
-      const result = await getData(); result.data.settings.readerDefaultFitMode = 'fit-window';
+      const result = await getData(); result.data.settings.readerDefaultFitMode = 'fit-window'; result.data.settings.doublePageFirstSingle = false;
       result.data.recentOpened[0].currentPageIndex = resumeIndex;
       return result;
     };
@@ -89,16 +89,16 @@ test('ordinary reader contains extreme images and centers short fit-width pages'
 test('double pages fit the viewport, fall back for broad pairs and respond to resize', async ({ page }) => {
   await open(page);
   await page.getByRole('button', { name: '当前单页，点击切换双页', exact: true }).click();
-  await expect(page.locator('.reader-page-spread > figure')).toHaveCount(2); await contained(page);
+  await expect(page.locator('.reader-page-spread > figure:not([aria-hidden])')).toHaveCount(2); await contained(page);
   await page.setViewportSize({ width: 800, height: 960 });
-  await expect(page.locator('.reader-page-spread > figure')).toHaveCount(2); await contained(page);
+  await expect(page.locator('.reader-page-spread > figure:not([aria-hidden])')).toHaveCount(2); await contained(page);
   await page.setViewportSize({ width: 1440, height: 960 });
-  await expect(page.locator('.reader-page-spread > figure')).toHaveCount(2); await contained(page);
+  await expect(page.locator('.reader-page-spread > figure:not([aria-hidden])')).toHaveCount(2); await contained(page);
   await page.keyboard.press('ArrowRight');
   await expectReaderPixels(page.locator('[data-reader-page-index="2"] img'));
-  await expect(page.locator('.reader-page-spread > figure')).toHaveCount(2); await contained(page);
+  await expect(page.locator('.reader-page-spread > figure:not([aria-hidden])')).toHaveCount(2); await contained(page);
   await fit(page, '适应高度');
-  await expect(page.locator('.reader-page-spread > figure')).toHaveCount(1); await contained(page);
+  await expect(page.locator('.reader-page-spread > figure:not([aria-hidden])')).toHaveCount(1); await contained(page);
   await page.keyboard.press('Tab');
   await page.keyboard.press('ArrowRight');
   await expectReaderPixels(page.locator('[data-reader-page-index="3"] img')); await contained(page);
@@ -129,7 +129,7 @@ test('panorama uses its cross axis, clears old scroll, and restores the ordinary
 
 test('restoring the final page keeps it visible inside its fitted pair', async ({ page }) => {
   await open(page, [[1200, 1000], [1200, 1000]], 1);
-  await expect(page.locator('.reader-page-spread > figure')).toHaveCount(2);
+  await expect(page.locator('.reader-page-spread > figure:not([aria-hidden])')).toHaveCount(2);
   await expectReaderPixels(page.locator('[data-reader-page-index="1"] img'));
   await expect(page.getByRole('textbox', { name: '跳转到页码' })).toHaveValue('2');
   await contained(page);

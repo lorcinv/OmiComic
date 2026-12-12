@@ -18,9 +18,9 @@ async function open(page: import('@playwright/test').Page, slowSampling=false) {
   await page.locator('.page-panel.is-visible').evaluate(async element=>{await Promise.all(element.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>undefined)));});
 }
 
-test('ordinary reading exposes decoded originals while the optional fit filter is pending',async({page})=>{
+test('ordinary fit entry avoids flashing unfiltered screentones during a slow worker response',async({page})=>{
   await open(page,true);await page.waitForTimeout(150);
-  expect(await page.evaluate(()=>(window as any).__unfilteredVisible)).toBeGreaterThan(0);
+  expect(await page.evaluate(()=>(window as any).__unfilteredVisible)).toBe(0);
 });
 test('ordinary page turns keep source pixels visible without waiting for the fit filter',async({page})=>{
   await open(page,true);

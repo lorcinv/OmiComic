@@ -87,12 +87,12 @@ for(const device of ['phone','tablet'])test.describe(device,()=>{
     await expect(detail).toBeVisible();await expect(floating).toBeVisible();await expect(floating.locator('output')).toHaveText('2 / 4');
     await floating.getByRole('button',{name:'下一组预览',exact:true}).click();await expect(floating.locator('output')).toHaveText('3 / 4');
   });
-  test('double-tap setting persists, removes the tap delay, and preserves pinch zoom',async({page,context})=>{
+  test('double-tap setting persists, removes the tap delay, and preserves pinch zoom',async({page,context},testInfo)=>{
     await seed(page);await open(page);const input=await touch(context,page);
     const setting=page.getByRole('checkbox',{name:'双击放大画面',exact:true});
     await openSettings(page);await expect(setting).toBeChecked();
     await setting.uncheck();await expect.poll(()=>page.evaluate(async()=>(await window.omicomic.getAppData()).data!.settings.mobileReaderDoubleTapZoom)).toBe(false);
-    await page.screenshot({path:`.cache/android1191-tap-option/${device}-setting.png`});await closeSettings(page);
+    await page.screenshot({path:testInfo.outputPath(`${device}-setting.png`)});await closeSettings(page);
     const stage=page.locator('.reader-stage'),r=(await stage.boundingBox())!,x=r.x+r.width*.85,y=r.y+r.height*.5;
     const before=Number(await pageIndex(page));
     await page.evaluate(()=>{

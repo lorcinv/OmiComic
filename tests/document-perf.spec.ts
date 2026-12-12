@@ -80,8 +80,9 @@ test('card feedback stays subtle through a quick tap without a native highlight 
   await start(page,true);await page.waitForFunction(()=>document.querySelector('.mobile-resource-card'));
   await page.evaluate(()=>{window.omicomic.getResourcePages=()=>new Promise(()=>{});});
   const box=await page.evaluate(()=>{const r=document.querySelector('.mobile-resource-card')!.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+40};});
-  await page.mouse.move(box.x,box.y);await page.mouse.down();await page.mouse.up();await new Promise(r=>setTimeout(r,160));
+  await page.mouse.move(box.x,box.y);await page.mouse.down();await page.mouse.up();
+  await page.waitForFunction(()=>Number(getComputedStyle(document.querySelector('.mobile-resource-card')!,'::before').opacity)>.1);
   const state=await page.evaluate(()=>{const card=document.querySelector<HTMLElement>('.mobile-resource-card')!,style=getComputedStyle(card),overlay=getComputedStyle(card,'::before');return{overlay:Number(overlay.opacity),color:overlay.backgroundColor,opacity:style.opacity,tap:style.webkitTapHighlightColor};});
-  expect(state.overlay).toBeGreaterThan(.1);expect(state.color).toContain('0.1)');expect(state.opacity).toBe('1');expect(state.tap).toBe('rgba(0, 0, 0, 0)');
+  expect(state.overlay).toBeGreaterThan(.1);expect(state.color).toBe('rgba(95, 125, 175, 0.17)');expect(state.opacity).toBe('1');expect(state.tap).toBe('rgba(0, 0, 0, 0)');
   await page.waitForFunction(()=>!document.querySelector('.mobile-resource-card')?.hasAttribute('data-omi-pressed'));
 });

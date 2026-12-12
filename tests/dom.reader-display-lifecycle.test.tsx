@@ -25,7 +25,7 @@ it('uses no compositor colour filter for neutral adjustments while retaining rea
 const jobs=vi.hoisted(()=>[] as Array<(bitmap:ImageBitmap)=>void>);
 vi.mock('../src/reader/displaySampling',async original=>({
   ...await original<typeof import('../src/reader/displaySampling')>(),
-  queueDisplayRasterCommit:(run:()=>void)=>run(),
+  queueDisplayRasterCommit:(run:()=>void)=>{run();return () => false;},
   queueDisplaySampling:(_source:unknown,_width:number,_height:number,finish:(bitmap:ImageBitmap)=>void)=>{jobs.push(finish);return vi.fn();},
 }));
 function Page({name,report,sourceWidth=0,sourceHeight=0,sourceBytes=0,allowOriginal=false}:{name:string;report:(bytes:number)=>void;sourceWidth?:number;sourceHeight?:number;sourceBytes?:number;allowOriginal?:boolean}){

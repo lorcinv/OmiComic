@@ -17,7 +17,9 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
   useLayoutEffect(() => {
     const element = host.current, surface = canvas.current;
     const stage = element?.closest<HTMLElement>('.reader-stage');
-    if (!enabled || !element || !surface || !stage) return;
+    if (!enabled || !element || !surface || !stage) { setPreparedKey(''); return; }
+    const page = element.closest('[data-reader-page-index]');
+    const hidden = () => page?.getAttribute('aria-hidden') === 'true';
     lastRefresh.current = { denoise, sharpen, alignmentKey };
     const reportBytes = notify.current;
     let frame = 0, bytes = 0, disposed = false, intersecting = true, revision = 0, regionKey = '', mapping = '';
@@ -33,17 +35,18 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
     };
     const draw = () => {
       frame = 0;
-      if (disposed || !intersecting) return;
+      if (disposed || !intersecting || hidden()) return;
       const image = element.querySelector<HTMLImageElement>('.reader-effects-original img');
       if (!image?.complete || !image.naturalWidth) return;
       const box = image.getBoundingClientRect(), rect = element.getBoundingClientRect();
       const clip = stage.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
       const region = desktopViewportRaster(box, clip, image.naturalWidth, image.naturalHeight, dpr);
-      if (!region) return;
+      if (!region) { cancelProcessing(); regionKey = ''; return; }
       const layout = getComputedStyle(image);
       const scaleX = box.width / (Number.parseFloat(layout.width) || image.offsetWidth || box.width);
       const scaleY = box.height / (Number.parseFloat(layout.height) || image.offsetHeight || box.height);
-      const nextMapping = JSON.stringify([layout.width, layout.height, scaleX, scaleY, dpr, (box.left - rect.left) / scaleX, (box.top - rect.top) / scaleY]);
+      const zoom = stage.dataset.readerZoom;
+      const nextMapping = JSON.stringify([zoom, layout.width, layout.height, scaleX, scaleY, dpr, (box.left - rect.left) / scaleX, (box.top - rect.top) / scaleY]);
       const { denoise, sharpen } = effects.current;
       const effectKey = JSON.stringify([sourceKey, denoise, sharpen]);
       const visible = viewportRaster(box, clip, image.naturalWidth, image.naturalHeight, dpr, 0);
@@ -53,14 +56,17 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
       cancelProcessing();
       regionKey = key;
       const expected = revision;
-      const current = () => !disposed && revision === expected && regionKey === key;
+      const current = () => !disposed && intersecting && !hidden() && revision === expected
+        && regionKey === key && stage.dataset.readerZoom === zoom;
+      const stillVisible = () => viewportRaster(image.getBoundingClientRect(), stage.getBoundingClientRect(),
+        image.naturalWidth, image.naturalHeight, dpr, 0) !== null;
       const paintSource = (context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D) => {
         context.imageSmoothingEnabled = true; context.imageSmoothingQuality = 'high';
         context.drawImage(image, region.x, region.y, region.sourceWidth, region.sourceHeight, 0, 0, region.pixelsWide, region.pixelsHigh);
       };
       const commit = (bitmap?: ImageBitmap) => {
         try {
-          if (!current()) return;
+          if (!current() || (bitmap && !stillVisible())) return;
           if (surface.width !== region.pixelsWide) surface.width = region.pixelsWide;
           if (surface.height !== region.pixelsHigh) surface.height = region.pixelsHigh;
           const context = surface.getContext('2d');
@@ -88,7 +94,7 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
       if (!denoise && !sharpen) { commit(); return; }
       surface.dataset.processing = 'pending';
       stop = queueImageProcessing(async () => {
-        if (!current()) throw Error('Cancelled');
+        if (!current() || !stillVisible()) throw Error('Cancelled');
         const input = new OffscreenCanvas(region.pixelsWide, region.pixelsHigh);
         const context = input.getContext('2d');
         if (!context) throw Error('No viewport processing surface');
@@ -104,23 +110,27 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
         }).catch(() => { if (current()) surface.dataset.processing = 'error'; });
       });
     };
-    const schedule = () => { if (!disposed && intersecting && !frame) frame = requestAnimationFrame(draw); };
-    refresh.current = () => { regionKey = ''; schedule(); };
+    const schedule = () => { if (!disposed && intersecting && !hidden() && !frame) frame = requestAnimationFrame(draw); };
+    const invalidate = () => { cancelProcessing(); regionKey = ''; };
+    refresh.current = () => { invalidate(); schedule(); };
     const spread = element.closest<HTMLElement>('.reader-page-spread');
     const transformKey = () => spread ? [spread.style.scale, spread.style.translate, spread.style.transform, spread.style.getPropertyValue('--reader-panorama-translate')].join('|') : '';
     let lastTransform = transformKey();
     const changes = new MutationObserver(records => {
+      if (hidden()) { invalidate(); return; }
       if (!intersecting) return;
       const nextTransform = transformKey();
       if (records.every(record => record.target === spread) && nextTransform === lastTransform) return;
       lastTransform = nextTransform; schedule();
     });
     if (spread) changes.observe(spread, { attributes: true, attributeFilter: ['style'] });
-    const page = element.closest('[data-reader-page-index]');
     if (page) changes.observe(page, { attributes: true, attributeFilter: ['style', 'aria-hidden'] });
     const resize = new ResizeObserver(schedule);
     resize.observe(element); resize.observe(stage);
-    const visible = new IntersectionObserver(entries => { intersecting = entries[0]?.isIntersecting ?? false; if (intersecting) schedule(); }, { root: stage });
+    const visible = new IntersectionObserver(entries => {
+      intersecting = entries[entries.length - 1]?.isIntersecting ?? false;
+      if (intersecting) schedule(); else invalidate();
+    }, { root: stage });
     visible.observe(element);
     element.addEventListener('load', schedule, true);
     spread?.addEventListener('omi-reader-aligned', schedule);

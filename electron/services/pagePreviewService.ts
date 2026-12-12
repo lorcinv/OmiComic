@@ -1,37 +1,108 @@
-import { decodeThumbnail } from './thumbnailDecoder';
+import { decodeThumbnail, thumbnailConcurrency } from './thumbnailDecoder';
+import { onReaderIdle, readerBodyBusy } from './foregroundWork';
+import { readThumbnailDisk, writeThumbnailDisk } from './thumbnailDiskCache';
 
-// Share a bounded native decode lane between library covers and page previews.
-let active=false;
-const waiting:Array<{priority:number;run:()=>void}>=[];
-function pump(){
-  if(active)return;
-  waiting.sort((a,b)=>a.priority-b.priority);
-  const next=waiting.shift();if(!next)return;active=true;next.run();
+// Bound the number of source buffers in flight, including archive reads.
+// Covers alone never open a second renderer during library startup.
+let active = 0;
+const waiting: Array<{ priority: number; run: () => void }> = [];
+function pump() {
+  if (!waiting.length) return;
+  waiting.sort((a,b) => a.priority - b.priority);
+  while (waiting.length && active < thumbnailConcurrency()) {
+    // A load may synchronously admit a foreground request. Recheck at each
+    // cold dispatch, including the second lane after a scrub release.
+    if (readerBodyBusy()) { onReaderIdle(pump); return; }
+    if (active && waiting[0].priority > 0) return;
+    active++;
+    waiting.shift()!.run();
+  }
 }
-const pending = new Map<string, Promise<{url:string;width:number;height:number}>>();
-const cache = new Map<string, {url:string;width:number;height:number}>();
+type Thumbnail = Awaited<ReturnType<typeof decodeThumbnail>>;
+type Preview = { controller: AbortController; users: number; result: Promise<Thumbnail> };
+const pending = new Map<string, Preview>();
+const cache = new Map<string, Thumbnail>();
+const namespace = 'page-preview-v1';
+const version = '360:native-orientation';
+let generation = 0;
+export function clearPagePreviewCache() { generation++; cache.clear(); }
+function remember(key: string, image: Thumbnail) {
+  cache.delete(key);
+  cache.set(key, image);
+  while (cache.size > 160) cache.delete(cache.keys().next().value!);
+  return image;
+}
 
 /** Full-size pixels stay in the decoder process; the queue retains small URLs. */
-export function nativePageThumbnail(sourcePath:string, load?:()=>Promise<Buffer>,priority=1):ReturnType<typeof decodeThumbnail> {
-  return new Promise((resolve,reject)=>{
-    waiting.push({priority,run:()=>{void decodeThumbnail(sourcePath,load).then(resolve,reject).finally(()=>{active=false;pump();});}});
+export function nativePageThumbnail(sourcePath: string, load?: () => Promise<Buffer>, priority = 1, signal?: AbortSignal): Promise<Thumbnail> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      const index = waiting.indexOf(task);
+      if (index >= 0) waiting.splice(index, 1);
+      reject(signal?.reason);
+    };
+    const task = { priority, run() {
+      signal?.removeEventListener('abort', cancel);
+      void decodeThumbnail(sourcePath, load, signal).then(resolve, reject).finally(() => { active--; pump(); });
+    } };
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', cancel, { once: true });
+    waiting.push(task);
     queueMicrotask(pump);
   });
 }
 
-export function pagePreview(key:string, sourcePath:string, dimensions:(bytes:Buffer)=>{width:number;height:number}|null, load?:()=>Promise<Buffer>) {
-  const saved=cache.get(key);
-  if(saved){cache.delete(key);cache.set(key,saved);return Promise.resolve(saved);}
-  const running=pending.get(key);if(running)return running;
-  const task=nativePageThumbnail(sourcePath,load?async()=>{
-    const data=await load(),size=dimensions(data);
-    if(data.length>256*1024*1024||!size||size.width*size.height>100_000_000)throw Error('PREVIEW_TOO_LARGE');
-    return data;
-  }:undefined,0).then(result=>{
-    cache.set(key,result);while(cache.size>160)cache.delete(cache.keys().next().value!);
-    return result;
+export async function pagePreview(sourceKey: string, sourcePath: string, dimensions: (bytes: Buffer) => {width:number;height:number}|null,
+  load?: (signal: AbortSignal) => Promise<Buffer>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const epoch = generation;
+  const key = JSON.stringify([namespace, version, sourceKey]);
+  const saved = cache.get(key);
+  if (saved) return remember(key, saved);
+  const disk = await readThumbnailDisk(key, version, namespace);
+  signal?.throwIfAborted();
+  if (epoch === generation && disk?.url && disk.width && disk.height) {
+    return remember(key, { url: disk.url, width: disk.width, height: disk.height });
+  }
+  // Another caller may have finished decoding while this lookup was in flight.
+  const current = cache.get(key);
+  if (current) return remember(key, current);
+  let task = pending.get(key);
+  if (!task) {
+    const controller = new AbortController();
+    const result = nativePageThumbnail(sourcePath, load ? async () => {
+      const data = await load(controller.signal);
+      controller.signal.throwIfAborted();
+      const size = dimensions(data);
+      if (data.length > 256*1024*1024 || !size || size.width*size.height > 100_000_000) throw Error('PREVIEW_TOO_LARGE');
+      return data;
+    } : undefined, 0, controller.signal).then(image => {
+      controller.signal.throwIfAborted();
+      if (generation === epoch) {
+        remember(key, image);
+        void writeThumbnailDisk(key, version, image, namespace);
+      }
+      return image;
+    }).finally(() => {
+      if (pending.get(key)?.controller === controller) pending.delete(key);
+    });
+    task = { controller, result, users: 0 };
+    pending.set(key, task);
+  }
+  // The same page can be visible in multiple views. Only the last subscriber
+  // cancels the queued decode or in-flight archive read.
+  const shared = task;
+  shared.users++;
+  if (!signal) return shared.result;
+  return new Promise<Thumbnail>((resolve, reject) => {
+    const cancel = () => {
+      if (--shared.users === 0 && pending.get(key) === shared) {
+        pending.delete(key);
+        shared.controller.abort();
+      }
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    void shared.result.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
   });
-  pending.set(key,task);
-  void task.finally(()=>{if(pending.get(key)===task)pending.delete(key);}).catch(()=>{});
-  return task;
 }

@@ -31,6 +31,18 @@ beforeEach(()=>{
 });
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks();});
 
+it('marks only the requested body during a scrub, even when another page appears first',async()=>{
+  const view=render(<Scene/>),stage=view.container.querySelector<HTMLElement>('.reader-stage')!;
+  const target=stage.querySelector<HTMLElement>('[data-native-image="b"]')!.closest('figure')!;
+  await mutations(()=>{target.dataset.nativeWorkKey='page2';stage.dataset.readerScrubbing='true';stage.dataset.readerScrubTarget='page2';});
+  nextFrame();
+  expect(geometry().slots.map((s:any)=>s.target)).toEqual([undefined,true]);
+  nextFrame();nextFrame();
+  await mutations(()=>{stage.dataset.readerScrubTarget='missing';});
+  nextFrame();
+  expect(geometry().slots.some((s:any)=>s.target)).toBe(false);
+});
+
 it('reads shared ancestor styles once per frame and skips offscreen raster styles',()=>{
   const view=render(<Scene/>),spread=view.container.querySelector('.reader-page-spread')!,offscreen=view.container.querySelector('[data-native-image="offscreen"]')!;
   expect(styleReads.mock.calls.filter(([node])=>node===spread)).toHaveLength(1);

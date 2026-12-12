@@ -125,10 +125,14 @@ final class ZipArchive {
     Inflater inflater=new Inflater(true);
     return new ImageInput(new InflaterInputStream(raw,inflater,65536){@Override public void close()throws IOException{try{super.close();}finally{inflater.end();}}},e.size,limit,e.crc);
   }
-  /** Stream nested containers to private cache without allocating a whole ZIP in RAM. */
-  void copyTo(SeekableSource source,String name,OutputStream output,long limit)throws IOException{
+  Entry checkCopySize(String name,long limit)throws IOException{
     Entry e=entries.get(name);if(e==null)throw new FileNotFoundException("内层压缩包已不存在。");
     if(e.size>limit)throw new IOException("内层压缩包超过 "+(limit/(1024*1024))+" MiB，请先解压后打开。");
+    return e;
+  }
+  /** Stream nested containers to private cache without allocating a whole ZIP in RAM. */
+  void copyTo(SeekableSource source,String name,OutputStream output,long limit)throws IOException{
+    Entry e=checkCopySize(name,limit);
     long start=dataStart(source,e);
     Inflater inflater=e.method==8?new Inflater(true):null;
     try(InputStream raw=source.stream(start,e.packed);InputStream input=inflater==null?raw:new InflaterInputStream(raw,inflater,65536)){

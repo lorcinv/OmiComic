@@ -77,7 +77,7 @@ test.describe('Android card feedback',()=>{
     const box=(await card.boundingBox())!;
     await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();
     await expect(card).toHaveAttribute('data-omi-pressed','true');
-    await page.waitForTimeout(100);
+    await expect.poll(()=>card.evaluate(el=>getComputedStyle(el,'::before').opacity)).toBe('1');
     const veil=await card.evaluate(el=>({card:getComputedStyle(el).opacity,color:getComputedStyle(el,'::before').backgroundColor,opacity:getComputedStyle(el,'::before').opacity}));
     expect(veil.card).toBe('1');expect(veil.opacity).toBe('1');expect(veil.color).toContain(theme==='night'?'0.15':'0.17');
     await page.screenshot({path:`test-results/card-press1185-${theme}.png`});

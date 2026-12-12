@@ -44,7 +44,9 @@ it('reads Android uiMode rather than the fixed light WebView theme', async () =>
   vi.doMock('../src/android/bridge',()=>({hasAndroidRenderer:()=>true,androidCall:vi.fn(async()=>nativeDark)}));
   vi.stubGlobal('matchMedia',()=>({matches:false}));
   const theme=await import('../src/theme');
+  document.documentElement.dataset.colorTheme='night';
   await theme.initializeSystemTheme();
+  expect(document.documentElement.dataset.colorTheme).toBe('night');
   theme.应用主题设置({colorTheme:'nord',followSystemTheme:true});
   expect(document.documentElement.dataset.colorTheme).toBe('night');
   nativeDark=false;

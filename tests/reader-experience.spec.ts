@@ -142,28 +142,32 @@ test('a stalled prefetch cannot block a new visible page', async ({ page }) => {
 test('fast mouse drags cover more distance and retain stronger release momentum', async ({ page }) => {
   await seedReader(page);
   const measurements: Array<{ drag: number; coast: number }> = [];
-  for (const delay of [100, 5]) {
+  for (const delay of [140, 5]) {
     if (measurements.length) await page.reload();
     await openReader(page);
     await page.getByRole('button', { name: '开启全景连环画', exact: true }).click();
     await expect(page.locator('.reader-stage.is-panorama')).toBeVisible();
     const figure = page.locator('[data-reader-page-index="12"]');
+    // Measure movement only once neighbouring page sizes have settled.
+    for (const index of [11,13]) await expect(page.locator(`[data-reader-page-index="${index}"] img`)).toHaveJSProperty('naturalWidth',1000);
     const stage = (await page.locator('.reader-stage').boundingBox())!;
+    await expect.poll(async()=>{const box=(await figure.boundingBox())!;return Math.abs(box.x+box.width/2-stage.x-stage.width/2);}).toBeLessThan(2);
     const x = stage.x + stage.width * .7, y = stage.y + stage.height * .5;
     await page.mouse.move(x, y);
     const startX = (await figure.boundingBox())!.x;
     await page.evaluate(() => {
-      // Measure release in the browser, so an automation round trip does not
-      // turn a quick swipe into a deliberate pause before releasing the mouse.
+      // Read the last held position before pointerup rebases the spread.
+      // The bubbling phase can observe an intermediate, unpainted coordinate.
       window.addEventListener('pointerup', () => {
         (window as any).__releaseX = document.querySelector('[data-reader-page-index="12"]')!.getBoundingClientRect().x;
-      }, { once: true });
+      }, { capture:true, once: true });
     });
     await page.mouse.down();
-    for (let step = 1; step <= 8; step++) {
+    for (let step = 1; step <= 6; step++) {
       await page.waitForTimeout(delay);
-      await page.mouse.move(x - step * 40, y);
+      await page.mouse.move(x - step * 55, y);
     }
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
     await page.mouse.up();
     const releaseX = await page.evaluate(() => (window as any).__releaseX as number);
     await page.waitForTimeout(160);
@@ -205,18 +209,21 @@ for (const flow of ['horizontal', 'vertical', 'rtl']) {
     ] as const) {
       await page.evaluate(vertical => {
         (window as any).__turnFrames = new Promise(resolve => {
-          const samples: Array<{ time: number; position: number; loaded: boolean }> = [];
-          const start = performance.now();
-          function sample() {
-            const frame = document.querySelector('[data-reader-page-index="12"]')!;
-            const image = frame?.querySelector('img');
-            const rect = frame?.getBoundingClientRect();
-            samples.push({ time: performance.now() - start, position: rect ? vertical ? rect.y : rect.x : NaN,
-              loaded: Boolean(image?.complete && image.naturalWidth && getComputedStyle(frame).visibility === 'visible') });
-            if (performance.now() - start < 800) requestAnimationFrame(sample);
-            else resolve(samples);
-          }
-          sample();
+          // Locator actionability checks are outside the page-turn interval.
+          window.addEventListener('click',()=>{
+            const samples: Array<{ time: number; position: number; loaded: boolean }> = [];
+            const start = performance.now();
+            function sample() {
+              const frame = document.querySelector('[data-reader-page-index="12"]')!;
+              const image = frame?.querySelector('img');
+              const rect = frame?.getBoundingClientRect();
+              samples.push({ time: performance.now() - start, position: rect ? vertical ? rect.y : rect.x : NaN,
+                loaded: Boolean(image?.complete && image.naturalWidth && getComputedStyle(frame).visibility === 'visible') });
+              if (performance.now() - start < 800) requestAnimationFrame(sample);
+              else resolve(samples);
+            }
+            sample();
+          },{capture:true,once:true});
         });
       }, flow === 'vertical');
       await page.getByRole('button', { name: button, exact: true }).click();

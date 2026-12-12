@@ -18,7 +18,7 @@ export function 应用主题配色(输入: unknown): 主题配色 {
   return 配色;
 }
 
-let preferences: ThemePreferences = {};
+let preferences: ThemePreferences | undefined;
 let systemDark = false;
 let initialized: Promise<void> | undefined;
 const listeners = new Set<() => void>();
@@ -27,7 +27,8 @@ const getSystemDark = () => systemDark;
 function updateSystemDark(dark: boolean) {
   if (systemDark === dark) return;
   systemDark = dark;
-  应用主题配色(effectiveColorTheme(preferences, systemDark));
+  // Android can answer before the saved palette arrives. Keep the launch theme until then.
+  if (preferences) 应用主题配色(effectiveColorTheme(preferences, systemDark));
   listeners.forEach(listener => listener());
 }
 export function initializeSystemTheme(): Promise<void> {

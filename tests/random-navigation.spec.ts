@@ -57,7 +57,7 @@ async function snapshot(page: Page) {
 async function randomSwitch(page: Page, mobile: boolean) {
   if (mobile) await page.getByRole('button', { name: '显示选项', exact: true }).click();
   await page.getByRole('switch', { name: '随机阅读', exact: true }).click();
-  if (mobile) await page.getByRole('button', { name: '关闭显示选项', exact: true }).click();
+  if (mobile) await page.locator('.mobile-sheet-overlay').last().dispatchEvent('click');
 }
 async function batchNames(page: Page) {
   const names = new Map<string, string>();
@@ -99,7 +99,13 @@ for (const mobile of [false, true]) test.describe(mobile ? 'phone random and nav
   });
   test('random creates one full batch, redraws it and restores the original position', async ({ page }) => {
     await openLibrary(page);
-    await page.locator('.resource-list-scroll').evaluate(element => { element.scrollTop = 3000; });
+    await page.locator('.resource-list-scroll').evaluate(async element => {
+      // Capture the position after the virtual grid has measured the loaded fonts.
+      await document.fonts.ready;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      element.scrollTop = 3000;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    });
     await expect.poll(async () => (await snapshot(page)).index).toBeGreaterThan(5);
     const before = await snapshot(page);
     await randomSwitch(page, mobile);

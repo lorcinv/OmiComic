@@ -6,6 +6,9 @@ it('limits display copies to one per animation frame and submits visible pages f
   const copied: string[] = [];
   try {
     queueDisplayRasterCommit(() => copied.push('offscreen'), false);
+    const remove = queueDisplayRasterCommit(() => copied.push('obsolete'));
+    expect(remove()).toBe(true);
+    expect(remove()).toBe(false);
     queueDisplayRasterCommit(() => copied.push('visible'));
     queueDisplayRasterCommit(() => copied.push('visible-partner'));
     expect(copied).toEqual([]);
@@ -143,7 +146,7 @@ it('runs two large desktop pages together without reviving a cancelled spread', 
     postMessage(task: { id: number; url: string }) { this.posted.push(task); }
     reply() {
       const bitmap = { close: vi.fn() };
-      this.onmessage?.({ data: { id: this.posted.at(-1)!.id, bitmap } });
+      this.onmessage?.({ data: { id: this.posted.filter(task => task.url).at(-1)!.id, bitmap } });
       return bitmap;
     }
   }
@@ -167,6 +170,7 @@ it('runs two large desktop pages together without reviving a cancelled spread', 
     expect(second.posted[0].url).toContain('partner');
     expect(c.finished).not.toHaveBeenCalled();
     a.cancel();
+    expect(first.posted.at(-1)).toEqual({ cancel: first.posted[0].id });
     expect(first.terminate).not.toHaveBeenCalled();
     expect(second.terminate).not.toHaveBeenCalled();
     expect(first.reply().close).toHaveBeenCalledOnce();

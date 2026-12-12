@@ -15,6 +15,9 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 final class LocalLibrary {
   interface ReaderPreviewSource {byte[] preview(String url)throws Exception;}
@@ -23,6 +26,78 @@ final class LocalLibrary {
     ReaderPreview(byte[] bytes,boolean oriented){this.bytes=bytes;this.oriented=oriented;}
   }
   private volatile ReaderPreviewSource readerPreviewSource;
+  // Only admission of cold previews waits. Body workers never wait for the
+  // preview lock, and a warm bitmap or disk hit bypasses this gate entirely.
+  static final class BodyPriority {
+    private int active;
+    synchronized Closeable enter(){
+      active++;
+      return ()->{synchronized(this){if(--active==0)notifyAll();}};
+    }
+    synchronized boolean busy(){return active!=0;}
+    synchronized void awaitIdle()throws InterruptedException{while(active!=0)wait();}
+  }
+  private final BodyPriority bodies=new BodyPriority();
+  Closeable foregroundBody(){return bodies.enter();}
+  void awaitPreviewTurn()throws InterruptedException{bodies.awaitIdle();}
+
+  // Share only authorized, signature-matched pages. FutureTask runs on the
+  // existing caller's worker; no executor, queue or extra byte budget.
+  static final class ArchivePages {
+    private final Map<List<String>,FutureTask<byte[]>> reads=new HashMap<>();
+    private final Map<List<String>,FutureTask<ImageAnimation.Info>> probes=new LinkedHashMap<>(32,.75f,true);
+    private final Map<List<String>,java.lang.ref.WeakReference<byte[]>> handoff=new LinkedHashMap<>();
+    private static <T> T join(FutureTask<T> task)throws Exception{
+      try{return task.get();}
+      catch(ExecutionException failed){
+        Throwable cause=failed.getCause();
+        if(cause instanceof Error)throw (Error)cause;
+        if(cause instanceof Exception)throw (Exception)cause;
+        throw new IOException(cause);
+      }
+    }
+    byte[] read(List<String> key,Callable<byte[]> load)throws Exception{
+      FutureTask<byte[]> task;
+      synchronized(this){
+        java.lang.ref.WeakReference<byte[]> ref=handoff.remove(key);
+        byte[] ready=ref==null?null:ref.get();if(ready!=null)return ready;
+        task=reads.computeIfAbsent(key,k->new FutureTask<>(load));
+      }
+      try{task.run();return join(task);}
+      finally{if(task.isDone())synchronized(this){reads.remove(key,task);}}
+    }
+    ImageAnimation.Info probe(List<String> key,Callable<ImageAnimation.Info> inspect)throws Exception{
+      FutureTask<ImageAnimation.Info> task;
+      synchronized(this){task=probes.computeIfAbsent(key,k->new FutureTask<>(inspect));}
+      try{task.run();return join(task);}
+      catch(Exception|Error failure){if(task.isDone())synchronized(this){probes.remove(key,task);}throw failure;}
+      finally{
+        synchronized(this){
+          Iterator<FutureTask<ImageAnimation.Info>> it=probes.values().iterator();
+          while(probes.size()>512&&it.hasNext())if(it.next().isDone())it.remove();
+        }
+      }
+    }
+    ImageAnimation.Info inspectJpeg(List<String> key,Callable<byte[]> load)throws Exception{
+      byte[] bytes=read(key,load);
+      // The extension is a hint only. Inspect the actual container, including
+      // mislabeled GIF/APNG/WebP, before passing any bitmap to the surface.
+      try(ImageInput input=new ImageInput(new ByteArrayInputStream(bytes),bytes.length,MAX_IMAGE,null)){
+        ImageAnimation.Info info=ImageAnimation.inspect(input);
+        if(info==null)synchronized(this){
+          handoff.put(key,new java.lang.ref.WeakReference<>(bytes));
+          while(handoff.size()>12)handoff.remove(handoff.keySet().iterator().next());
+        }
+        return info;
+      }
+    }
+    synchronized void clear(){handoff.clear();probes.clear();}
+  }
+  private final ArchivePages archivePages=new ArchivePages();
+  private List<String> archiveKey(Media m,Entry entry)throws IOException{
+    if(!identity(entry).equals(m.identity))throw new IOException("文件已改变，请刷新目录。");
+    return Arrays.asList(m.path,m.inner,m.identity,Long.toString(mediaEpoch));
+  }
   private final Context context;
   private final ContentResolver resolver;
   private final SharedPreferences grants;
@@ -42,6 +117,9 @@ final class LocalLibrary {
   private final DiskCache readerRasters;
   private final java.util.concurrent.ScheduledExecutorService readerCleanup=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
   private final java.util.concurrent.Future<?> readerStartupCleanup;
+  // Guarded by dataLock. The startup sweep never holds it during disk I/O.
+  private long readerPageLimit=384L*1024*1024;
+  private boolean readerPagesReady;
   private final java.util.concurrent.atomic.AtomicLong readerSessionEpoch=new java.util.concurrent.atomic.AtomicLong();
   private final java.util.concurrent.atomic.AtomicBoolean readerSessionActive=new java.util.concurrent.atomic.AtomicBoolean();
   private final DiskCache folderCovers;
@@ -64,9 +142,10 @@ final class LocalLibrary {
   private final Map<String,Media> media=new LinkedHashMap<>();
   private final NativeArchives nativeArchives,previewArchives;
   private static final long MAX_FILE=1024L*1024*1024,MAX_IMAGE=64L*1024*1024;
+  private static final int COVER_MIN_EDGE=480, COVER_MAX_EDGE=600, COVER_JPEG_QUALITY=82;
   private static final String[] COLUMNS={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED};
   private static final class Entry {String name,path,mime;Uri uri;long size,modified,cachedAt;boolean directory;}
-  private static final class Media {Doc pdfDoc;int pdfPage;String fitAxis;File encodedFile;String encodedKey,bodyUrl;android.graphics.Rect region;int targetWidth;String path,inner,identity;boolean preview;List<String> archiveCover;Media(String p,String i,boolean t,String id){path=p;inner=i;preview=t;identity=id;}}
+  private static final class Media {Doc pdfDoc;int pdfPage;String fitAxis;File encodedFile;String encodedKey,bodyUrl;android.graphics.Rect region;int targetWidth;String path,inner,identity;boolean preview,cover;List<String> archiveCover;Media(String p,String i,boolean t,String id){path=p;inner=i;preview=t;identity=id;}}
   private static final class Doc {String path;SeekableSource source;ZipArchive epubZip;PdfRenderer pdf;PdfRenderer.Page detailPage;int detailPageIndex=-1;long detailPageUse;int pdfPageCount;final Map<Integer,int[]> pdfSizes=new java.util.concurrent.ConcurrentHashMap<>();boolean closed;File imageDirectory;List<String> chapters=new ArrayList<>();final Map<String,String> epubNavigation=new LinkedHashMap<>();}
   private static final class CoverScan {
     final Deque<Entry> remaining=new ArrayDeque<>();
@@ -85,14 +164,20 @@ final class LocalLibrary {
     mediaEpoch=context.getSharedPreferences("omi-cache",0).getLong("mediaEpoch",0);
     // Keep derived caches across restarts, keyed by granted URI + size + modification time.
     thumbnails=new DiskCache(new File(context.getCacheDir(),"covers"),128L*1024*1024);
-    readerPages=new DiskCache(new File(context.getCacheDir(),"reader-pages"),384L*1024*1024,64*1024*1024);
+    readerPages=new DiskCache(new File(context.getCacheDir(),"reader-pages"),readerPageLimit,64*1024*1024);
     readerRasters=new DiskCache(new File(context.getCacheDir(),"reader-rasters"),128L*1024*1024,24*1024*1024);
     // Raw pages and non-seekable copies are session scratch, including leftovers
     // from a killed process or the old mixed raw/raster cache.
     folderCovers=new DiskCache(new File(context.getCacheDir(),"folder-covers"),2*1024*1024);
     DiskCache indexCache=new DiskCache(new File(context.getCacheDir(),"archive-indexes"),16*1024*1024);
     nativeArchives=new NativeArchives(indexCache,readerPages,true,new File(context.getCacheDir(),"nested-reader"));previewArchives=new NativeArchives(indexCache,readerPages,false,new File(context.getCacheDir(),"nested-preview"));
-    readerStartupCleanup=readerCleanup.submit(()->{readerPages.clear();clearSourceCopies();});
+    readerStartupCleanup=readerCleanup.submit(()->{
+      readerPages.clear();clearSourceCopies();
+      synchronized(dataLock){
+        readerPages.setLimit(readerPageLimit);
+        readerPagesReady=true;
+      }
+    });
   }
   private void awaitReaderCleanup()throws Exception{readerStartupCleanup.get();}
   private void configureCaches(JSONObject settings){
@@ -100,7 +185,9 @@ final class LocalLibrary {
     thumbnails.setLimit(Math.max(64,Math.min(512,settings.optInt("androidThumbnailCacheSizeMb",128)))*1024L*1024);
     long total=Math.max(0,Math.min(2048,settings.optInt("androidReaderDiskCacheSizeMb",512)))*1024L*1024;
     long persistent=Math.min(128L*1024*1024,total/2);
-    readerRasters.setLimit(persistent);readerPages.setLimit(total-persistent);
+    readerRasters.setLimit(persistent);
+    readerPageLimit=total-persistent;
+    if(readerPagesReady)readerPages.setLimit(readerPageLimit);
   }
   private JSONObject cacheInfo()throws Exception{return new JSONObject().put("thumbnailBytes",thumbnails.size()).put("thumbnailLimit",thumbnails.limit()).put("readerBytes",readerPages.size()+readerRasters.size()).put("readerLimit",readerPages.limit()+readerRasters.limit()).put("readerTemporaryBytes",readerPages.size()).put("readerRasterBytes",readerRasters.size()).put("readerRasterLimit",readerRasters.limit());}
   void beginReaderSession(){
@@ -115,7 +202,7 @@ final class LocalLibrary {
       fileAccess.writeLock().lock();try{
         if(readerSessionActive.get()||epoch!=readerSessionEpoch.get())return;
         for(Doc doc:documents.values())synchronized(doc){closeDetailPage(doc);}
-        nativeArchives.release();previewArchives.release();readerPages.clear();clearSourceCopies();
+        archivePages.clear();nativeArchives.release();previewArchives.release();readerPages.clear();clearSourceCopies();
       }finally{fileAccess.writeLock().unlock();}
     });
   }
@@ -271,18 +358,75 @@ final class LocalLibrary {
     }
 
   }
-  static int natural(String a,String b){
-    int i=0,j=0;
-    while(i<a.length()&&j<b.length()){
-      char x=a.charAt(i),y=b.charAt(j);
-      if(Character.isDigit(x)&&Character.isDigit(y)){
-        int ia=i,jb=j;while(i<a.length()&&Character.isDigit(a.charAt(i)))i++;while(j<b.length()&&Character.isDigit(b.charAt(j)))j++;
-        while(ia<i-1&&a.charAt(ia)=='0')ia++;while(jb<j-1&&b.charAt(jb)=='0')jb++;
-        int c=Integer.compare(i-ia,j-jb);if(c!=0)return c;
-        for(int k=0;k<i-ia;k++){c=Character.compare(a.charAt(ia+k),b.charAt(jb+k));if(c!=0)return c;}
-      }else{int c=Character.compare(Character.toLowerCase(x),Character.toLowerCase(y));if(c!=0)return c;i++;j++;}
+  // Shared by directory listings and NativeArchives. Keep ordinary scans
+  // allocation-free and defer locale data until distinct non-ASCII units occur.
+  private static final String PUNCTUATION=" !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>'-";
+  private static int digit(int c){
+    return c>=48&&c<=57?c-48:c>=0xff10&&c<=0xff19?c-0xff10:-1;
+  }
+  private static int rank(int c){
+    if(c<128)return (c>=65&&c<=90)||(c>=97&&c<=122)?2:0;
+    if((c>=0x3041&&c<=0x30ff)||(c>=0x31f0&&c<=0x31ff)||(c>=0xff66&&c<=0xff9f))return 3;
+    if((c>=0x4e00&&c<=0x9fff)||(c>=0x3400&&c<=0x4dbf)||(c>=0xf900&&c<=0xfaff))return 5;
+    Character.UnicodeScript script=Character.UnicodeScript.of(c);
+    if(script==Character.UnicodeScript.HAN)return 5;
+    if(script==Character.UnicodeScript.LATIN)return 2;
+    return Character.isLetter(c)?4:0;
+  }
+  private static final class NameCollation {
+    static ThreadLocal<java.text.Collator> forLocale(Locale locale){
+      return ThreadLocal.withInitial(()->{
+        java.text.Collator c=java.text.Collator.getInstance(locale);
+        c.setStrength(java.text.Collator.PRIMARY);
+        return c;
+      });
     }
-    return Integer.compare(a.length(),b.length());
+    static final ThreadLocal<java.text.Collator> en=forLocale(Locale.ENGLISH),ja=forLocale(Locale.JAPANESE),zh=forLocale(Locale.CHINA);
+  }
+  static int natural(String a,String b){
+    if(a==b)return 0;
+    int i=0,j=0,tie=0;
+    while(true){
+      int start=i,other=j;
+      while(i<a.length()&&(a.charAt(i)=='-'||a.charAt(i)==39))i++;
+      while(j<b.length()&&(b.charAt(j)=='-'||b.charAt(j)==39))j++;
+      if(tie==0&&(start!=i||other!=j)){
+        tie=i-start-(j-other);
+        for(int k=0;tie==0&&k<i-start;k++)tie=a.charAt(start+k)-b.charAt(other+k);
+      }
+      if(i==a.length()||j==b.length())return i<a.length()?1:j<b.length()?-1:tie;
+      int x=a.codePointAt(i),y=b.codePointAt(j);
+      int dx=digit(x),dy=digit(y);
+      if(dx>=0&&dy>=0){
+        start=i;other=j;
+        while(i<a.length()&&digit(a.charAt(i))==0)i++;
+        while(j<b.length()&&digit(b.charAt(j))==0)j++;
+        int ia=i,jb=j;
+        while(i<a.length()&&digit(a.charAt(i))>=0)i++;
+        while(j<b.length()&&digit(b.charAt(j))>=0)j++;
+        int c=Integer.compare(i-ia,j-jb);if(c!=0)return c;
+        for(int k=0;k<i-ia;k++){
+          c=digit(a.charAt(ia+k))-digit(b.charAt(jb+k));
+          if(c!=0)return c;
+        }
+        if(i-start!=j-other)return (j-other)-(i-start);
+        continue;
+      }
+      int next=i+Character.charCount(x),after=j+Character.charCount(y);
+      if(x!=y){
+        int r=dx>=0?1:rank(x),s=dy>=0?1:rank(y);
+        if(r!=s)return r-s;
+        if(r==0&&(x<128||y<128)){
+          if(x>=128||y>=128)return x-y;
+          int order=PUNCTUATION.indexOf(x)-PUNCTUATION.indexOf(y);
+          return order!=0?order:x-y;
+        }
+        int c=r==2&&x<128&&y<128?Character.toLowerCase(x)-Character.toLowerCase(y)
+          :(r==5?NameCollation.zh:r==3?NameCollation.ja:NameCollation.en).get().compare(a.substring(i,next),b.substring(j,after));
+        if(c!=0)return c;
+      }
+      i=next;j=after;
+    }
   }
   private String extension(String name){int i=name.lastIndexOf('.');return i<0?"":name.substring(i+1).toLowerCase(Locale.ROOT);}
   private boolean image(String name){return Arrays.asList("jpg","jpeg","png","apng","webp","gif","bmp").contains(extension(name));}
@@ -485,11 +629,11 @@ final class LocalLibrary {
     return registerMedia(resolve(path),inner,preview);
   }
   private String registerMedia(Entry entry,String inner,boolean preview)throws Exception{
-    return registerMedia(entry,inner,preview,null);
+    return registerMedia(entry,inner,preview,null,false);
   }
-  private String registerMedia(Entry entry,String inner,boolean preview,List<String> archiveCover)throws Exception{
-    String path=entry.path,identity=identity(entry),key=hash(identity+"\n"+inner+"\n"+preview+(archiveCover==null?"":"\nordered-cover"));
-    Media item=new Media(path,inner,preview,identity);item.archiveCover=archiveCover;
+  private String registerMedia(Entry entry,String inner,boolean preview,List<String> archiveCover,boolean cover)throws Exception{
+    String path=entry.path,identity=identity(entry),key=hash(identity+"\n"+inner+"\n"+preview+(archiveCover==null?"":"\nordered-cover")+(cover?"\ncover-v2":""));
+    Media item=new Media(path,inner,preview,identity);item.archiveCover=archiveCover;item.cover=cover;
     synchronized(media){media.put(key,item);while(media.size()>4000)media.remove(media.keySet().iterator().next());}
     return "https://omi.local/media/"+key+"?v="+mediaEpoch;
   }
@@ -510,11 +654,13 @@ final class LocalLibrary {
     // remain paintable while a closed book releases its archives/temporary data.
     if(m.preview){
       if(closed)throw new IOException("文件服务已关闭。");
-      byte[] saved=thumbnails.get(key+":native");if(saved==null)saved=thumbnails.get(key);
+      byte[] saved=m.cover?null:thumbnails.get(key+":native");if(saved==null)saved=thumbnails.get(key);
       if(saved!=null)return mediaResponse("image/jpeg",saved);
     }
     awaitReaderCleanup();
     if(m.preview){
+      // A reader filmstrip preview can be smaller than a library cover.
+      if(m.cover){synchronized(previewLock){awaitPreviewTurn();return mediaResponse(key,m);}}
       // A warm preview must not wait behind a cold solid-archive decoder.
       fileAccess.readLock().lock();try{
         if(closed)throw new IOException("文件服务已关闭。");byte[] saved=thumbnails.get(key+":native");
@@ -526,6 +672,7 @@ final class LocalLibrary {
       }finally{fileAccess.readLock().unlock();}
       // Only one thumbnail decoder; it never holds the foreground reader/bridge lock.
       synchronized(previewLock){
+        awaitPreviewTurn();
         // The body may have completed while this neighbour waited for another
         // preview. Recheck before repeating extraction and decode.
         byte[] shared=decodedReaderPreview(m);
@@ -567,6 +714,25 @@ final class LocalLibrary {
   private ImageAnimation.Info animationInfo(Media m)throws Exception{
     if(m.pdfDoc!=null||m.region!=null)return null;
     String name=(m.inner!=null?m.inner:m.path).toLowerCase(Locale.ROOT);
+    if(m.inner!=null&&m.encodedFile==null&&m.archiveCover==null){
+      Entry entry=resolve(m.path);
+      List<String> key=archiveKey(m,entry);
+      return archivePages.probe(key,()->{
+        if(name.endsWith(".jpg")||name.endsWith(".jpeg")){
+          try{return archivePages.inspectJpeg(key,()->readArchiveEntry(m,entry));}
+          catch(IOException tooLargeOrInvalid){
+            // The bounded body reader accepts up to 64 MiB. A renamed
+            // animation can still be streamed up to the animation limit.
+            try(ImageInput input=imageStream(m)){
+              ImageAnimation.Info info=ImageAnimation.inspect(input);
+              if(info!=null)return info;
+            }
+            throw tooLargeOrInvalid;
+          }
+        }
+        try(ImageInput input=imageStream(m)){return ImageAnimation.inspect(input);}
+      });
+    }
     // JPEG/BMP and document rasters keep their existing decode path.
     if(m.encodedFile==null&&!(name.endsWith(".gif")||name.endsWith(".webp")||name.endsWith(".png")||name.endsWith(".apng")||type(resolve(m.path)).equals("archive")||type(resolve(m.path)).equals("epub")||resolve(m.path).directory))return null;
     try(ImageInput input=imageStream(m)){return ImageAnimation.inspect(input);}
@@ -577,11 +743,13 @@ final class LocalLibrary {
       Map<String,String> headers=new HashMap<>(result.getResponseHeaders());headers.put("Cache-Control","private, max-age=86400, immutable");
       if(input.length>=0)headers.put("Content-Length",Long.toString(input.length));result.setResponseHeaders(headers);return result;
     }
-    BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;while(Math.max(info.width,info.height)/options.inSampleSize>480)options.inSampleSize*=2;
+    BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;
+    if(m.cover)options.inSampleSize=coverSampleSize(info.width,info.height);
+    else while(Math.max(info.width,info.height)/options.inSampleSize>480)options.inSampleSize*=2;
     byte[] first;try(ImageInput input=imageStream(m)){first=AnimationPreview.firstFrame(input,info.mime);}
     Bitmap bitmap=BitmapFactory.decodeByteArray(first,0,first.length,options);
     if(bitmap==null)throw new IOException("动图封面无法解码。");
-    try{ByteArrayOutputStream output=new ByteArrayOutputStream();bitmap.compress(Bitmap.CompressFormat.JPEG,80,output);byte[] bytes=output.toByteArray();thumbnails.put(key,bytes);return mediaResponse("image/jpeg",bytes);}finally{bitmap.recycle();}
+    try{byte[] bytes=encodePreview(bitmap,m.cover);thumbnails.put(key,bytes);return mediaResponse("image/jpeg",bytes);}finally{bitmap.recycle();}
   }
   static final class DocumentRaster {
     final Bitmap bitmap;final int width,height,sample;final boolean exactFit;
@@ -603,6 +771,7 @@ final class LocalLibrary {
   }
   DocumentRaster readerDocument(String url,int targetW,int targetH,android.graphics.Rect region,int regionSample,boolean fitWindow,float regionDensity)throws Exception{
     Media item=documentMedia(url);if(item==null)return null;
+    awaitReaderCleanup();
     fileAccess.readLock().lock();
     try{
       if(closed)throw new IOException("文件服务已关闭。");
@@ -722,18 +891,26 @@ final class LocalLibrary {
     Map<String,String> headers=new HashMap<>(result.getResponseHeaders());
     headers.put("Cache-Control","private, max-age=86400, immutable");result.setResponseHeaders(headers);return result;
   }
+  private byte[] readArchiveEntry(Media m,Entry entry)throws Exception{
+    try(SeekableSource source=source(entry,!m.preview)){
+      return (m.preview?previewArchives:nativeArchives).read(source,m.identity,m.inner);
+    }
+  }
   private byte[] imageBytes(Media m)throws Exception{
       if(m.region!=null)return imageRegionBytes(m);
       if(m.encodedFile!=null)return bytes(new FileInputStream(m.encodedFile),8L*1024*1024);
       if(m.pdfDoc!=null)return pdfPageBytes(m);
       Entry entry=resolve(m.path);
+      if(m.inner!=null&&m.archiveCover==null){
+        Entry archive=entry;
+        return archivePages.read(archiveKey(m,archive),()->readArchiveEntry(m,archive));
+      }
       if(!identity(entry).equals(m.identity))throw new IOException("文件已改变，请刷新目录。");
       byte[] bytes;
       if(m.inner!=null||type(entry).equals("archive")||type(entry).equals("epub")){
         try(SeekableSource source=source(entry,!m.preview)){
           if(type(entry).equals("epub"))bytes=(m.preview?previewArchives:nativeArchives).read(source,m.identity,m.inner==null?epubCover(source):m.inner);
           else if(m.archiveCover!=null)bytes=previewArchives.readCover(source,m.identity,m.archiveCover);
-          else if(m.inner!=null)bytes=(m.preview?previewArchives:nativeArchives).read(source,m.identity,m.inner);
           else throw new FileNotFoundException("缺少压缩包页码。");
         }
       }else {
@@ -752,20 +929,42 @@ final class LocalLibrary {
     fileAccess.readLock().lock();
     try {
       if(m.preview){byte[] cached=thumbnails.get(key);if(cached!=null)return mediaResponse("image/jpeg",cached);}
-      ImageAnimation.Info animation=animationInfo(m);if(animation!=null)return animationResponse(key,m,animation);
+      ImageAnimation.Info animation=animationInfo(m);
+      if(animation!=null){
+        if(m.preview)yieldColdPreview(m);
+        return animationResponse(key,m,animation);
+      }
       byte[] bytes=imageBytes(m);
       BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,size);
       if(size.outWidth<=0||size.outHeight<=0||(long)size.outWidth*size.outHeight>100_000_000L)throw new IOException("图片尺寸超出上限。");
       String mime=size.outMimeType;
       if(m.preview){
+        // A foreground request may have started while the archive was read.
+        // Check again immediately before the expensive progressive decode.
+        yieldColdPreview(m);
+        if(!m.cover){
+          byte[] shared=decodedReaderPreview(m);
+          if(shared!=null){thumbnails.put(key+":native",shared);return mediaResponse("image/jpeg",shared);}
+        }
         BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=1;
-        while(Math.max(size.outWidth,size.outHeight)/opts.inSampleSize>480)opts.inSampleSize*=2;
+        if(m.cover)opts.inSampleSize=coverSampleSize(size.outWidth,size.outHeight);
+        else while(Math.max(size.outWidth,size.outHeight)/opts.inSampleSize>480)opts.inSampleSize*=2;
         Bitmap bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);if(bitmap==null)throw new IOException("图片解码失败。");
-        ByteArrayOutputStream out=new ByteArrayOutputStream();bitmap.compress(Bitmap.CompressFormat.JPEG,80,out);bitmap.recycle();bytes=out.toByteArray();mime="image/jpeg";
+        try{bytes=encodePreview(bitmap,m.cover);}finally{bitmap.recycle();}
+        mime="image/jpeg";
         thumbnails.put(key,bytes);
       }
       return mediaResponse(mime,bytes);
     }finally{fileAccess.readLock().unlock();}
+  }
+  private void yieldColdPreview(Media m)throws Exception{
+    if(!bodies.busy())return;
+    // Do not hold a read lock while waiting: a queued writer can otherwise
+    // prevent the body reader from acquiring its own read lock.
+    fileAccess.readLock().unlock();
+    try{awaitPreviewTurn();}finally{fileAccess.readLock().lock();}
+    if(closed||m.encodedFile==null&&m.pdfDoc==null&&!identity(resolve(m.path)).equals(m.identity))
+      throw new IOException("文件已改变，请刷新目录。");
   }
   String registerReaderPage(JSONObject input) throws Exception {
     fileAccess.readLock().lock();
@@ -884,33 +1083,33 @@ final class LocalLibrary {
       byte[] stored=folderCovers.get(archiveCoverKey(version));
       if(stored!=null)try{
         List<String> chain=archiveCoverChain(new JSONArray(new String(stored,StandardCharsets.UTF_8)),true);
-        return result.put("url",registerMedia(entry,NativeArchives.coverIdentity(chain),true,chain));
+        return result.put("url",registerMedia(entry,NativeArchives.coverIdentity(chain),true,chain,true));
       }catch(JSONException|IOException stale){/* Recompute an unreadable cover hint. */}
       return result.put("archiveCoverPath",entry.path).put("archiveCoverVersion",version);
     }
     if(type.equals("pdf")){
       result.put("pdfPath",entry.path).put("sourceVersion",identity(entry));
-      String key=hash("pdf-cover-v1:"+identity(entry)+":"+mediaEpoch);
+      String key=hash("pdf-cover-v2:"+identity(entry)+":"+mediaEpoch);
       byte[] bytes=thumbnails.get(key);
       if(bytes!=null)pdfCoverHits++;
       if(bytes==null)try(android.os.ParcelFileDescriptor descriptor=resolver.openFileDescriptor(entry.uri,"r");PdfRenderer pdf=new PdfRenderer(descriptor);PdfRenderer.Page page=pdf.openPage(0)){
-        float scale=360f/Math.max(page.getWidth(),page.getHeight());
+        float scale=Math.min(1f,(float)COVER_MAX_EDGE/Math.max(page.getWidth(),page.getHeight()));
         Bitmap bitmap=Bitmap.createBitmap(Math.max(1,Math.round(page.getWidth()*scale)),Math.max(1,Math.round(page.getHeight()*scale)),Bitmap.Config.ARGB_8888);
-        try{bitmap.eraseColor(Color.WHITE);page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);ByteArrayOutputStream output=new ByteArrayOutputStream();bitmap.compress(Bitmap.CompressFormat.JPEG,80,output);bytes=output.toByteArray();thumbnails.put(key,bytes);pdfCoverRenders++;}finally{bitmap.recycle();}
+        try{bitmap.eraseColor(Color.WHITE);page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);bytes=encodeCoverBitmap(bitmap);thumbnails.put(key,bytes);pdfCoverRenders++;}finally{bitmap.recycle();}
       }catch(Exception unsupported){/* Non-seekable providers and unsupported PDFs retain the PDF.js fallback. */}
       if(bytes!=null)result.put("url","data:image/jpeg;base64,"+Base64.encodeToString(bytes,Base64.NO_WRAP));
       return result;
     }
     if(type.equals("mobi")){
-      String key=hash("mobi-cover-v2:"+identity(entry)+":"+mediaEpoch);byte[] bytes=thumbnails.get(key);
+      String key=hash("mobi-cover-v3:"+identity(entry)+":"+mediaEpoch);byte[] bytes=thumbnails.get(key);
       if(bytes==null)try{bytes=mobiCover(entry);if(bytes!=null)thumbnails.put(key,bytes);}catch(Exception unsupported){/* A missing cover never prevents reading. */}
       if(bytes!=null)result.put("url","data:image/jpeg;base64,"+Base64.encodeToString(bytes,Base64.NO_WRAP));
       return result;
     }
     if(type.equals("unknown"))return result;
-    return result.put("url",registerMedia(entry,null,true));
+    return result.put("url",registerMedia(entry,null,true,null,true));
   }
-  private static String archiveCoverKey(String version){return "ordered-archive-cover-v1\n"+version;}
+  private static String archiveCoverKey(String version){return "ordered-archive-cover-v2\n"+version;}
   private static List<String> archiveCoverChain(JSONArray parts,boolean page)throws JSONException,IOException{
     int containers=parts.length()-(page?1:0);
     if(containers<0||containers>3)throw new IOException("压缩包封面路径无效。");
@@ -929,7 +1128,7 @@ final class LocalLibrary {
     JSONArray parts=input.getJSONArray("archiveCoverChain");
     List<String> chain=archiveCoverChain(parts,page);
     if(page){
-      String url=registerMedia(entry,NativeArchives.coverIdentity(chain),true,chain);
+      String url=registerMedia(entry,NativeArchives.coverIdentity(chain),true,chain,true);
       folderCovers.put(archiveCoverKey(version),parts.toString().getBytes(StandardCharsets.UTF_8));
       return new JSONObject().put("url",url);
     }
@@ -943,7 +1142,7 @@ final class LocalLibrary {
     synchronized(metadataLock){metadataGeneration++;entries.clear();directories.clear();directoryTimes.clear();}
     indexWrites.execute(directoryIndex::clear);
   }
-  private void invalidateMedia(){mediaEpoch++;context.getSharedPreferences("omi-cache",0).edit().putLong("mediaEpoch",mediaEpoch).apply();}
+  private void invalidateMedia(){mediaEpoch++;archivePages.clear();context.getSharedPreferences("omi-cache",0).edit().putLong("mediaEpoch",mediaEpoch).apply();}
   private String epubCover(SeekableSource source)throws Exception{
     String opf=null;
     for(Tag tag:xml(NativeArchives.entry(source,"META-INF/container.xml",2*1024*1024)))if(tag.name.equals("rootfile")){opf=tag.get("full-path");break;}
@@ -992,12 +1191,41 @@ final class LocalLibrary {
     try(DataInputStream input=new DataInputStream(source.stream(start,length))){input.readFully(bytes);}
     return bytes;
   }
-  private static byte[] mobiCoverImage(byte[] encoded){
+  static int coverSampleSize(int width,int height){
+    int max=Math.max(width,height),sample=1;
+    while(max/(sample*2)>=COVER_MIN_EDGE)sample*=2;
+    return sample;
+  }
+  static int[] coverTargetSize(int width,int height){
+    int max=Math.max(width,height);
+    if(max<=COVER_MAX_EDGE)return new int[]{width,height};
+    float scale=(float)COVER_MAX_EDGE/max;
+    return new int[]{Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale))};
+  }
+  private static byte[] encodeCoverBitmap(Bitmap decoded)throws IOException{
+    Bitmap target=decoded;
+    try{
+      if(Math.max(decoded.getWidth(),decoded.getHeight())>COVER_MAX_EDGE){
+        int[] size=coverTargetSize(decoded.getWidth(),decoded.getHeight());
+        target=Bitmap.createScaledBitmap(decoded,size[0],size[1],true);
+      }
+      ByteArrayOutputStream out=new ByteArrayOutputStream();
+      if(!target.compress(Bitmap.CompressFormat.JPEG,COVER_JPEG_QUALITY,out))throw new IOException("封面编码失败。");
+      return out.toByteArray();
+    }finally{if(target!=decoded)target.recycle();}
+  }
+  private static byte[] encodePreview(Bitmap bitmap,boolean cover)throws IOException{
+    if(cover)return encodeCoverBitmap(bitmap);
+    ByteArrayOutputStream out=new ByteArrayOutputStream();
+    bitmap.compress(Bitmap.CompressFormat.JPEG,80,out);
+    return out.toByteArray();
+  }
+  private static byte[] mobiCoverImage(byte[] encoded)throws IOException{
     BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(encoded,0,encoded.length,bounds);
     if(bounds.outWidth<=0||bounds.outHeight<=0||(long)bounds.outWidth*bounds.outHeight>100_000_000L)return null;
-    BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;while(Math.max(bounds.outWidth,bounds.outHeight)/options.inSampleSize>480)options.inSampleSize*=2;
+    BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=coverSampleSize(bounds.outWidth,bounds.outHeight);
     Bitmap bitmap=BitmapFactory.decodeByteArray(encoded,0,encoded.length,options);if(bitmap==null)return null;
-    try{ByteArrayOutputStream out=new ByteArrayOutputStream();return bitmap.compress(Bitmap.CompressFormat.JPEG,80,out)?out.toByteArray():null;}finally{bitmap.recycle();}
+    try{return encodeCoverBitmap(bitmap);}finally{bitmap.recycle();}
   }
   private byte[] mobiCover(Entry entry)throws Exception{
     try(SeekableSource source=source(entry,false)){
@@ -1246,7 +1474,7 @@ final class LocalLibrary {
     try{return foregroundCall(method,input);}finally{foregroundTasks.decrementAndGet();foregroundActivity();}
   }
   private Object foregroundCall(String method,JSONObject input)throws Exception{
-    awaitReaderCleanup();
+    if(!method.equals("loadData"))awaitReaderCleanup();
     if(method.equals("loadData")||method.equals("saveData")||method.equals("backupData")||method.equals("importDataBackup")||method.equals("restoreDataBackup")||method.equals("hasDataImportBackup")){
       synchronized(dataLock){return dispatch(method,input);}
     }
@@ -1279,8 +1507,8 @@ final class LocalLibrary {
         JSONObject restored=new JSONObject(new String(before.readFully(),StandardCharsets.UTF_8));
         save(dataFile,restored);configureCaches(restored.optJSONObject("settings"));before.delete();return restored;
       }
-      case "getAndroidCacheInfo":return cacheInfo();
-      case "clearAndroidReadCache":readerPages.clear();readerRasters.clear();thumbnails.clear();nativeArchives.release();previewArchives.release();invalidateMedia();return cacheInfo();
+      case "getAndroidCacheInfo":synchronized(dataLock){return cacheInfo();}
+      case "clearAndroidReadCache":readerPages.clear();readerRasters.clear();thumbnails.clear();nativeArchives.release();previewArchives.release();invalidateMedia();synchronized(dataLock){return cacheInfo();}
       case "backupData":save(new AtomicFile(new File(context.getFilesDir(),"before-file-operation.json")),input.getJSONObject("data"));return null;
       case "listDirectory":return directory(input.getString("path"));
       case "scanLibrary":return scanLibrary(input);
@@ -1326,7 +1554,7 @@ final class LocalLibrary {
   synchronized void close(){
     fileAccess.writeLock().lock();try{
       closed=true;
-      nativeArchives.close();previewArchives.close();
+      archivePages.clear();nativeArchives.close();previewArchives.close();
       for(String id:new ArrayList<>(documents.keySet()))try{closeDocument(id);}catch(IOException ignored){}
       documents.clear();
       indexWrites.execute(directoryIndex::close);indexWrites.shutdown();readerCleanup.shutdown();

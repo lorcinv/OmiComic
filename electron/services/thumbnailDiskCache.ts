@@ -19,14 +19,23 @@ export async function validThumbnailDependencies(result: 缩略图结果) {
   }))).every(Boolean);
 }
 export function configureThumbnailDiskCache(folder: string) { directory = folder; generation++; }
-const fileFor = (key: string, version: string) => path.join(directory!, createHash('sha256').update('cover-v1\n' + key + '\n' + version).digest('hex') + '.json');
-export async function readThumbnailDisk(key: string, version: string): Promise<缩略图结果 | undefined> {
+type Namespace = 'cover-v1' | 'page-preview-v1';
+type DiskResult = 缩略图结果 & { width?: number; height?: number };
+const fileFor = (key: string, version: string, namespace: Namespace) => path.join(directory!, createHash('sha256').update(namespace + '\n' + key + '\n' + version).digest('hex') + '.json');
+export async function readThumbnailDisk(key: string, version: string, namespace: Namespace = 'cover-v1'): Promise<DiskResult | undefined> {
   if (!directory) return;
   try {
-    const file = fileFor(key, version), stat = await fs.stat(file);
+    const file = fileFor(key, version, namespace), stat = await fs.stat(file);
     if (stat.size > entryLimit) return;
-    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as 缩略图结果;
+    const saved = JSON.parse(await fs.readFile(file, 'utf8')) as DiskResult;
     if (typeof saved.url !== 'string' || !/^data:image\/(png|jpeg|gif|webp|bmp);base64,/.test(saved.url)) return;
+    if (namespace === 'page-preview-v1') {
+      const { url, width, height } = saved;
+      if (!url.startsWith('data:image/png;base64,') || !width || !height ||
+          !Number.isInteger(width) || !Number.isInteger(height) || Math.min(width,height) < 1 || Math.max(width,height) > 360) return;
+      thumbnailDiskMetrics.hits++;
+      return { url, width, height };
+    }
     const result: 缩略图结果 = { url: saved.url };
     const record = saved as 缩略图结果 & { dependencies?: Array<{ path: string; signature: string }> };
     if (record.dependencies) {
@@ -39,16 +48,16 @@ export async function readThumbnailDisk(key: string, version: string): Promise<�
     thumbnailDiskMetrics.hits++; return result;
   } catch { return; }
 }
-export function writeThumbnailDisk(key: string, version: string, result: 缩略图结果) {
-  const task = write(key, version, result); pendingWrites.add(task);
+export function writeThumbnailDisk(key: string, version: string, result: DiskResult, namespace: Namespace = 'cover-v1') {
+  const task = write(key, version, result, namespace); pendingWrites.add(task);
   void task.then(() => pendingWrites.delete(task), () => pendingWrites.delete(task));
   return task;
 }
-async function write(key: string, version: string, result: 缩略图结果) {
+async function write(key: string, version: string, result: DiskResult, namespace: Namespace) {
   if (!directory || !result.url?.startsWith('data:image/')) return;
-  const text = JSON.stringify({ url: result.url, itemCount: result.itemCount, childFolderCount: result.childFolderCount, folderSummary: result.folderSummary, dependencies: thumbnailDependencies.get(result) }), bytes = Buffer.byteLength(text);
+  const text = JSON.stringify({ url: result.url, width: result.width, height: result.height, itemCount: result.itemCount, childFolderCount: result.childFolderCount, folderSummary: result.folderSummary, dependencies: thumbnailDependencies.get(result) }), bytes = Buffer.byteLength(text);
   if (bytes > entryLimit) return;
-  const epoch = generation, folder = directory, file = fileFor(key, version), temporary = file + '.' + randomUUID() + '.tmp';
+  const epoch = generation, folder = directory, file = fileFor(key, version, namespace), temporary = file + '.' + randomUUID() + '.tmp';
   try {
     await fs.mkdir(folder, { recursive: true });
     await fs.writeFile(temporary, text);

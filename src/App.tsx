@@ -423,9 +423,14 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
     }
     try {
       await Promise.all([加载阅读器(), flushReaderAutoRead()]);
-      const latest = await window.omicomic.getAppData();
+      const latest = "getReaderInit" in window.omicomic && window.omicomic.getReaderInit
+        ? await window.omicomic.getReaderInit(资源.resourceKey)
+        : await window.omicomic.getAppData();
       if (!latest.ok) throw new Error(latest.error.message);
-      资源 = { ...资源, readerInit: { settings: latest.data.settings, progress: latest.data.readingProgress[资源.resourceKey] ?? null } };
+      const readerInit = "readingProgress" in latest.data
+        ? { settings: latest.data.settings, progress: latest.data.readingProgress[资源.resourceKey] ?? null }
+        : latest.data;
+      资源 = { ...资源, readerInit };
     } catch (error) {
       if (mobile) cancelReaderOpening(资源.sourcePath, openingTicket);
       设置外部打开错误(error instanceof Error ? error.message : "阅读设置读取失败，请重试。");

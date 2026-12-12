@@ -5,6 +5,16 @@ export const MAX_MOTION_SPEED = 12;
 export const MIN_MOTION_SPEED = 0.015;
 const DECAY_TIME_MS = 240;
 
+export function motionTimestamp(timeStamp: number): number {
+  return Number.isFinite(timeStamp) && timeStamp > 0 ? timeStamp : performance.now();
+}
+
+export function recordMotionSample(samples: MotionSample[], point: { clientX: number; clientY: number }, timeStamp: number) {
+  const time = motionTimestamp(timeStamp);
+  samples.push({ x: point.clientX, y: point.clientY, time });
+  while (samples.length > 1 && samples[0].time < time - MOTION_SAMPLE_WINDOW_MS) samples.shift();
+}
+
 /** CSS pointer coordinates already include the OS mouse curve. Keep slow drags
  * precise and add a continuous gain for deliberate fast mouse sweeps. */
 export function mouseDragGain(speed: number): number {

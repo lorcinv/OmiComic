@@ -66,18 +66,22 @@ test('rapid panorama navigation bypasses abandoned reads and displays the latest
   await open(page, 'read');
   await page.getByRole('button', { name: '开启全景连环画', exact: true }).click();
   await expect(page.locator('.reader-stage')).toHaveClass(/is-panorama/);
+  await expect(page.locator('.reader-stage [data-reader-page-index="0"]')).toBeInViewport();
   await page.evaluate(async () => {
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     for (let i = 0; i < 12; i++) { [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === '下一页')!.click(); await new Promise(r => setTimeout(r, 40)); }
   });
   await expect(page.getByRole('slider', { name: '阅读进度', exact: true })).toHaveAttribute('aria-valuenow', '13', { timeout: 3000 });
   await expect(page.locator('[data-reader-page-index="12"] :is(img.reader-image,.reader-display-raster,.reader-viewport-raster):visible').first()).toBeVisible();
 });
 
-test('handoff waits for the real DOM decode while ignoring a delayed optional display filter',async({page})=>{
+test('source-only handoff waits for the real DOM decode',async({page})=>{
   await page.addInitScript(installMock,{count:2});
   await page.addInitScript(()=>{
     const c=document.createElement('canvas');c.width=600;c.height=900;c.getContext('2d')!.fillRect(0,0,600,900);const url=c.toDataURL();
     window.omicomic.getPageImage=async input=>({ok:true,data:{url:url+'#'+input.sourcePath,width:600,height:900}});
+    // Exercise the original-image fallback. A completed raster is independently presentable.
+    Object.defineProperty(window,'createImageBitmap',{value:undefined});
     const decode=HTMLImageElement.prototype.decode,waiting:(()=>void)[]=[];let held=true;
     HTMLImageElement.prototype.decode=function(){return held&&this.classList.contains('reader-image')&&this.src.endsWith('page1.png')?new Promise<void>(resolve=>waiting.push(()=>{void decode.call(this).then(resolve);})):decode.call(this);};
     (window as any).__releaseDomDecode=()=>{held=false;waiting.splice(0).forEach(run=>run());};

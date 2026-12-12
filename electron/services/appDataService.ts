@@ -5,7 +5,7 @@ import { normalizeStartupPage, type StartupPage } from '../shared/startupPage';
 import os from 'node:os';
 import { desktopPerformance, type DesktopPerformanceProfile } from '../shared/desktopPerformance';
 import type { ImageAdjustments, ReaderPreferences, PageSort, AutoReadOptions } from "../shared/readerPreferences";
-import { DEFAULT_AUTO_READ, normalizeAutoRead, normalizeGlobalAutoRead, normalizeAdjustments, normalizeReaderPreferences, normalizePageSort, sortReaderPages, pageIdentity, resolvePageIndex, bookmarkMatches, type IdentifiedPage } from "../shared/readerPreferences";
+import { DEFAULT_AUTO_READ, DEFAULT_DESKTOP_PREVIEW_WIDTH, DEFAULT_MOBILE_PREVIEW_WIDTH, normalizeMobilePreviewWidth, normalizeDesktopPreviewWidth, normalizePanoramaPageStep, normalizeAutoRead, normalizeGlobalAutoRead, normalizeAdjustments, normalizeReaderPreferences, normalizePageSort, sortReaderPages, pageIdentity, resolvePageIndex, bookmarkMatches, type IdentifiedPage } from "../shared/readerPreferences";
 import { app } from "electron";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { promises as 文件系统 } from "node:fs";
@@ -45,6 +45,13 @@ export interface LibraryRoot {
 
 export interface AppSettings {
   readerImageAdjustments?: ImageAdjustments;
+  readerVolumePanoramaPages?: number;
+  desktopReaderPreviews?: boolean;
+  desktopHidePreviewOnRailClick?: boolean;
+  desktopPreviewWidth?: number;
+  mobileReaderPreviews?: boolean;
+  mobilePreviewWidth?: number;
+  mobileHidePreviewOnRailClick?: boolean;
   readerAutoRead?: AutoReadOptions;
   showHomePage?: boolean;
   startupPage?: StartupPage;
@@ -273,6 +280,13 @@ const 主题配色选项 = new Set<string>(["mist", "nord", "sand", "night"]);
 const 资源类型选项 = new Set<string>(["folder", "image", "archive", "pdf", "epub", "mobi", "unknown"]);
 
 const 默认设置: AppSettings = {
+  readerVolumePanoramaPages: 1,
+  desktopReaderPreviews: true,
+  desktopHidePreviewOnRailClick: false,
+  desktopPreviewWidth: DEFAULT_DESKTOP_PREVIEW_WIDTH,
+  mobileReaderPreviews: true,
+  mobilePreviewWidth: DEFAULT_MOBILE_PREVIEW_WIDTH,
+  mobileHidePreviewOnRailClick: false,
   readerAutoRead: { ...DEFAULT_AUTO_READ },
   showHomePage: true,
   colorTheme: "mist",
@@ -489,6 +503,13 @@ function 修正设置(输入: unknown): AppSettings {
     ...desktopTypography(设置),
     ...mobileTypography(设置),
     desktopReaderAutoHide: 设置.desktopReaderAutoHide === true,
+    desktopReaderPreviews: 设置.desktopReaderPreviews !== false,
+    desktopHidePreviewOnRailClick: 设置.desktopHidePreviewOnRailClick === true,
+    desktopPreviewWidth: normalizeDesktopPreviewWidth(设置.desktopPreviewWidth),
+    mobileReaderPreviews: 设置.mobileReaderPreviews !== false,
+    mobilePreviewWidth: normalizeMobilePreviewWidth(设置.mobilePreviewWidth),
+    mobileHidePreviewOnRailClick: 设置.mobileHidePreviewOnRailClick === true,
+    readerVolumePanoramaPages: normalizePanoramaPageStep(设置.readerVolumePanoramaPages),
     desktopPerformanceProfile,
     desktopPerformanceRevision: 2,
     ...normalizeThemePreferences({ ...设置, colorTheme }),

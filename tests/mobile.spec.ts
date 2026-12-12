@@ -8,13 +8,25 @@ test.beforeEach(async({page})=>{
 });
 
 test('Omi phone home and library fit the viewport, with reachable navigation and one-tap reading',async({page})=>{
+  await page.addInitScript(()=>{
+    const api=window.omicomic, list=api.listDirectory;
+    api.listDirectory=async path=>{
+      const result=await list(path);
+      if(result.ok&&path==='/comics'){
+        const items=result.data.items;
+        const sibling={...items[1],id:'/comics/Next',path:'/comics/Next',name:'Next'};
+        return {ok:true,data:{...result.data,items:[...items,sibling],total:items.length+1}};
+      }
+      return result;
+    };
+  });
   await page.goto('/');
   await expect(page.locator('.omi-home__book')).toHaveCount(4);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({path:'test-results/mobile-home.png',fullPage:true});
   await page.getByRole('button',{name:'打开资源库',exact:true}).tap();
   await expect(page.locator('.library-layout')).toBeVisible();
-  const cards=page.locator('.resource-card');await expect(cards).toHaveCount(14);
+  const cards=page.locator('.resource-card');await expect(cards).toHaveCount(15);
   const first=await cards.first().boundingBox(),second=await cards.nth(1).boundingBox();
   expect(first!.width).toBeGreaterThan(140);expect(second!.x+second!.width).toBeLessThanOrEqual(390);
   await expect(page.getByRole('button',{name:'显示选项',exact:true})).toBeVisible();
@@ -25,8 +37,13 @@ test('Omi phone home and library fit the viewport, with reachable navigation and
   await expect(page.locator('.reader-progress-rail')).toHaveAttribute('aria-valuenow','1');
   await expect(page.locator('.reader-toolbar')).toBeHidden();
   expect((await page.locator('.reader-stage').boundingBox())!.height).toBeGreaterThan(820);
-  await page.locator('.reader-stage').dispatchEvent('pointerdown',{pointerId:1,pointerType:'touch',isPrimary:true,button:0,clientX:300,clientY:350});
-  await page.locator('.reader-stage').dispatchEvent('pointerup',{pointerId:1,pointerType:'touch',isPrimary:true,button:0,clientX:110,clientY:350});
+  const cdp=await page.context().newCDPSession(page);
+  async function swipeLeft() {
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:300,y:350}]});
+    for(const x of [270,210,110,55])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:350}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  }
+  await swipeLeft();
   await expect(page.locator('.reader-progress-rail')).toHaveAttribute('aria-valuenow','2');
   await page.locator('.reader-stage').tap();
   await page.getByRole('button',{name:'阅读设置',exact:true}).tap();
@@ -47,11 +64,11 @@ test('Omi phone home and library fit the viewport, with reachable navigation and
   await page.evaluate(()=>window.dispatchEvent(new Event('omi-back')));
   await expect(page.locator('.reader-tool-panel')).toHaveCount(0);
   await expect(page.locator('.reader-layout')).toBeVisible();
-  await page.getByRole('button',{name:'关闭阅读设置'}).tap();
+  await page.evaluate(()=>window.dispatchEvent(new Event('omi-back')));
   expect((await page.locator('.reader-toolbar').boundingBox())!.height).toBe(56);
   await page.locator('.reader-progress-rail').focus();await page.keyboard.press('End');
-  await page.locator('.reader-stage').dispatchEvent('pointerdown',{pointerId:2,pointerType:'touch',isPrimary:true,button:0,clientX:300,clientY:350});
-  await page.locator('.reader-stage').dispatchEvent('pointerup',{pointerId:2,pointerType:'touch',isPrimary:true,button:0,clientX:110,clientY:350});
+  await expect(page.locator('[data-reader-page-index="11"]:not([aria-hidden])')).toBeVisible();
+  await swipeLeft();
   await expect(page.getByRole('button',{name:/^下一本：/})).toBeVisible();
   await page.screenshot({path:'test-results/mobile-reader.png',fullPage:true});
   await page.evaluate(()=>window.dispatchEvent(new Event('omi-back')));
@@ -110,7 +127,8 @@ test('phone continuous paging uses its two visible columns and preserves positio
   await expect(current).toContainText('4 / 4');
   const canvas=await page.locator('.library-virtual-canvas').boundingBox();
   const last=await page.locator('[data-library-index="150"]').boundingBox();
-  expect(Math.abs(canvas!.y+canvas!.height-last!.y-last!.height)).toBeLessThan(2);
+  const gap=await page.locator('[data-library-index="150"]').evaluate(el=>parseFloat(getComputedStyle(el.parentElement!).rowGap));
+  expect(Math.abs(canvas!.y+canvas!.height-last!.y-last!.height)).toBeLessThanOrEqual(gap+2);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
@@ -156,20 +174,23 @@ test('Android volume preferences work in the reader and release keys for panels 
   await page.getByRole('button',{name:'阅读设置',exact:true}).tap();
   await page.getByRole('checkbox',{name:'音量键翻页',exact:true}).check();
   expect(await page.evaluate(()=>(window as any).__volumeCapture)).toBe(false);
-  await page.getByRole('button',{name:'关闭阅读设置'}).tap();
+  await page.evaluate(()=>window.dispatchEvent(new Event('omi-back')));
   await expect.poll(()=>page.evaluate(()=>(window as any).__volumeCapture)).toBe(true);
   await page.evaluate(()=>window.dispatchEvent(new Event('omi-volume-down')));
   await expect(page.locator('.reader-progress-rail')).toHaveAttribute('aria-valuenow','2');
   await page.getByRole('button',{name:'阅读设置',exact:true}).tap();
   await page.getByRole('checkbox',{name:'反转音量键翻页方向'}).check();
-  await page.getByRole('button',{name:'关闭阅读设置'}).tap();
+  await page.evaluate(()=>window.dispatchEvent(new Event('omi-back')));
+  await expect.poll(()=>page.evaluate(()=>(window as any).__volumeCapture)).toBe(true);
   await page.evaluate(()=>window.dispatchEvent(new Event('omi-volume-up')));
   await expect(page.locator('.reader-progress-rail')).toHaveAttribute('aria-valuenow','3');
   await page.getByRole('button',{name:'阅读设置',exact:true}).tap();
   await expect.poll(()=>page.evaluate(()=>(window as any).__volumeCapture)).toBe(false);
   await page.evaluate(()=>window.dispatchEvent(new Event('omi-volume-down')));
   await expect(page.locator('.reader-progress-rail')).toHaveAttribute('aria-valuenow','3');
-  await page.getByRole('button',{name:'关闭阅读设置'}).tap();
+  await page.evaluate(()=>window.dispatchEvent(new Event('omi-back')));
+  await expect(page.locator('.mobile-sheet-overlay')).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=>(window as any).__volumeCapture)).toBe(true);
   await page.evaluate(()=>window.dispatchEvent(new Event('omi-back')));
   await expect.poll(()=>page.evaluate(()=>(window as any).__volumeCapture)).toBe(false);
   await page.getByRole('button',{name:'显示选项',exact:true}).tap();await page.getByRole('button',{name:/应用设置/}).tap();

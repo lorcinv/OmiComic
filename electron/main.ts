@@ -1,14 +1,15 @@
 import { documentFormats } from "./services/documentFormats";
 import { pagePreview } from './services/pagePreviewService';
 import { scanLibraryCatalog, scanLibraryCatalogBatch, configureLibraryCatalog, observeCatalogDirectory, cancelLibraryCatalogScans } from './services/libraryCatalog';
-import { foregroundWork } from './services/foregroundWork';
+import { foregroundWork, setReaderDecoding } from './services/foregroundWork';
 import { scanDirectory, listDirectoryImages } from "./services/directoryService";
 import { normalizePageSort, pageIdentity, resolvePageIndex, sortReaderPages, type PageSort } from "./shared/readerPreferences";
 import { 切换阅读页面顺序 } from "./services/appDataService";
 import { registerDocumentIpc } from "./services/documentService";
 import { warmThumbnailDecoder } from './services/thumbnailDecoder';
 import { app, BrowserWindow, dialog, ipcMain, shell, nativeImage, Menu, protocol } from "electron";
-import { prepareDesktopImage, registerDesktopImageProtocol } from './services/desktopImageService';
+import { prepareDesktopImage, readCachedDesktopArchiveBytes, registerDesktopImageProtocol } from './services/desktopImageService';
+import { statSignature } from './services/storedZipReader';
 import { ReaderImageRequests } from './services/readerImageRequests';
 protocol.registerSchemesAsPrivileged([{ scheme: 'omicomic-image', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 import { promises as 文件系统 } from "node:fs";
@@ -20,6 +21,7 @@ import { 识别外部资源, 外部资源授权路径, 资源所在目录 } from
 import type { 操作结果, 阅读资源结果 } from "./preload";
 import {
   读取压缩包单张图片,
+  closeStoredZipHandles,
   读取压缩包图片列表,
   读取压缩包快速页数,
   是压缩包服务错误,
@@ -863,6 +865,17 @@ function 注册安全通道(): void {
         ok: false,
         error: { code: "APP_DATA_READ_FAILED", message: "本地数据读取失败，已使用默认数据启动。" },
       };
+    }
+  });
+
+  ipcMain.handle("数据:获取阅读初始化", async (_事件, key: unknown) => {
+    if (typeof key !== "string" || !key) return { ok: false, error: { code: "INVALID_KEY", message: "阅读资源标识无效。" } };
+    try {
+      const { settings, readingProgress } = await 读取应用数据();
+      const progress = Object.hasOwn(readingProgress, key) ? readingProgress[key] : null;
+      return { ok: true, data: { settings, progress } };
+    } catch {
+      return { ok: false, error: { code: "APP_DATA_READ_FAILED", message: "阅读设置读取失败，请重试。" } };
     }
   });
 
@@ -2105,6 +2118,9 @@ function 注册安全通道(): void {
   });
 
   ipcMain.on('阅读:取消页面图片', (event, id: unknown) => readerImageRequests.cancel(event.sender.id, id));
+  ipcMain.on('阅读:正文解码', (event, busy: unknown) => {
+    if (event.sender === mainWindow?.webContents && typeof busy === 'boolean') setReaderDecoding(busy);
+  });
   ipcMain.handle("阅读:获取页面图片", async (_事件, 输入: unknown) => {
     if (
       typeof 输入 !== "object"
@@ -2170,16 +2186,20 @@ function 注册安全通道(): void {
 
       try {
         const 是预览 = "preview" in 输入 && 输入.preview === true;
+        const mime = 获取图片媒体类型(内部路径);
+        const archive = {
+          innerPath: 内部路径,
+          load: (signal: AbortSignal, priority: 'foreground' | 'background') =>
+            读取压缩包单张图片(来源路径, 内部路径, undefined, priority, false, signal),
+        };
         if (!是预览) {
-          const data = await prepareDesktopImage(来源路径, 获取图片媒体类型(内部路径), 读取图片像素尺寸, {
-            innerPath: 内部路径, load: signal => 读取压缩包单张图片(来源路径, 内部路径, undefined,
-              "prefetch" in 输入 && 输入.prefetch === true ? 'background' : 'foreground', false, signal),
-          }, request?.signal);
+          const data = await prepareDesktopImage(来源路径, mime, 读取图片像素尺寸, archive, request?.signal,
+            "prefetch" in 输入 && 输入.prefetch === true ? 'background' : 'foreground');
           return 会话已过期() ? 创建过期会话结果() : { ok: true, data };
         }
-        const stat=await 文件系统.stat(来源路径);
-        const data=await pagePreview(JSON.stringify([来源路径,stat.size,stat.mtimeMs,stat.ctimeMs,内部路径]),内部路径,读取图片像素尺寸,
-          ()=>读取压缩包单张图片(来源路径,内部路径,256*1024*1024,'background'));
+        const stamp = statSignature(await 文件系统.stat(来源路径));
+        const data = await pagePreview(JSON.stringify([来源路径, stamp, 内部路径]), 内部路径, 读取图片像素尺寸,
+          signal => readCachedDesktopArchiveBytes(来源路径, mime, stamp, archive, signal), request?.signal);
         return 会话已过期()?创建过期会话结果():{ok:true,data};
       } catch (错误) {
         const 错误代码 = 是压缩包服务错误(错误) ? 错误.code : "ARCHIVE_PAGE_READ_FAILED";
@@ -2210,10 +2230,11 @@ function 注册安全通道(): void {
       const 是预览 = "preview" in 输入 && 输入.preview === true;
       if (文件状态.size > 256 * 1024 * 1024) throw new Error("IMAGE_TOO_LARGE");
       if (!是预览) {
-        const data = await prepareDesktopImage(来源路径, 获取图片媒体类型(来源路径), 读取图片像素尺寸, undefined, request?.signal);
+        const data = await prepareDesktopImage(来源路径, 获取图片媒体类型(来源路径), 读取图片像素尺寸, undefined, request?.signal,
+          "prefetch" in 输入 && 输入.prefetch === true ? 'background' : 'foreground');
         return 会话已过期() ? 创建过期会话结果() : { ok: true, data };
       }
-      const data=await pagePreview(JSON.stringify([来源路径,文件状态.size,文件状态.mtimeMs,文件状态.ctimeMs]),来源路径,读取图片像素尺寸);
+      const data = await pagePreview(JSON.stringify([来源路径, statSignature(文件状态)]), 来源路径, 读取图片像素尺寸, undefined, request?.signal);
       return 会话已过期()?创建过期会话结果():{ok:true,data};
     } catch (错误) {
       return {
@@ -2418,8 +2439,10 @@ function 创建主窗口(): void {
   });
 
   mainWindow = 主窗口;
+  主窗口.webContents.on('render-process-gone', () => { if (mainWindow === 主窗口) setReaderDecoding(false); });
   主窗口.on('closed', () => {
     if (mainWindow !== 主窗口) return;
+    setReaderDecoding(false);
     mainWindow = null;
     外部打开前的后台限速 = undefined;
     if (!待打开外部文件.length) 等待外部打开画面 = undefined;
@@ -2467,6 +2490,7 @@ app.whenReady().then(() => {
   ]) : null);
   注册安全通道();
   registerDocumentIpc(查找所属根目录);
+  void 读取应用数据().catch(error => console.error("预读应用数据失败", error));
   创建主窗口();
 
   app.on("activate", () => {
@@ -2477,6 +2501,7 @@ app.whenReady().then(() => {
 });
 }
 
+app.on("will-quit", closeStoredZipHandles);
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
     app.quit();

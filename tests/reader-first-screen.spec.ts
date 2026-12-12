@@ -16,6 +16,8 @@ for (const scenario of ['saved-double', 'default-double', 'saved-single', 'async
     api.getAppData = async () => {
       if (opening && scenario === 'async-double') await new Promise(resolve => setTimeout(resolve, 120));
       const result = await getData();
+      // Reader entry refreshes the manifest from the app-data snapshot.
+      if (result.ok) result.data.readingProgress['folder:/comics/Book'] = progress;
       if (result.ok) Object.assign(result.data.settings, { readerPageMode: scenario === 'saved-double' ? 'single' : 'double', doublePageDirection: 'right-to-left', readerDefaultFitMode: 'fit-window', doublePageFirstSingle: false });
       return result;
     };
@@ -77,6 +79,7 @@ for (const mode of ['single', 'double', 'panorama'] as const) test(`library ${mo
     const view = { fitMode: 'fit-window', pageMode: mode === 'double' ? 'double' : 'single', flow: 'horizontal', panorama: mode === 'panorama', immersive: false, pageDirection: 'left-to-right', pairingAnchor: 20 };
     api.getAppData = async () => {
       const result = await getData();
+      if (result.ok) result.data.readingProgress['folder:/comics/Book'] = { currentPageIndex: 20, readerViewState: view } as any;
       if (result.ok) Object.assign(result.data.settings, { showHomePage: false, readerPageMode: view.pageMode, doublePageFirstSingle: false, readerMemoryCacheSizeMb: 128, readerPreloadPages: 12 });
       return result;
     };
@@ -104,7 +107,7 @@ for (const mode of ['single', 'double', 'panorama'] as const) test(`library ${mo
     requestAnimationFrame(sample);
     api.getPageImage = async input => {
       const index = Number(input.sourcePath.match(/page(\d+)/)?.[1]);
-      (window as any).__entryReads.push({ index, prefetch: Boolean(input.prefetch), at: performance.now() });
+      (window as any).__entryReads.push({ index, preview: Boolean(input.preview), prefetch: Boolean(input.prefetch), at: performance.now() });
       if (index === 20 || mode === 'double' && index === 21) await firstPage;
       return { ok: true, data: { url: url + '#' + index, width: 600, height: 900 } };
     };
@@ -122,6 +125,7 @@ for (const mode of ['single', 'double', 'panorama'] as const) test(`library ${mo
   await expect(page.getByRole('textbox', { name: '跳转到页码' })).toHaveValue('21');
   await expect.poll(() => page.evaluate(() => (window as any).__entryReads.some((r: any) => r.prefetch))).toBe(true);
   const measured = await page.evaluate(() => ({ ready: (window as any).__firstFrameAt, reads: (window as any).__entryReads }));
+  expect(measured.reads.some((r: any) => r.preview)).toBe(false);
   expect(measured.ready).toBeGreaterThan(0);
   expect(measured.reads.filter((r: any) => r.prefetch).every((r: any) => r.at > measured.ready)).toBe(true);
   if (mode === 'panorama') expect(measured.reads.filter((r: any) => !r.prefetch).map((r: any) => r.index)).toEqual(expect.arrayContaining([19, 20, 21]));

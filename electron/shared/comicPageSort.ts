@@ -1,6 +1,7 @@
-const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+import { compareScanName, compareWindowsNatural } from './windowsNaturalSort';
+
 const ordinal = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-const natural = (a: string, b: string) => collator.compare(a, b) || ordinal(a, b);
+const natural = (a: string, b: string) => compareWindowsNatural(a, b) || ordinal(a, b);
 
 const chapterPageName = /^(.+?)\s*[-_－–—]\s*([0-9]+)\.[^./\\]+$/u;
 const decimalChapter = '[0-9]+(?:\\.[0-9]+)?';
@@ -24,7 +25,7 @@ function compareChapterBases(a: string, b: string): number {
   for (let i = 0; i < Math.min(left.length, right.length); i++) {
     // Keep punctuation before a number in its original sort position, e.g. 卷 [1] before 卷2.
     const order = i % 2 ? compareChapterNumbers(left[i], right[i])
-      : natural(left[i] + (i + 1 < left.length ? '0' : ''), right[i] + (i + 1 < right.length ? '0' : ''));
+      : compareWindowsNatural(left[i] + (i + 1 < left.length ? '0' : ''), right[i] + (i + 1 < right.length ? '0' : ''));
     if (order) return order;
   }
   return left.length - right.length;
@@ -144,24 +145,66 @@ export function compareFolderChapterPages(a: FolderChapterPage | undefined, b: F
     || compareNumbers(a.part, b.part) || ordinal(a.id, b.id) || compareNumbers(a.page, b.page);
 }
 
+const stripFormatLabel = (stem: string) => stem.replace(/[-_ ]+(?:gif|jpe?g|png|apng|webp|bmp)$/i, '');
+const isCover = (stem: string) => /^(?:_?c|cover|front[-_ ]?cover|folder|封面)$/i.test(stem);
+
 function leafKey(name: string) {
+  // Common scans have just an ASCII page number. Up to 15 digits are exact
+  // as a JS number, so we can skip normalization and numeric collation.
+  const plain = /^(\d{1,15})\.[a-z]+$/i.exec(name);
+  if (plain) {
+    const plainNumber = Number(plain[1]);
+    return { coverRank: 1, normalizedStem: plain[1], prefix: '', number: String(plainNumber), suffix: '', calibrated: false, plainNumber };
+  }
   const stem = name.replace(/\.[^.]+$/, '').normalize('NFKC');
-  // Scans may label the format in the stem: 00016-GIF.gif / 00021- GIF.gif.
-  // Ignore this trailing format label for page-number detection.
-  const pageStem = stem.replace(/[-_ ]+(?:gif|jpe?g|png|apng|webp|bmp)$/i, '');
-  // Allow trailing underscores after the page number or its letter suffix.
-  const numbered = /^[^\d]*?(\d+)([a-z]?)_*$/i.exec(pageStem);
-  if (/^(?:_?c|cover|front[-_ ]?cover|folder|封面)$/i.test(stem)) return { rank: 0, number: '', suffix: '' };
-  // Only a single page-number group is unambiguous. Multi-number chapter/page
-  // names retain their usual natural order; do not guess which number is a page.
-  return numbered ? { rank: 1, number: numbered[1].replace(/^0+(?=\d)/, ''), suffix: numbered[2] }
-    : { rank: 2, number: '', suffix: '' };
+  const normalizedStem = stripFormatLabel(stem);
+  const numbered = /^([^\d]*?)(\d+)([a-z]?)_*$/i.exec(normalizedStem);
+  return {
+    coverRank: isCover(stem) ? 0 : 1, normalizedStem,
+    prefix: numbered ? numbered[1].trim().toLowerCase() : '',
+    number: numbered ? trimZeros(numbered[2]) : '',
+    suffix: numbered ? numbered[3].toLowerCase() : '',
+    calibrated: false, plainNumber: undefined,
+  };
+}
+
+type Leaf = ReturnType<typeof leafKey>;
+
+// Decide once per sibling group. Pairwise guesses can form cycles when a
+// directory mixes scan names with spreads, unnumbered extras or new sections.
+function calibrateScans(leaves: Leaf[]) {
+  if (leaves.length < 2 || !leaves.some(leaf => leaf.prefix !== leaves[0].prefix)) return;
+  const prefixes = new Map<string, { count: number; startsEarly: boolean }>();
+  const pageOwners = new Map<string, string>();
+  const numberOwners = new Map<string, string>();
+  let boundary: string | undefined;
+  for (const { prefix, number, suffix } of leaves) {
+    if (!number) return;
+    const page = number + suffix;
+    if (pageOwners.has(page) && pageOwners.get(page) !== prefix) return;
+    pageOwners.set(page, prefix);
+    // Allow a single transition such as [0, P000A, P000B.
+    if (numberOwners.has(number) && numberOwners.get(number) !== prefix) {
+      if (boundary !== undefined && boundary !== number) return;
+      boundary = number;
+    }
+    numberOwners.set(number, prefix);
+    const section = prefixes.get(prefix) ?? { count: 0, startsEarly: false };
+    section.count++;
+    section.startsEarly ||= number === '0' || number === '1';
+    prefixes.set(prefix, section);
+  }
+  let starts = 0;
+  for (const [prefix, section] of prefixes) {
+    if (prefix && section.count >= 2 && section.startsEarly && ++starts > 1) return;
+  }
+  for (const leaf of leaves) leaf.calibrated = true;
 }
 
 const pagePathSeparator = / \/ |[\\/]/;
 
 function pagePathKey(path: string, archive: boolean) {
-  const parts = path.split(pagePathSeparator);
+  const parts = path.includes('/') || path.includes('\\') ? path.split(pagePathSeparator) : [path];
   const name = parts.at(-1)!;
   return { path, parts, name, parentCount: parts.length - Number(!archive), archive, leaf: archive ? undefined : leafKey(name) };
 }
@@ -177,19 +220,21 @@ function comparePagePathKeys(a: PagePathKey, b: PagePathKey): number {
   // An unopened child archive sorts before any possible page in that subtree.
   const ak = a.leaf, bk = b.leaf;
   if (!ak || !bk) return Number(b.archive) - Number(a.archive);
-  return ak.rank - bk.rank || (ak.rank === 1
-    ? compareNumbers(ak.number, bk.number) || natural(ak.suffix, bk.suffix)
-    : 0) || (archiveExtension.test(a.name) && archiveExtension.test(b.name)
-      ? compareChapterNames(a.name, b.name) : natural(a.name, b.name)) || ordinal(a.path, b.path);
+  return ak.coverRank - bk.coverRank
+    || (ak.plainNumber !== undefined && bk.plainNumber !== undefined ? ak.plainNumber - bk.plainNumber : 0)
+    || (ak.calibrated && bk.calibrated ? compareNumbers(ak.number, bk.number) || natural(ak.suffix, bk.suffix) : 0)
+    || compareScanName(ak.normalizedStem, bk.normalizedStem)
+    || (archiveExtension.test(a.name) && archiveExtension.test(b.name) ? compareChapterNames(a.name, b.name) : 0)
+    || compareScanName(a.name, b.name) || ordinal(a.path, b.path);
 }
 
-/** Keep directories together, then calibrate mixed scan prefixes by page number. */
+/** Without sibling context, keep directories together and use natural leaf order. */
 export function compareComicPagePaths(left: string, right: string, leftArchive = false, rightArchive = false): number {
   return comparePagePathKeys(pagePathKey(left, leftArchive), pagePathKey(right, rightArchive));
 }
 
 /** Reuse parsed names for the comparisons in one sort or archive traversal. */
-export function createComicPagePathComparator(): typeof compareComicPagePaths {
+export function createComicPagePathComparator(paths?: Iterable<string | { path: string; archive?: boolean }>): typeof compareComicPagePaths {
   const pages = new Map<string, PagePathKey>();
   const archives = new Map<string, PagePathKey>();
   function key(path: string, archive: boolean) {
@@ -200,6 +245,21 @@ export function createComicPagePathComparator(): typeof compareComicPagePaths {
       keys.set(path, parsed);
     }
     return parsed;
+  }
+  if (paths) {
+    const groups = new Map<string, Leaf[]>();
+    for (const item of paths) {
+      const path = typeof item === 'string' ? item : item.path;
+      const archive = typeof item === 'string' ? archiveExtension.test(path) : item.archive ?? archiveExtension.test(path);
+      if (archive) continue;
+      const { parts, leaf } = key(path, false);
+      if (!leaf || leaf.coverRank === 0) continue;
+      const parent = parts.length === 1 ? '' : parts.slice(0, -1).join('\0');
+      const group = groups.get(parent);
+      if (group) group.push(leaf);
+      else groups.set(parent, [leaf]);
+    }
+    for (const leaves of groups.values()) calibrateScans(leaves);
   }
   return (left, right, leftArchive = false, rightArchive = false) =>
     comparePagePathKeys(key(left, leftArchive), key(right, rightArchive));
@@ -214,7 +274,7 @@ export async function firstComicArchivePage<T>(entries: T[], name: (entry: T) =>
     const path = name(entry);
     return { entry, path, archive: archiveExtension.test(path) };
   });
-  const comparePaths = createComicPagePathComparator();
+  const comparePaths = createComicPagePathComparator(ordered);
   ordered.sort((a, b) => comparePaths(a.path, b.path, a.archive, b.archive));
   let first: ComicArchivePage<T> | undefined;
   let firstPath = '';

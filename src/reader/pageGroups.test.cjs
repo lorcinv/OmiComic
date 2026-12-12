@@ -10,6 +10,27 @@ const { groupIndices, nextGroup, previousGroup, normalizeGroup } = api;
 const settings = anchor => ({ readerPageMode: 'double', smartDetectSpreadPage: true, pairingAnchor: anchor });
 const indices = (...args) => Array.from(groupIndices(...args));
 
+test('rail reuses only the live logical group, with the same pairing on either side of every anchor', () => {
+ const spread = i => i === 2 || i === 7;
+ for(const mode of ['single','double']) for(const first of [false,true]) for(const anchor of [0,3,9]){
+  const config={...settings(anchor), readerPageMode:mode,doublePageFirstSingle:first,canPair:(a,b)=>a!==5&&b!==5};
+  for(let i=0;i<11;i++){
+   const current=groupIndices(i,11,config,spread);
+   for(const display of current){
+    const result=api.progressGroup(display,current,false,11,config,()=>assert.fail('recomputed a live spread'));
+    assert.equal(result,current);
+    assert.deepEqual([...result].reverse(),indices(normalizeGroup(display,11,config,spread),11,config,spread).reverse());
+   }
+   for(const target of [0,i,10]){
+    const independent=api.progressGroup(target,current,true,11,config,spread);
+    assert.notEqual(independent,current);
+    assert.deepEqual([...independent],indices(normalizeGroup(target,11,config,spread),11,config,spread));
+    assert.deepEqual([...api.progressGroup(target,current,false,11,config,spread)],[...independent]);
+   }
+  }
+ }
+});
+
 test('viewport-rejected pairs keep complete reversible navigation from every entry page', () => {
   for (let anchor = 0; anchor < 10; anchor++) {
     const config = { ...settings(anchor), canPair: (a, b) => ![2, 5, 8].includes(a) && ![2, 5, 8].includes(b) };

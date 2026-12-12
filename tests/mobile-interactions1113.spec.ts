@@ -112,6 +112,11 @@ test('open path does not try to enumerate the parent of an Android single-file g
   await page.evaluate(async () => {
     const result = await window.omicomic.getAppData();
     if (result.ok) result.data.recentOpened[0] = { ...result.data.recentOpened[0], sourcePath: '/local/123456789abcdef0/First.zip', sourceType: 'archive', resourceKey: 'archive:/local/123456789abcdef0/First.zip' };
+    // Cancelling the native directory picker leaves the single-file grant unchanged.
+    window.omicomic.openResourceDirectory = async input => {
+      (window as any).__requestedParent = input.sourcePath;
+      return {ok:true,data:null};
+    };
     const list = window.omicomic.listDirectory;
     (window as any).__listed = [];
     window.omicomic.listDirectory = async path => { (window as any).__listed.push(path); return list(path); };
@@ -121,7 +126,7 @@ test('open path does not try to enumerate the parent of an Android single-file g
   const card = page.locator('.page-panel.is-visible .mobile-resource-card').filter({ has: page.getByText('First', { exact: true }) });
   await expect(card).toBeVisible(); await card.dispatchEvent('contextmenu');
   await page.getByRole('button', { name: '打开路径', exact: true }).click();
-  await expect(page.getByText('这个文件通过单独授权打开，尚未授权所在目录。请先在资源库添加所在目录。', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__requestedParent)).toBe('/local/123456789abcdef0/First.zip');
   expect(await page.evaluate(() => (window as any).__listed)).not.toContain('/local/123456789abcdef0');
   await expect(card).toBeVisible();
 });

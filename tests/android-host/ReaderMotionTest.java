@@ -22,6 +22,18 @@ import static org.junit.Assert.*;
 public class ReaderMotionTest {
   @Implements(value=LocalLibrary.class,isInAndroidSdk=false,callThroughByDefault=false)
   public static class Library {
+    static byte[] encoded;
+    static int previewReads,bodyReads;
+    static boolean cancelNext;
+    @Implementation protected byte[] readerImage(String url)throws Exception{
+      bodyReads++;
+      if(cancelNext){cancelNext=false;throw new ReaderCancelledException();}
+      if(encoded==null)throw new java.io.IOException("missing");
+      return encoded;
+    }
+    @Implementation protected LocalLibrary.ReaderPreview readerPreview(String url){
+      previewReads++;return null;
+    }
     @Implementation protected void __constructor__(Context context){}
     @Implementation protected boolean isPdfPage(String url){return url.endsWith("pdf");}
     @Implementation protected boolean isDocumentPage(String url){return url.endsWith("pdf");}
@@ -63,7 +75,112 @@ public class ReaderMotionTest {
     }
     invoke(surface,"commitFrame",new Class[]{});draw();
   }
-  @After public void stop(){if(surface!=null)surface.close();if(release!=null)release.countDown();}
+  @After public void stop(){if(surface!=null)surface.close();if(release!=null)release.countDown();Library.encoded=null;Library.previewReads=Library.bodyReads=0;Library.cancelNext=false;}
+  void submit(JSONObject frame)throws Exception{
+    invoke(surface,"applyFrame",new Class[]{JSONObject.class},frame);
+    draw();
+  }
+  @Test public void scrubRequiresClearTargetAndReleaseWaitsForCompleteFrame()throws Exception{
+    String url="https://omi.local/media/archive";
+    start(url);
+    submit(frame(url,0,0,true).put("zoom",1));
+    Object held=get(surface,"current");
+    JSONObject next=frame(url,0,0,true).put("scrubbing",true).put("zoom",1);
+    JSONObject slot=next.getJSONArray("slots").getJSONObject(0);
+    submit(next);
+    assertSame("a fully covered edge is not the requested page",held,get(surface,"current"));
+    slot.put("rect",new JSONArray(new int[]{0,0,60,height}));
+    submit(next);
+    assertSame("edge page displaced the target",held,get(surface,"current"));
+    slot.put("target",true);
+    submit(next);
+    Object partial=get(surface,"current");
+    assertNotSame(held,partial);
+    assertTrue((boolean)get(partial,"scrubbing"));
+    next.put("scrubbing",false);
+    submit(next);
+    assertSame("release accepted an incomplete frame",partial,get(surface,"current"));
+    slot.put("rect",new JSONArray(new int[]{0,0,width,height}));
+    submit(next);
+    assertNull(get(surface,"pendingFrame"));
+    assertFalse((boolean)get(get(surface,"current"),"scrubbing"));
+  }
+  @Test public void cachedPreviewWaitsForPromotionInSingleAndDoubleFrames()throws Exception{
+    String url="https://omi.local/media/archive",other=url+"2";
+    start(url);
+    Object held=get(surface,"current");
+    Map cache=(Map)get(surface,"cache");
+    Object clear=cache.get(url);
+    Constructor<?> ctor=clear.getClass().getDeclaredConstructors()[0];ctor.setAccessible(true);
+    Object preview=ctor.newInstance(other,Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888),1600,2400,200,1);
+    Constructor<?> pending=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$PendingRaster").getDeclaredConstructor(long.class,long.class);
+    pending.setAccessible(true);set(preview,"request",pending.newInstance(0L,0L));
+    CompletableFuture<Object> ready=new CompletableFuture<>();
+    set(preview,"preview",true);set(preview,"promoting",true);set(preview,"clearFuture",ready);
+    cache.put(other,preview);
+    Object request=invoke(surface,"requestRaster",new Class[]{String.class,int.class,int.class,long.class,long.class,String.class,boolean.class,boolean.class},
+        other,width,height,0L,0L,"",true,false);
+    assertSame(ready,request);
+    JSONObject next=frame(other,0,0,false).put("zoom",1);
+    submit(next);
+    assertSame(held,get(surface,"current"));
+    next.getJSONArray("slots").put(frame(url,0,0,false).getJSONArray("slots").get(0));
+    submit(next);
+    assertSame(held,get(surface,"current"));
+    Object full=ctor.newInstance(other,get(clear,"bitmap"),1600,2400,4,1);
+    synchronized(get(surface,"cacheLock")){cache.put(other,full);}
+    ready.complete(full);
+    invoke(surface,"commitFrame",new Class[]{});
+    assertNotSame(held,get(surface,"current"));
+    assertNull(get(surface,"pendingFrame"));
+    for(Object body:(List)get(get(surface,"current"),"slots"))assertFalse((boolean)get(get(body,"raster"),"preview"));
+  }
+  @Test public void cancelledReloadCanRetryButCorruptionHoldsTheLastClearFrame()throws Exception{
+    String url="https://omi.local/media/archive",missing=url+"2";
+    start(url);
+    try(org.robolectric.android.controller.ActivityController<android.app.Activity> activity=
+        Robolectric.buildActivity(android.app.Activity.class).setup()){
+      activity.get().setContentView(surface);
+      Object held=get(surface,"current");
+      Library.cancelNext=true;
+      JSONObject next=frame(missing,0,0,false).put("zoom",1);
+      submit(next);
+      Set failures=(Set)get(surface,"failedFrameLoads");
+      long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+      while(!failures.contains(missing)&&System.nanoTime()<end){
+        Thread.sleep(10);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+      }
+      assertTrue(failures.contains(missing));
+      assertEquals("cancelled work should be retried once",2,Library.bodyReads);
+      submit(next);
+      assertSame(held,get(surface,"current"));
+      assertTrue("corrupt body must not loop",((Set)get(surface,"frameLoads")).isEmpty());
+      submit(frame(url,0,0,false).put("zoom",1));
+      assertTrue("leaving the page should allow a later retry",failures.isEmpty());
+    }
+  }
+  @Test public void evictedLargeBodySkipsThumbnailProbe()throws Exception{
+    start("https://omi.local/media/archive");
+    String url="https://omi.local/media/evicted";
+    java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+    javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(4001,4000,java.awt.image.BufferedImage.TYPE_BYTE_BINARY),"png",bytes);
+    Library.encoded=bytes.toByteArray();
+    submit(frame(url,0,0,false).put("zoom",1));
+    ReaderWorkQueue queue=(ReaderWorkQueue)get(surface,"foreground");
+    CountDownLatch finished=new CountDownLatch(queue.getCorePoolSize());
+    for(int i=0;i<queue.getCorePoolSize();i++)queue.execute(10,()->{
+      finished.countDown();
+      try{finished.await(8,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+    });
+    assertTrue(finished.await(8,TimeUnit.SECONDS));
+    invoke(surface,"commitFrame",new Class[]{});
+    assertEquals(0,Library.previewReads);
+    assertNull(get(surface,"pendingFrame"));
+    Object body=get(((List)get(get(surface,"current"),"slots")).get(0),"raster");
+    assertEquals(url,get(body,"url"));
+    assertFalse((boolean)get(body,"preview"));
+  }
   void follows(String url,boolean panorama)throws Exception{
     start(url);
     float maxX=width*2f,maxY=width*4.5f-height;

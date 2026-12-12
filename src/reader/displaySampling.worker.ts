@@ -51,8 +51,10 @@ function texture(width: number, height: number, image?: ImageBitmap) {
   gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MAG_FILTER, gl!.NEAREST);
   gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_S, gl!.CLAMP_TO_EDGE);
   gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_T, gl!.CLAMP_TO_EDGE);
-  if (image) gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, gl!.RGBA, gl!.UNSIGNED_BYTE, image);
-  else gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, width, height, 0, gl!.RGBA, gl!.UNSIGNED_BYTE, null);
+  try {
+    if (image) gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, gl!.RGBA, gl!.UNSIGNED_BYTE, image);
+    else gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, width, height, 0, gl!.RGBA, gl!.UNSIGNED_BYTE, null);
+  } catch (error) { gl!.deleteTexture(t); throw error; }
   return t;
 }
 function weightTexture(source: number, target: number, start: number, count: number) {
@@ -70,11 +72,12 @@ function weightTexture(source: number, target: number, start: number, count: num
   gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MAG_FILTER, gl!.NEAREST);
   gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_S, gl!.CLAMP_TO_EDGE);
   gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_T, gl!.CLAMP_TO_EDGE);
-  gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RG32F, width, count, 0, gl!.RG, gl!.FLOAT, data);
-  gl!.activeTexture(gl!.TEXTURE0);
+  try { gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RG32F, width, count, 0, gl!.RG, gl!.FLOAT, data); }
+  catch (error) { gl!.deleteTexture(result); throw error; }
+  finally { gl!.activeTexture(gl!.TEXTURE0); }
   return result;
 }
-async function tiledResize(input: ImageBitmap, width: number, height: number, desktop = false) {
+async function tiledResize(input: ImageBitmap, width: number, height: number, desktop = false, signal?: AbortSignal) {
   // Desktop jobs already reserve at most 48 MP across both lanes. A 21 MP page
   // fits one hardware texture, avoiding fourteen overlapping 2048px uploads.
   const limit = Math.min(desktop ? 8192 : DISPLAY_TILE_LIMIT, gl!.getParameter(gl!.MAX_TEXTURE_SIZE));
@@ -92,6 +95,7 @@ async function tiledResize(input: ImageBitmap, width: number, height: number, de
         ? input : await createImageBitmap(input, x.first, y.first, x.length, y.length, { premultiplyAlpha: 'premultiply' });
       let source: WebGLTexture | null = null, horizontal: WebGLTexture | null = null, xs: WebGLTexture | null = null, ys: WebGLTexture | null = null, frame: WebGLFramebuffer | null = null;
       try {
+        signal?.throwIfAborted();
         surface.width = w; surface.height = h;
         source = texture(crop.width, crop.height, crop); horizontal = texture(w, crop.height); frame = gl!.createFramebuffer();
         xs = weightTexture(input.width, width, left, w); ys = weightTexture(input.height, height, top, h);
@@ -170,22 +174,52 @@ function softwareResize(input: ImageBitmap, width: number, height: number) {
 }
 // Compile while the reader is still fetching the first image's metadata/bytes.
 if (gl) { try { pipeline(); } catch { program = null; } }
-self.onmessage = async (event: MessageEvent<{ id: number; bitmap?: ImageBitmap; url?: string; width: number; height: number; desktop?:boolean }>) => {
-  const { id, url, width, height, desktop } = event.data;
+// Each lane owns just one request. Late cancels cannot accumulate or poison
+// the next decode, and fetch can abort before allocating the whole blob.
+let active: { id: number; controller: AbortController } | undefined;
+type SamplingRequest = { id: number; bitmap?: ImageBitmap; url?: string; width: number; height: number; desktop?: boolean; originalWidth?: number; originalHeight?: number };
+self.onmessage = async (event: MessageEvent<SamplingRequest | { cancel: number }>) => {
+  if ('cancel' in event.data) {
+    if (active?.id === event.data.cancel) active.controller.abort();
+    return;
+  }
+  const { id, url, width, height, desktop, originalWidth, originalHeight } = event.data;
+  const controller = new AbortController(), { signal } = controller;
+  active = { id, controller };
   let input = event.data.bitmap;
+  let sampled: ImageBitmap | undefined;
   try {
+    if (originalWidth && (!gl || gl.isContextLost())) throw Error('Use original image');
     if (!input && url) {
-      const response = await fetch(url); if (!response.ok) throw Error('Display source unavailable');
+      const response = await fetch(url, { signal }); signal.throwIfAborted();
+      if (!response.ok) throw Error('Display source unavailable');
       const blob = await response.blob();
+      signal.throwIfAborted();
       if (!desktop && preferNativeImageDisplay(0, 0, blob.size)) throw Error('Use native image display');
       input = await createImageBitmap(blob, { premultiplyAlpha: 'premultiply' });
     }
+    signal.throwIfAborted();
     if (!input || width < 1 || height < 1 || width * height > 4_000_000) throw Error('Invalid display size');
+    if (originalWidth && (originalWidth !== input.width || originalHeight !== input.height || !gl || gl.isContextLost())) throw Error('Use original image geometry');
     if (desktop ? preferDesktopViewportDisplay(input.width,input.height) : preferNativeImageDisplay(input.width, input.height)) throw Error('Use native image display');
-    let sampled: ImageBitmap;
-    if (gl && !gl.isContextLost()) { try { sampled = await tiledResize(input, width, height, desktop); } catch { sampled = softwareResize(input, width, height); } }
+    if (gl && !gl.isContextLost()) {
+      try { sampled = await tiledResize(input, width, height, desktop, signal); }
+      catch (error) {
+        if (originalWidth || signal.aborted) throw error;
+        sampled = softwareResize(input, width, height);
+      }
+    }
     else sampled = softwareResize(input, width, height);
+    signal.throwIfAborted();
+    if (originalWidth && gl?.isContextLost()) throw Error('Display context lost');
     self.postMessage({ id, bitmap: sampled, recreate: gl?.isContextLost() === true }, { transfer: [sampled] });
-  } catch { self.postMessage({ id, error: true, recreate: gl?.isContextLost() === true }); }
-  finally { input?.close(); }
+    sampled = undefined;
+  } catch {
+    const lost = gl?.isContextLost() === true;
+    // Retry unavailable graphics through the ordinary image-backed path,
+    // including its original software Lanczos fallback.
+    const useImage = Boolean(originalWidth && !signal.aborted && (!gl || lost || input));
+    self.postMessage({ id, error: true, cancelled: signal.aborted, recreate: lost, useImage });
+  }
+  finally { input?.close(); sampled?.close(); active = undefined; }
 };

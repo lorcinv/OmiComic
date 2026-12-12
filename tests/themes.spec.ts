@@ -111,8 +111,9 @@ test('themes preview globally, persist after reload and keep light and dark cont
     await openThemeSettings(page);
   }
 
-  await page.getByRole('radio', { name: '雾灰', exact: true }).focus();
-  await page.keyboard.press('ArrowRight');
+  const mist=page.getByRole('radio', { name: '雾灰', exact: true });
+  await mist.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await mist.press('ArrowRight');
   await expect(page.getByRole('radio', { name: '北境', exact: true })).toBeChecked();
   await page.setViewportSize({ width: 960, height: 640 });
   await page.getByRole('radio', { name: '夜色', exact: true }).check();

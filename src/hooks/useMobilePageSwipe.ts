@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
-import { animateReaderMotion, pageSettleProgress } from '../reader/transitionAnimation';
-import { estimateReleaseVelocity, MOTION_SAMPLE_WINDOW_MS, type MotionSample } from '../reader/motion';
+import { animateReaderMotion, pageSettleDuration, pageSettleProgress } from '../reader/transitionAnimation';
+import { estimateReleaseVelocity, recordMotionSample, type MotionSample } from '../reader/motion';
 import { noteDisplaySamplingMotion } from '../reader/displaySampling';
 
 type Target = { index: number; key: string };
@@ -24,18 +24,14 @@ export default function useMobilePageSwipe(stage: RefObject<HTMLDivElement>, ena
   useEffect(() => { if (!enabled) clear(); return () => { stopWaiting(); animation.current(); }; }, [enabled]);
 
   const sample = (event: PointerEvent<HTMLDivElement>) => {
-    const samples = point.current!.samples;
-    samples.push({ x: event.clientX, y: event.clientY, time: event.timeStamp });
-    while (samples.length > 1 && samples[0].time < event.timeStamp - MOTION_SAMPLE_WINDOW_MS) samples.shift();
+    recordMotionSample(point.current!.samples, event, event.timeStamp);
   };
   const settle = (destination: number, velocity: number, complete: () => void) => {
     animation.current();
     const snapshot = current.current, distance = Math.abs(destination - snapshot.offset), width = extent();
     // As in a native pager, remaining distance and release velocity determine
     // duration. Both surfaces receive the same quintic deceleration each frame.
-    const influence = width / 2 * (1 + Math.sin((Math.min(1, distance / width) - .5) * .47123894));
-    const followsVelocity = (destination - snapshot.offset) * velocity > 0 && Math.abs(velocity) > .4;
-    const duration = Math.max(120, Math.min(360, followsVelocity ? 4 * influence / Math.abs(velocity) : (distance / width + 1) * 160));
+    const duration = pageSettleDuration(snapshot.offset / width, destination / width, width, velocity);
     if (distance < .5) { update({ ...snapshot, offset: destination, settling: true }); complete(); return; }
     update({ ...snapshot, settling: true });
     animation.current = animateReaderMotion(duration, progress => {

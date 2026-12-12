@@ -97,7 +97,7 @@ for (const theme of ['mist', 'nord', 'sand', 'night']) test('menu surfaces and o
     await expect(surface).toHaveCSS('border-top-width', '1px');
     await expect(surface).toHaveCSS('border-top-style', 'solid');
   }
-  await page.screenshot({ path: 'output/repair-1142/theme-' + theme + '.png' });
+  await page.screenshot({ path: test.info().outputPath('theme-' + theme + '.png') });
 });
 
 test('shuffle icon remains balanced at the requested sizes and display scales', async ({ page, browser }) => {
@@ -108,7 +108,7 @@ test('shuffle icon remains balanced at the requested sizes and display scales', 
     const preview = await context.newPage();
     await preview.setContent('<body style="margin:0;background:#f7f9fc;color:#46596b;font:14px sans-serif;display:flex;align-items:center;justify-content:space-around;height:180px">'
       + [20,24,32,44].map(size => '<div style="text-align:center"><div style="height:60px;display:grid;place-items:center">'+svg.replace('<svg ', '<svg style="width:'+size+'px;height:'+size+'px" ')+'</div><p>'+size+' px</p></div>').join('')+'</body>');
-    await preview.screenshot({ path: 'output/repair-1142/shuffle-' + scale + '.png' });
+    await preview.screenshot({ path: test.info().outputPath('shuffle-' + scale + '.png') });
     await context.close();
   }
 });

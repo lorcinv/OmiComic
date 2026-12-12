@@ -20,7 +20,10 @@ async function seed(page: Page, initial = 0, mode: 'single' | 'double' = 'double
       const result = { ...input, readerViewState: input.readerViewState ?? saved[input.resourceKey]?.readerViewState };
       saved[input.resourceKey] = result; (window as any).__saved.push(result); return { ok: true, data: result };
     };
-    api.listDirectory = async (path: string) => ({ ok: true, data: { path, parentPath: null, total: 3, items: ['A-before', 'Book', 'Z-after'].map(name => ({ id: `/comics/${name}`, path: `/comics/${name}`, name, type: 'folder', extension: '' })) } });
+    // Neighbour discovery checks for direct images inside each candidate book.
+    api.listDirectory = async (path: string) => path !== '/comics'
+      ? { ok: true, data: { path, parentPath: '/comics', total: 1, items: [{ id: path + '/page0.png', path: path + '/page0.png', name: 'page0.png', type: 'image', extension: 'png' }] } }
+      : ({ ok: true, data: { path, parentPath: null, total: 3, items: ['A-before', 'Book', 'Z-after'].map(name => ({ id: `/comics/${name}`, path: `/comics/${name}`, name, type: 'folder', extension: '' })) } });
     const getPages = api.getResourcePages;
     (window as any).__bookOpenCalls = [];
     api.getResourcePages = async (input: any) => {

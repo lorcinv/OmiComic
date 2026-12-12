@@ -1,7 +1,7 @@
+import { compareWindowsNatural } from '../../electron/shared/windowsNaturalSort';
 import type { AppSettings, 文件条目, 资源类型 } from '../types';
 
-const names = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
-export const compareDirectoryNames = (left: string, right: string): number => names.compare(left, right);
+export const compareDirectoryNames = (left: string, right: string): number => compareWindowsNatural(left, right);
 const types: Record<资源类型, number> = { folder: 0, image: 1, archive: 2, pdf: 3, epub: 4, mobi: 5, unknown: 6 };
 export function directoryOrder(settings: Pick<AppSettings, 'sortMode' | 'folderFirst'>) {
   return (left: 文件条目, right: 文件条目): number => {

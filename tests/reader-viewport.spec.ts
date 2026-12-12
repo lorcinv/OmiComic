@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {installMock} from './mock';
 
-test('desktop entry and page turns use source pixels even while the obsolete display worker is held',async({page})=>{
+test('desktop entry and page turns fall back to source pixels when the fit worker stalls',async({page})=>{
   await page.addInitScript(installMock,{count:2});
   await page.addInitScript(()=>{
     const c=document.createElement('canvas');c.width=1400;c.height=2100;c.getContext('2d')!.fillRect(0,0,c.width,c.height);

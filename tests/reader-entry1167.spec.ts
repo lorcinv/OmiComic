@@ -13,7 +13,7 @@ for (const double of [false, true]) test(`PC ${double ? 'double' : 'single'} ent
     (window as any).__entryReleases = gates;
     api.getResourcePages = async input => {
       const result = await getPages(input), data = await getData();
-      if (result.ok && data.ok) result.data.readerInit = { settings: { ...data.data.settings, readerPageMode: double ? 'double' : 'single', readerDefaultFitMode: 'fit-window', doublePageFirstSingle: false }, progress: null };
+      if (result.ok && data.ok) {        const init = result.data.readerInit = { settings: { ...data.data.settings, readerPageMode: double ? 'double' : 'single', readerDefaultFitMode: 'fit-window', doublePageFirstSingle: false }, progress: null };        api.getReaderInit = async () => ({ ok: true, data: init });      }
       return result;
     };
     api.getPageImage = async input => {
@@ -63,7 +63,7 @@ test.describe('phone panorama progress follows a held touch', () => {
       const api = window.omicomic, getPages = api.getResourcePages, getData = api.getAppData;
       api.getResourcePages = async input => {
         const resource = await getPages(input), data = await getData();
-        if (resource.ok && data.ok) resource.data.readerInit = { settings: { ...data.data.settings, mobileReaderAutoHide: false, mobileReaderPreviews: true }, progress: { currentPageIndex: 0, readerViewState: { fitMode: 'fit-window', pageMode: 'single', pageDirection: flow === 'rtl' ? 'right-to-left' : 'left-to-right', flow: flow === 'vertical' ? 'vertical' : 'horizontal', panorama: true, immersive: false } } as any };
+        if (resource.ok && data.ok) {          const init = resource.data.readerInit = { settings: { ...data.data.settings, mobileReaderAutoHide: false, mobileReaderPreviews: true }, progress: { currentPageIndex: 0, readerViewState: { fitMode: 'fit-window', pageMode: 'single', pageDirection: flow === 'rtl' ? 'right-to-left' : 'left-to-right', flow: flow === 'vertical' ? 'vertical' : 'horizontal', panorama: true, immersive: false } } as any };          api.getReaderInit = async () => ({ ok: true, data: init });        }
         return resource;
       };
       const canvas = document.createElement('canvas'); canvas.width = 600; canvas.height = 900;

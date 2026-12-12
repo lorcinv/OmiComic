@@ -58,7 +58,11 @@ export interface AppSettings {
   mobilePanoramaTapPaging?: boolean;
   mobileReaderDoubleTapZoom?: boolean;
   readerVolumePanoramaPages?: number;
+  desktopReaderPreviews?: boolean;
+  desktopHidePreviewOnRailClick?: boolean;
+  desktopPreviewWidth?: number;
   mobileReaderPreviews?: boolean;
+  mobileHidePreviewOnRailClick?: boolean;
   mobileReaderAutoHide?: boolean;
   mobilePreviewWidth?: number;
   mobilePageSize?: 50 | 100 | 150 | 200 | 500;
@@ -353,6 +357,8 @@ export interface 获取页面图片输入 {
 export interface 页面图片结果 {
   url: string;
   animated?: boolean;
+  staticJpeg?: boolean;
+  serialSampling?: boolean;
   width?: number;
   height?: number;
   encodedBytes?: number;
@@ -446,6 +452,7 @@ export interface OmiComicApi {
   closeDocument(id: string): Promise<操作结果<null>>;
   getAppInfo(): Promise<应用信息>;
   getAppData(): Promise<操作结果<OmiComicAppData>>;
+  getReaderInit?: (resourceKey: string) => Promise<操作结果<{ settings: AppSettings; progress: ReadingProgress | null }>>;
   updateSettings(input: Partial<AppSettings>): Promise<操作结果<AppSettings>>;
   addLibraryRoot(input: { path: string; name: string }): Promise<操作结果<LibraryRoot>>;
   importDroppedDirectory?(file: File): Promise<操作结果<{ root: LibraryRoot; alreadyAdded: boolean }>>;
@@ -510,6 +517,7 @@ export interface OmiComicApi {
   setReaderSession(id: number): Promise<操作结果<null>>;
   getPageImage(input: 获取页面图片输入): Promise<操作结果<页面图片结果>>;
   cancelPageImage?(id: number): void;
+  setReaderDecoding?(busy: boolean): void;
   getBookmarkPagePreview(input: 书签页预览输入): Promise<操作结果<书签页预览结果>>;
   getThumbnail(input: 缩略图输入): Promise<操作结果<缩略图结果>>;
   refreshThumbnails?(): Promise<操作结果<null>>;

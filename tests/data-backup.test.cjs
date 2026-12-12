@@ -33,6 +33,38 @@ function populate(base, root = 'D:\\Comics') {
 }
 const options = mappings => ({ mappings, mode: 'merge', prefer: 'local', includeSettings: false });
 
+test('desktop preview width normalizes, survives restart and merges across platforms', async t => {
+  const { DEFAULT_DESKTOP_PREVIEW_WIDTH, normalizeDesktopPreviewWidth } = require('../dist-electron/shared/readerPreferences.js');
+  assert.equal(DEFAULT_DESKTOP_PREVIEW_WIDTH, 112);
+  for (const invalid of [undefined, null, '120', NaN, Infinity]) assert.equal(normalizeDesktopPreviewWidth(invalid), 112);
+  assert.deepEqual([-4, 65, 83, 84, 179, 180, 320].map(normalizeDesktopPreviewWidth), [64, 64, 80, 88, 176, 180, 180]);
+  const { data, service, load } = await fixture(t);
+  assert.equal(data.settings.desktopPreviewWidth, 112);
+  assert.equal((await service.更新设置({desktopPreviewWidth: 130})).desktopPreviewWidth, 128);
+  assert.equal((await load().读取应用数据()).settings.desktopPreviewWidth, 128);
+  const incoming = structuredClone(data);
+  incoming.settings.desktopPreviewWidth = 156;
+  incoming.settings.mobileReaderPreviews = false;
+  incoming.settings.mobileHidePreviewOnRailClick = true;
+  incoming.settings.mobilePreviewWidth = 104;
+  const exported = backup.createDataBackup(incoming, 'android', 'test');
+  assert.equal(exported.data.settings.desktopPreviewWidth, 160);
+  exported.data.settings.desktopPreviewWidth = 150;
+  const parsed = backup.parseDataBackup(JSON.stringify(exported));
+  assert.equal(parsed.data.settings.desktopPreviewWidth, 152);
+  assert.equal(backup.mergeBackup(data, parsed, options([]), 'win32').settings.desktopPreviewWidth, 112);
+  assert.equal(backup.mergeBackup(data, parsed, {...options([]), includeSettings:true}, 'win32').settings.desktopPreviewWidth, 152);
+  const synced = backup.mergeBackup(data, parsed, {...options([]), includeSettings:true}, 'win32');
+  await service.更新设置(synced.settings);
+  const restored = (await load().读取应用数据()).settings;
+  assert.equal(restored.mobileReaderPreviews, false);
+  assert.equal(restored.mobileHidePreviewOnRailClick, true);
+  assert.equal(restored.mobilePreviewWidth, 104);
+  delete parsed.data.settings.desktopPreviewWidth;
+  data.settings.desktopPreviewWidth = 136;
+  assert.equal(backup.mergeBackup(data, parsed, {...options([]), includeSettings:true}, 'win32').settings.desktopPreviewWidth, 136);
+});
+
 test('backup filename contains product, platform and local date/time; roundtrip excludes transient images and grants', async t => {
   const f = await fixture(t), { data } = populate(f.data), before = structuredClone(data);
   assert.equal(backup.backupFilename('win32', new Date(2026, 10, 3, 15, 4, 9)), 'OmiComic-Data-win-20261103-150409.json');
@@ -135,6 +167,19 @@ test('import backup persists across reload, undo restores it, and a failed atomi
   const f = await fixture(t), before = await f.service.读取应用数据(), incoming = populate(before).data;
   await f.service.导入备份数据(current => ({ ...incoming, externalReadGrants: current.externalReadGrants }));
   assert.equal(await f.service.有导入前备份(), true); assert.equal((await f.load().读取应用数据()).favorites.length, 1);
+  // Preview rail click-hide defaults & round-trip.
+  const s = (await f.load().读取应用数据()).settings;
+  assert.equal(s.desktopHidePreviewOnRailClick, false);
+  assert.equal(s.mobileHidePreviewOnRailClick, false);
+  const custom = structuredClone(incoming);
+  custom.settings.desktopHidePreviewOnRailClick = true;
+  custom.settings.mobileHidePreviewOnRailClick = true;
+  const exported = backup.createDataBackup(custom, 'win', require('../package.json').desktopVersion);
+  assert.equal(exported.data.settings.desktopHidePreviewOnRailClick, true);
+  assert.equal(exported.data.settings.mobileHidePreviewOnRailClick, true);
+  const mergedCross = backup.mergeBackup(before, exported, { ...options([]), includeSettings: true }, 'android');
+  assert.equal(mergedCross.settings.desktopHidePreviewOnRailClick, true);
+  assert.equal(mergedCross.settings.mobileHidePreviewOnRailClick, true);
   let service = f.load(); await service.恢复导入前数据(); assert.equal((await f.load().读取应用数据()).favorites.length, 0);
   assert.equal(await service.有导入前备份(), false);
   service = f.load(); const rename = fs.rename;

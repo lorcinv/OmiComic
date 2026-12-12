@@ -105,6 +105,10 @@ it('refreshes an already open details snapshot and keeps 160 after the reader au
     return node!;
   });
   fireEvent.click(category);
+  const preview = library.getByRole('checkbox', { name: '拖动进度时显示页面预览' }) as HTMLInputElement;
+  expect(preview.checked).toBe(true);
+  fireEvent.click(preview);
+  await waitFor(() => expect(data.settings.desktopReaderPreviews).toBe(false));
   const slider = await library.findByRole('slider', { name: /滚动速度/ });
   await waitFor(() => expect((slider as HTMLInputElement).disabled).toBe(false));
   fireEvent.change(slider, { target: { value: '160' } });
@@ -163,13 +167,79 @@ it('migrates actual legacy values, preserves the global setting and carries it t
     throw Error(method);
   };
   const api = await createAndroidApi(native);
-  await api.updateSettings({ readerAutoRead: { intervalSeconds: 8, scrollPixelsPerSecond: 160 } });
+  await api.updateSettings({ readerVolumePanoramaPages: 1.23, desktopReaderPreviews: false, readerAutoRead: { intervalSeconds: 8, scrollPixelsPerSecond: 160 } });
   const restarted = await (await createAndroidApi(native)).getAppData();
   if (!restarted.ok) throw Error('Restart failed');
+  expect(restarted.data.settings.readerVolumePanoramaPages).toBe(1.25);
   expect(restarted.data.settings.readerAutoRead?.scrollPixelsPerSecond).toBe(160);
   const backup = parseDataBackup(JSON.stringify(createDataBackup(restarted.data as any, 'android', 'test')));
   const local = structuredClone(restarted.data);
+  local.settings.readerVolumePanoramaPages = 1;
+  local.settings.desktopReaderPreviews = true;
   local.settings.readerAutoRead = { intervalSeconds: 5, scrollPixelsPerSecond: 80 };
   const merged = mergeBackup(local as any, backup, { mappings: [], mode: 'merge', prefer: 'imported', includeSettings: true }, 'win32');
+  expect(merged.settings.desktopReaderPreviews).toBe(false);
+  expect(merged.settings.readerVolumePanoramaPages).toBe(1.25);
   expect(merged.settings.readerAutoRead).toEqual({ intervalSeconds: 8, scrollPixelsPerSecond: 160 });
+});
+
+it.each([false, true])('persists all three paging controls and restores them in a different book (Android %s)', async android => {
+  if (android) document.documentElement.dataset.platform = 'android';
+  try {
+    const data = await seed();
+    const open = async (path: string) => {
+      const resource = await window.omicomic.getResourcePages({ path, type: 'folder' });
+      if (!resource.ok) throw Error('Missing book');
+      const reader = mountReader(resource.data);
+      const settings = reader.getByRole('button', { name: '阅读设置' });
+      await waitFor(() => expect((settings as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(settings);
+      const toggle = await reader.findByRole('button', { name: '翻页设置' });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(reader.queryByRole('slider', { name: '全景翻页页数' })).toBeNull();
+      if (android) {
+        expect(toggle.previousElementSibling?.classList.contains('reader-extra-tools')).toBe(true);
+        expect(toggle.previousElementSibling?.textContent).toContain('画面调整');
+        expect(toggle.previousElementSibling?.textContent).toContain('沉浸');
+        expect(document.querySelector('.mobile-volume-settings input[type=range]')).toBeNull();
+        expect(document.querySelectorAll('.reader-actions input[type=checkbox]')).toHaveLength(6);
+      }
+      fireEvent.click(toggle);
+      const panel = android ? reader.getByRole('dialog', { name: '翻页设置' }) : document.querySelector<HTMLElement>('.reader-sidebar-collapse-body')!;
+      expect(reader.getAllByRole('dialog')).toHaveLength(android ? 2 : 1);
+      const inputs = within(panel).getAllByRole('slider') as HTMLInputElement[];
+      expect(inputs.map(el => el.getAttribute('aria-label'))).toEqual(['全景翻页页数','全景滚动速度','自动翻页间隔']);
+      expect(inputs.map(el => [el.min, el.max, el.step])).toEqual([['0.25','2','0.25'],['10','400','10'],['1','60','1']]);
+      return { reader, inputs, toggle, settings };
+    };
+    const { reader, inputs, toggle, settings } = await open('/comics/A');
+    expect(inputs.map(input => input.value)).toEqual(['1','80','5']);
+    ['0.5','170','9'].forEach((value, i) => fireEvent.change(inputs[i], { target: { value } }));
+    fireEvent.pointerUp(inputs[1]); fireEvent.keyUp(inputs[2]); fireEvent.blur(inputs[2]);
+    await act(() => flushReaderAutoRead());
+    expect(data.settings.readerVolumePanoramaPages).toBe(.5);
+    expect(data.settings.readerAutoRead).toEqual({ scrollPixelsPerSecond: 170, intervalSeconds: 9 });
+    expect(observed.speed).toBe(170);
+    if (android) {
+      fireEvent(window, new Event('omi-reader-back'));
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle);
+      fireEvent.keyDown(window, {key:'Escape'});
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle);
+      fireEvent.click(reader.getByRole('button', { name: '关闭面板' }));
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    } else {
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle);
+      fireEvent.keyDown(window, {key:'Escape'});
+      fireEvent.click(settings);
+      expect(reader.getByRole('button', { name:'翻页设置' }).getAttribute('aria-expanded')).toBe('false');
+    }
+    reader.unmount();
+    const other = await open('/comics/B');
+    expect(other.inputs.map(input => input.value)).toEqual(['0.5','170','9']);
+    other.reader.unmount();
+  } finally { delete document.documentElement.dataset.platform; }
 });

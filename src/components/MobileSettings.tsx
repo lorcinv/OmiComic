@@ -91,11 +91,14 @@ export default function MobileSettings({ settings, onSaved, onClose, bookSetting
         {isAndroid() && <>{toggle('readerVolumeKeys',t("音量键翻页"))}{toggle('readerVolumeKeysReversed',t("反转音量键翻页方向"))}</>}
         {toggle('mobilePanoramaTapPaging',t('全景点击翻页'))}
         {isNativeMobile() && <label className="settings-toggle"><span>{t('双击放大画面')}</span><input type="checkbox" checked={value.mobileReaderDoubleTapZoom !== false} onChange={event=>save({mobileReaderDoubleTapZoom:event.target.checked})}/></label>}
-        {isAndroid() && range('readerVolumePanoramaPages',t("全景音量键翻页间隔"),.25,2,.25,1,' 页')}
+        {isAndroid() && range('readerVolumePanoramaPages',t("全景翻页页数"),.25,2,.25,1,' 页')}
       </>}
       {category==='book' && <>
         {select('bookSwitchButtonOpacity',t('上/下一篇按钮透明度'),[20,30,40,50,60,70,80].map(value=>({value,label:`${value}%`})),40)}
         <label className="settings-toggle"><span>{t('阅读工具栏 3 秒自动隐藏')}</span><input type="checkbox" checked={value.mobileReaderAutoHide !== false} onChange={event=>save({mobileReaderAutoHide:event.target.checked})}/></label>
+        <label className="settings-toggle"><span>{t("拖动进度时显示页面预览")}</span><input type="checkbox" checked={value.mobileReaderPreviews !== false} onChange={event => save({ mobileReaderPreviews: event.target.checked })}/></label>
+        <label className="settings-toggle"><span>{t("点击进度条时不显示页面预览")}</span><input type="checkbox" checked={value.mobileHidePreviewOnRailClick === true} disabled={value.mobileReaderPreviews === false} onChange={event => save({ mobileHidePreviewOnRailClick: event.target.checked })}/></label>
+        {range('mobilePreviewWidth',t("缩略预览行宽"),64,144,8,DEFAULT_MOBILE_PREVIEW_WIDTH,' px')}
         {bookSettings}
       </>}
       {category==='performance' && <>

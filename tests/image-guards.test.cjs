@@ -43,17 +43,17 @@ test('original PNG fixtures have intact chunk CRCs and explicit real dimensions'
   }
 });
 
-test('native page previews serialize originals, bound output and share cached requests', async () => {
+test('single-lane page previews serialize originals, bound output and share cached requests', async () => {
   const Module=require('node:module'),original=Module._load;let calls=0,active=0,peak=0;const releases=[];
-  Module._load=function(id,...args){if(id==='./thumbnailDecoder')return {decodeThumbnail:async()=>{
+  Module._load=function(id,...args){if(id==='./thumbnailDecoder')return {thumbnailConcurrency:()=>1,decodeThumbnail:async()=>{
     calls++;peak=Math.max(peak,++active);
     await new Promise(resolve=>releases.push(resolve));active--;return {width:270,height:360,url:'data:image/png;base64,small'};
   }};return original.call(this,id,...args);};
   let preview;try{const file=require.resolve('../dist-electron/services/pagePreviewService.js');delete require.cache[file];preview=require(file).pagePreview;}finally{Module._load=original;}
   const {dimensions}=load({});
   const first=preview('one','/ordinary.png',dimensions),shared=preview('one','/ordinary.png',dimensions),second=preview('two','/ordinary2.png',dimensions);
-  assert.equal(first,shared);await new Promise(r=>setImmediate(r));assert.equal(calls,1);releases.shift()();
-  const result=await first;assert.equal(result.width,270);await new Promise(r=>setImmediate(r));assert.equal(calls,2);releases.shift()();await second;assert.equal(peak,1);
+  await new Promise(r=>setImmediate(r));assert.equal(calls,1);releases.shift()();
+  const result=await first;assert.equal(result,await shared);assert.equal(result.width,270);await new Promise(r=>setImmediate(r));assert.equal(calls,2);releases.shift()();await second;assert.equal(peak,1);
   await preview('one','/ordinary.png',dimensions);assert.equal(calls,2);
 });
 

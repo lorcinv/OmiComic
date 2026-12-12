@@ -28,7 +28,7 @@ export default function MobileReorderList<T>({ items, itemKey, onReorder, render
         gesture.current = g;
       }} onPointerMove={event => {
         const g = gesture.current; if (!g || g.pointer !== event.pointerId) return;
-        if (!g.active) { if (Math.hypot(event.clientX - g.x, event.clientY - g.y) > 9) cancel(); return; }
+        if (!g.active) { if (Math.hypot(event.clientX - g.x, event.clientY - g.y) > 8) cancel(); return; }
         event.preventDefault();
         g.element.style.pointerEvents = 'none';
         const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-reorder-key]');

@@ -154,7 +154,7 @@ for (const mode of ['desktop', 'mobile-grid', 'mobile-list'] as const) test.desc
       await expect(page.locator('.omi-home')).toHaveCount(0);
     }
     await openSettings(page,mobile);
-    await page.screenshot({path:`output/navigation-20261111/startup-${mode}.png`});
+    await page.screenshot({path:test.info().outputPath(`startup-${mode}.png`)});
     await page.getByRole('combobox',{name:'启动页',exact:true}).click();
     await page.getByRole('option',{name:'主页',exact:true}).click();
     await page.reload(); await expect(page.locator('.omi-home')).toBeVisible();
@@ -163,7 +163,7 @@ for (const mode of ['desktop', 'mobile-grid', 'mobile-list'] as const) test.desc
     if (mobile) {
       await expect(page.getByRole('combobox',{name:'调整栏目布局',exact:true})).toBeVisible();
       await expect(page.getByText('显示设置页面',{exact:true})).toHaveCount(0);
-      await page.screenshot({path:`output/navigation-20261111/layout-${mode}.png`});
+      await page.screenshot({path:test.info().outputPath(`layout-${mode}.png`)});
     }
   });
 

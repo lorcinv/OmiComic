@@ -1,6 +1,7 @@
 import { promises as fs, type Dirent, type Stats } from "node:fs";
 import path from "node:path";
 import { documentFormats } from "./documentFormats";
+import { compareWindowsNatural } from "../shared/windowsNaturalSort";
 export const directoryMetrics = { stat: 0, readdir: 0 };
 
 export type DirectoryResourceType = "folder" | "image" | "archive" | "pdf" | "epub" | "mobi" | "unknown";
@@ -15,7 +16,7 @@ export interface DirectoryScanOptions {
   /** Optional instrumentation/fault injection; production uses fs.stat. */
   stat?: (filePath: string) => Promise<Stats>;
 }
-const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+const collator = { compare: compareWindowsNatural };
 const imageExtensions = new Set(["jpg", "jpeg", "png", "apng", "webp", "bmp", "gif"]);
 const archiveExtensions = new Set(["zip", "cbz", "rar", "cbr", "7z", "cb7"]);
 export const DIRECTORY_STAT_CONCURRENCY = 24;

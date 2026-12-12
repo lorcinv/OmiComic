@@ -12,6 +12,15 @@ export function installMock({count}: {count:number}) {
   (window as any).omicomic = new Proxy({
    takeExternalOpen:async()=>ok(null),onExternalOpen:()=>()=>{},
    getAppInfo:async()=>({name:'OmiComic',version:'test',platform:'linux'}),getAppData:async()=>ok(data),
+   getReaderInit:async(key:string)=>{
+     // Use the test's current overrides, including progress supplied after startup.
+     const api=window.omicomic;
+     const snapshot=await api.getAppData();
+     if(!snapshot.ok)return snapshot;
+     const progress=await api.getReadingProgress(key);
+     if(!progress.ok)return progress;
+     return ok({settings:snapshot.data.settings,progress:progress.data??snapshot.data.readingProgress[key]??null});
+   },
    updateSettings:async(input:any)=>{Object.assign(settings,input);return ok(settings);},
    openResourceDirectory:async(input:any)=>{const p=input.sourcePath.replace(/\\/g,'/'),root=data.library.roots.find(r=>r.path===p),directory=root?p:p.slice(0,p.lastIndexOf('/'));return ok({path:directory,rootPath:data.library.roots.find(r=>directory===r.path||directory.startsWith(r.path+'/'))?.path??directory});},
    getThumbnail:async()=>ok({url:image}),getReadablePageCount:async()=>ok(count),getReadingProgress:async()=>ok(null),

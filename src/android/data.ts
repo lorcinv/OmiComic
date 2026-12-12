@@ -4,7 +4,7 @@ import { updateResourceRecords, withinPath } from "../../electron/services/resou
 import { androidNotify, type NativeCall } from "./bridge";
 import { sanitizeAndroidChapter } from "./epub";
 import { version as packageVersion } from "../../package.json";
-import { DEFAULT_MOBILE_PREVIEW_WIDTH, normalizeAutoRead, normalizeGlobalAutoRead, bookmarkMatches, normalizePageSort, pageIdentity, resolvePageIndex, sortReaderPages } from '../../electron/shared/readerPreferences';
+import { DEFAULT_DESKTOP_PREVIEW_WIDTH, DEFAULT_MOBILE_PREVIEW_WIDTH, normalizeDesktopPreviewWidth, normalizeMobilePreviewWidth, normalizePanoramaPageStep, normalizeAutoRead, normalizeGlobalAutoRead, bookmarkMatches, normalizePageSort, pageIdentity, resolvePageIndex, sortReaderPages } from '../../electron/shared/readerPreferences';
 import { backupFilename, createDataBackup, parseDataBackup, mergeBackup, autoMatchBackupLocations, type DataImportPreview } from '../../electron/shared/dataBackup';
 import { mobileTypography } from '../../electron/shared/desktopTypography';
 import { normalizeThemePreferences } from '../../electron/shared/colorTheme';
@@ -20,7 +20,10 @@ type AndroidThumbnail = 缩略图结果 & {
 const defaults: AppSettings = {
   showHomePage: true,
   language: 'zh-CN',
+  desktopPreviewWidth: DEFAULT_DESKTOP_PREVIEW_WIDTH,
+  desktopHidePreviewOnRailClick: false,
   mobilePreviewWidth: DEFAULT_MOBILE_PREVIEW_WIDTH,
+  mobileHidePreviewOnRailClick: false,
   mobileReaderAutoHide: true,
   mobileReaderDoubleTapZoom: true,
   mobileLibraryLayout: "grid", mobileGridColumns: 2, mobileListCoverSize: 82, readerVolumeKeys: false, readerVolumeKeysReversed: false, mobilePanoramaTapPaging:false,
@@ -65,6 +68,13 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     ...stored,
   };
   data.settings = { ...defaults, ...stored?.settings };
+  data.settings.desktopReaderPreviews = data.settings.desktopReaderPreviews !== false;
+  data.settings.mobileReaderPreviews = data.settings.mobileReaderPreviews !== false;
+  data.settings.mobilePreviewWidth = normalizeMobilePreviewWidth(data.settings.mobilePreviewWidth);
+  data.settings.desktopPreviewWidth = normalizeDesktopPreviewWidth(data.settings.desktopPreviewWidth);
+  data.settings.desktopHidePreviewOnRailClick = data.settings.desktopHidePreviewOnRailClick === true;
+  data.settings.mobileHidePreviewOnRailClick = data.settings.mobileHidePreviewOnRailClick === true;
+  data.settings.readerVolumePanoramaPages = normalizePanoramaPageStep(data.settings.readerVolumePanoramaPages);
   data.settings.readerAutoRead = normalizeGlobalAutoRead(stored?.settings?.readerAutoRead, Object.values(data.readingProgress));
   Object.assign(data.settings, normalizeThemePreferences(data.settings));
   data.settings.showHomePage = data.settings.showHomePage !== false;
@@ -172,8 +182,12 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     getAndroidCacheInfo: () => call("getAndroidCacheInfo"),
     clearAndroidReadCache: () => call("clearAndroidReadCache"),
     getAppData: () => read(() => data),
+    getReaderInit: resourceKey => read(() => ({ settings: data.settings, progress: data.readingProgress[resourceKey] ?? null })),
     updateSettings: input => write(d => {
       const settings = {...d.settings,...input,...normalizeThemePreferences({...d.settings,...input}),...mobileTypography({...d.settings,...input})};
+      settings.mobilePreviewWidth = normalizeMobilePreviewWidth(settings.mobilePreviewWidth);
+      settings.desktopPreviewWidth = normalizeDesktopPreviewWidth(settings.desktopPreviewWidth);
+      settings.readerVolumePanoramaPages = normalizePanoramaPageStep(settings.readerVolumePanoramaPages);
       settings.readerAutoRead = normalizeAutoRead(settings.readerAutoRead);
       const startupPage = normalizeStartupPage(settings.startupPage);
       if (startupPage) settings.startupPage = startupPage;

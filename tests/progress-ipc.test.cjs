@@ -13,6 +13,48 @@ const parsed = ts.createSourceFile('main.ts', main, ts.ScriptTarget.Latest, true
 const declaration = parsed.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === '注册安全通道');
 const compiled = ts.transpileModule(declaration.getText(parsed) + '\n注册安全通道();', {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
 
+test('reader init IPC serializes just the requested progress and settings',async()=>{
+ const handlers=new Map(), data={settings:{readerPageMode:'double'},readingProgress:{book:{currentPageIndex:10},other:{}}};
+ Object.defineProperty(data,'library',{enumerable:true,get:()=>assert.fail('unrelated library read')});
+ vm.runInNewContext(compiled,{ipcMain:{on:()=>{},handle:(name,handler)=>handlers.set(name,handler)},registerDataBackupIpc:()=>{},Map,读取应用数据:async()=>data});
+ const init=handlers.get('数据:获取阅读初始化');
+ assert.deepEqual(structuredClone(await init({},'book')),{ok:true,data:{settings:data.settings,progress:data.readingProgress.book}});
+ assert.equal((await init({},'missing')).data.progress,null);
+ assert.equal((await init({},'__proto__')).data.progress,null);
+ assert.equal((await init({},null)).ok,false);
+});
+
+test('ready starts one data warmup without delaying the hidden window or duplicating repair writes',async t=>{
+ const dir=await fsp.mkdtemp(path.join(os.tmpdir(),'omi-warm-'));
+ t.after(()=>fsp.rm(dir,{recursive:true,force:true}));
+ const servicePath=require.resolve('../dist-electron/services/appDataService.js');
+ const original=Module._load;
+ let service;
+ try{
+  Module._load=function(id,...args){return id==='electron'?{app:{getPath:()=>dir}}:original.call(this,id,...args);};
+  delete require.cache[servicePath];service=require(servicePath);
+ }finally{Module._load=original;}
+ const events=[],read=fsp.readFile,rename=fsp.rename;
+ let release;
+ const gate=new Promise(resolve=>{release=resolve;});
+ t.mock.method(fsp,'readFile',async(...args)=>{events.push('read');await gate;return read(...args);});
+ t.mock.method(fsp,'rename',async(...args)=>{events.push('rename');return rename(...args);});
+ const ready=main.slice(main.indexOf('app.whenReady().then('),main.indexOf('\n}',main.indexOf('app.whenReady().then('))+2);
+ const noop=()=>{};
+ const code=ts.transpileModule(ready+');',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const pending=vm.runInNewContext(code,{app:{whenReady:()=>Promise.resolve(),getPath:()=>dir,on:noop},path,process,Menu:{setApplicationMenu:noop,buildFromTemplate:noop},
+  configureLibraryCatalog:noop,configureThumbnailDiskCache:noop,registerDesktopImageProtocol:noop,注册安全通道:noop,registerDocumentIpc:noop,查找所属根目录:noop,
+  读取应用数据:service.读取应用数据,创建主窗口:()=>events.push('window')});
+ await new Promise(resolve=>setImmediate(resolve));
+ const order=[...events];
+ const simultaneous=[service.读取应用数据(),service.读取应用数据()];
+ release();await pending;
+ const [a,b]=await Promise.all(simultaneous);
+ assert.deepEqual(order,['read','window']);
+ assert.equal(a,b);
+ assert.deepEqual(events,['read','window','rename']);
+});
+
 test('actual progress IPC validator accepts PDF, EPUB and MOBI and rejects unsupported sources', async () => {
  const handlers = new Map(); let saved;
  vm.runInNewContext(compiled, {ipcMain:{on:()=>{},handle:(name,handler)=>handlers.set(name,handler)}, registerDataBackupIpc:()=>{}, Map, 保存阅读进度:async value=>(saved=value),});

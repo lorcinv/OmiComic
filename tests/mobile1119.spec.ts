@@ -63,7 +63,8 @@ test('one linear scrim survives sheet replacement, nested dialogs and settings c
   await page.waitForTimeout(650);
   expect(Math.min(...await page.evaluate(() => (window as any).__scrimSamples))).toBeGreaterThan(.99);
   const manager=page.getByRole('dialog', { name: '标签管理', exact: true });
-  await manager.getByRole('button', { name: 'Test tag', exact: true }).tap();
+  await manager.getByRole('button', { name: '选择', exact: true }).tap();
+  await manager.getByRole('button', { name: 'Test tag', exact: true }).press('Enter');
   await manager.getByRole('button', { name: /^删除\s*1$/ }).tap();
   const confirmation=page.getByRole('dialog', { name: '删除标签', exact: true });
   await expect(confirmation).toBeVisible();
@@ -132,7 +133,7 @@ test('English interface coverage and compact screen layout', async ({ page }) =>
   }
   await inspect('home');
   await page.locator('.mobile-home-nav').getByRole('button', { name: 'Settings', exact: true }).tap();
-  for (const category of ['Appearance','Library','Reading defaults','Book reading settings','Performance and cache','Safety and confirmations','About OmiComic']) {
+  for (const category of ['Appearance','Library','Reading defaults','Book reading settings','Performance and cache','Safety and backup','About OmiComic']) {
     await page.locator('.mobile-setting-category').filter({ has: page.locator('strong', { hasText: new RegExp('^'+category+'$') }) }).tap();
     await inspect(category);
     await page.getByRole('button', { name: 'Back to settings' }).tap();

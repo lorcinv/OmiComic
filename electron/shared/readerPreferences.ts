@@ -21,6 +21,7 @@ export interface ReaderPreferences {
   pairingAnchorId?: string;
 }
 export const DEFAULT_ADJUSTMENTS: ImageAdjustments = { enabled: false, brightness: 100, contrast: 100, gamma: 1, warmth: 0, grayscale: false, invert: false, sharpen: 0, denoise: 0 };
+export const DEFAULT_DESKTOP_PREVIEW_WIDTH = 112;
 export const DEFAULT_MOBILE_PREVIEW_WIDTH = 120;
 export const DEFAULT_AUTO_READ: AutoReadOptions = { intervalSeconds: 5, scrollPixelsPerSecond: 80 };
 export const PAGE_SORT_OPTIONS = [
@@ -30,10 +31,19 @@ export const PAGE_SORT_OPTIONS = [
   { value: "time-desc" as const, label: "修改时间降序" },
 ];
 const number = (value: unknown, fallback: number, min: number, max: number) => typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+export function normalizeMobilePreviewWidth(value: unknown): number {
+  return Math.round(number(value, DEFAULT_MOBILE_PREVIEW_WIDTH, 64, 144) / 8) * 8;
+}
+export function normalizeDesktopPreviewWidth(value: unknown): number {
+  return Math.min(180, Math.round(number(value, DEFAULT_DESKTOP_PREVIEW_WIDTH, 64, 180) / 8) * 8);
+}
 export function normalizePageSort(value: unknown): PageSort { return PAGE_SORT_OPTIONS.some(o => o.value === value) ? value as PageSort : "name-asc"; }
 export function normalizeAdjustments(value: unknown): ImageAdjustments {
   const v = (value && typeof value === "object" ? value : {}) as Partial<ImageAdjustments>;
   return { enabled: v.enabled === true, brightness: number(v.brightness, 100, 50, 150), contrast: number(v.contrast, 100, 50, 150), gamma: number(v.gamma, 1, .5, 2), warmth: number(v.warmth, 0, 0, 100), grayscale: v.grayscale === true, invert: v.invert === true, sharpen: number(v.sharpen, 0, 0, 100), denoise: number(v.denoise, 0, 0, 100) };
+}
+export function normalizePanoramaPageStep(value: unknown): number {
+  return Math.round(number(value, 1, 0.25, 2) * 4) / 4;
 }
 export function normalizeAutoRead(value: unknown): AutoReadOptions {
   const v = (value && typeof value === "object" ? value : {}) as Partial<AutoReadOptions>;
@@ -77,7 +87,7 @@ export function sortReaderPages<T extends IdentifiedPage>(pages: T[], mode: Page
       groupByChapter ||= chapter.usesExtendedTitle;
     }
   }
-  const comparePaths = createComicPagePathComparator();
+  const comparePaths = createComicPagePathComparator(pages.map(page => page.name));
   const named = (a: T, b: T) => (groupByChapter ? compareFolderChapterPages(chapterPages.get(a), chapterPages.get(b)) : 0)
     || comparePaths(a.name, b.name) || ordinal(pageIdentity(a), pageIdentity(b));
   return [...pages].sort((a, b) => {

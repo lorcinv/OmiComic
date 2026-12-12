@@ -56,13 +56,23 @@ test('EPUB opens and turns chapters even when the PDF runtime is unavailable', a
 for(const narrow of [false,true])test(`${narrow?'narrow':'desktop'} EPUB keeps the painted page until the destination iframe fonts are ready`,async({page})=>{
   if(narrow)await page.setViewportSize({width:600,height:900});
   await page.addInitScript(()=>{
-    const parent=window.parent as any;
-    if(window!==window.parent&&window.frameElement?.closest('.reader-page-frame')&&parent.__holdChapter){
-      Object.defineProperty(document,'fonts',{value:{ready:new Promise<void>(resolve=>(parent.__releaseChapter??=[]).push(resolve))}});
-    }
+    // Gate the actual chapter document, including srcdoc replacements.
+    const proto=HTMLIFrameElement.prototype;
+    const descriptor=Object.getOwnPropertyDescriptor(proto,'contentDocument')!;
+    const gated=new WeakSet<Document>();
+    Object.defineProperty(proto,'contentDocument',{...descriptor,get(){
+      const doc=descriptor.get!.call(this) as Document|null;
+      if(doc && (window as any).__holdChapter && this.closest('[data-reader-page-index="2"]') && !gated.has(doc)){
+        gated.add(doc);
+        Object.defineProperty(doc,'fonts',{value:{ready:new Promise<void>(resolve=>(window as any).__releaseChapter.push(resolve))}});
+      }
+      return doc;
+    }});
   });
   await seedDocument(page);
   await expect(page.locator('[data-reader-page-index="1"]')).toBeVisible();
+  await expect(page.locator('.page-panel.is-visible .reader-layout')).toHaveAttribute('aria-busy','false');
+  await expect(page.frameLocator('[data-reader-page-index="1"] iframe').getByRole('heading',{name:'章节 2',exact:true})).toBeVisible();
   await page.evaluate(()=>{(window as any).__holdChapter=true;(window as any).__releaseChapter=[];});
   await page.keyboard.press('ArrowRight');
   await expect.poll(()=>page.evaluate(()=>(window as any).__releaseChapter.length)).toBeGreaterThan(0);
@@ -184,6 +194,13 @@ test('panorama loads the visible chapter without waiting for a stalled prefetch 
       stage.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 380 }));
       await new Promise(resolve => setTimeout(resolve, 20));
     }
+  });
+  // The final wheel event can still have a pending animation frame.
+  await page.waitForFunction(() => {
+    const value = document.querySelector<HTMLInputElement>('.reader-page-jump input')?.value;
+    const state = (window as any).__lastJump;
+    if (state?.value !== value) (window as any).__lastJump = {value, time:performance.now()};
+    return value && state?.value === value && performance.now()-state.time > 180;
   });
   const chapter = await page.locator('.reader-page-jump input').inputValue();
   expect(Number(chapter)).toBeGreaterThan(8);

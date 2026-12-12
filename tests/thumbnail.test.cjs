@@ -9,7 +9,7 @@ function serviceWith(archive, nativeImage) {
   const original = Module._load;
   Module._load = function(id, ...args) {
     if (id === 'electron') return { nativeImage, app: {getPath: () => os.tmpdir()} };
-    if (id === './thumbnailDecoder') return {decodeThumbnail:async(file,load)=>{
+    if (id === './thumbnailDecoder') return {thumbnailConcurrency:()=>1,decodeThumbnail:async(file,load)=>{
       if(!nativeImage.createThumbnailFromPath)throw Error('Decoder not provided');
       if(load)assert.ok((await load()).length>0);
       const image=await nativeImage.createThumbnailFromPath(file,{width:360,height:360});

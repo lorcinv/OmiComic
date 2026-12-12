@@ -6,10 +6,12 @@ for (const mobile of [false, true]) test.describe(mobile ? 'phone about' : 'desk
   test.use(mobile ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {});
   for (const language of ['zh-CN', 'en', 'ja']) test(`introduction and project link in ${language}`, async ({ page }) => {
     await page.addInitScript(installMock, { count: 12 });
-    await page.addInitScript(async language => {
+    await page.addInitScript(async ({ language, version }) => {
+      const info = window.omicomic.getAppInfo;
+      window.omicomic.getAppInfo = async () => ({ ...await info(), version });
       const data = (await window.omicomic.getAppData() as any).data;
       data.settings.language = language;
-    }, language);
+    }, { language, version });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/');
     if (mobile) {

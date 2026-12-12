@@ -1,17 +1,18 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../i18n';
 import { consumeDismissGesture } from '../hooks/consumeDismissGesture';
 import { FIT_MODE_OPTIONS, type ImageAdjustments } from '../../electron/shared/readerPreferences';
-import { ReaderAdjustmentControls } from './ReaderTools';
+import { ReaderAdjustmentControls, ReaderPagingControls, ReaderPagingIcon, type PagingProps } from './ReaderTools';
 
-export default function ReaderDisplaySidebar({ open, onClose, fitMode, onFit, fitDisabled, adjustments, onAdjustments, epub, splitControl }: {
+export default function ReaderDisplaySidebar({ open, onClose, fitMode, onFit, fitDisabled, adjustments, onAdjustments, epub, splitControl, ...paging }: PagingProps & {
   open: boolean; onClose: () => void; fitMode: string; onFit: (value: 'fit-window'|'fit-height'|'fit-width'|'original') => void;
   fitDisabled: boolean; adjustments: ImageAdjustments; onAdjustments: (value: ImageAdjustments) => void; epub: boolean; splitControl: ReactNode;
 }) {
+  const [pagingOpen, setPagingOpen] = useState(false);
   const panel = useRef<HTMLElement>(null), close = useRef(onClose); close.current = onClose;
   useEffect(() => {
-    if (!open) return;
+    if (!open) { setPagingOpen(false); return; }
     const previous = document.activeElement;
     panel.current?.focus({preventScroll:true});
     const outside = (event: PointerEvent) => {
@@ -32,6 +33,13 @@ export default function ReaderDisplaySidebar({ open, onClose, fitMode, onFit, fi
         {FIT_MODE_OPTIONS.map(option=><button key={option.value} disabled={fitDisabled} aria-pressed={fitMode===option.value} onClick={()=>onFit(option.value)}>{t(option.label)}</button>)}
       </div></section>
       <section className="reader-tool-section reader-sidebar-split">{splitControl}</section>
+      <section className="reader-tool-section reader-sidebar-paging">
+        <button type="button" className="reader-sidebar-collapse-toggle" aria-expanded={pagingOpen} onClick={() => setPagingOpen(value => !value)}>
+          <span className="reader-sidebar-collapse-label"><ReaderPagingIcon /><span>{t('翻页设置')}</span></span>
+          <svg className="reader-sidebar-collapse-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        {pagingOpen && <div className="reader-sidebar-collapse-body"><ReaderPagingControls {...paging}/></div>}
+      </section>
       <ReaderAdjustmentControls adjustments={adjustments} onAdjustments={onAdjustments} epub={epub}/>
     </div>
   </aside>,document.body);

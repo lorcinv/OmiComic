@@ -2,6 +2,7 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { 阅读页面项 } from '../src/types';
 import { clearMobilePagePreviews, requestMobilePagePreview } from '../src/reader/mobilePagePreviews';
+import ReaderOutlineSidebar from '../src/components/ReaderOutlineSidebar';
 import MobileReaderPreviews from '../src/components/MobileReaderPreviews';
 import DetailPagePreview from '../src/components/DetailPagePreview';
 
@@ -40,6 +41,66 @@ it('desktop EPUB and MOBI previews use the live document session',async()=>{
 });
 
 describe('Android page preview scheduling', () => {
+  function filmstrip() {
+    vi.useFakeTimers();
+    const pages=Array.from({length:100},(_,i)=>page(i)),onPage=vi.fn(),change=vi.fn();
+    const props={pages,width:8,onPage,onScrubbingChange:change};
+    const view=render(<MobileReaderPreviews {...props} current={0}/>);
+    const rail=view.container.querySelector<HTMLElement>('.mobile-reader-filmstrip')!;
+    const advance=(ms:number)=>act(()=>{vi.advanceTimersByTime(ms);});
+    const scroll=(left:number,ms=0)=>{advance(ms);rail.scrollLeft=left;fireEvent.scroll(rail);};
+    const end=()=>fireEvent(rail,new Event('scrollend'));
+    return {view,props,rail,advance,scroll,end,onPage,change};
+  }
+  afterEach(()=>vi.useRealTimers());
+  it('shortens slow motion to 32ms and never postpones a scheduled publication on acceleration',()=>{
+    const spy=vi.spyOn(HTMLElement.prototype,'scrollTo');
+    const {scroll,advance,end,onPage,change}=filmstrip();
+    spy.mockClear();
+    scroll(23);scroll(25,10);scroll(60,5);
+    advance(16);expect(onPage.mock.calls).toEqual([[1]]);
+    advance(1);expect(onPage.mock.calls).toEqual([[1],[4]]);
+    scroll(90,4);end();end();advance(200);
+    expect(onPage.mock.calls).toEqual([[1],[4],[6]]);
+    expect(change.mock.calls).toEqual([[true],[false]]);
+    expect(spy).not.toHaveBeenCalled();
+  });
+  it('publishes a changing medium-speed selection at 64ms and a fast one at 100ms',()=>{
+    const {scroll,advance,onPage,change}=filmstrip();
+    scroll(16);
+    for(let i=2;i<=4;i++)scroll(i*16,20);
+    advance(3);expect(onPage.mock.calls).toEqual([[1]]);
+    advance(1);expect(onPage.mock.calls).toEqual([[1],[4]]);
+    scroll(112,10);advance(89);expect(onPage).toHaveBeenCalledTimes(2);
+    advance(1);expect(onPage).toHaveBeenLastCalledWith(7);
+    expect(change.mock.calls).toEqual([[true]]);
+    advance(70);expect(change.mock.calls).toEqual([[true],[false]]);
+  });
+  it('commits 32ms after the page stops changing even while pixels move, and flushes taps',()=>{
+    const {view,props,scroll,advance,onPage,change}=filmstrip();
+    scroll(16);scroll(26,10);scroll(32,10);scroll(37,10);
+    advance(11);expect(onPage.mock.calls).toEqual([[1]]);
+    advance(1);expect(onPage.mock.calls).toEqual([[1],[2]]);
+    expect(change.mock.calls).toEqual([[true],[false]]);
+    view.rerender(<MobileReaderPreviews {...props} current={1} currentGroup={[1,2]}/>);
+    scroll(48,2);
+    fireEvent.click(view.getByRole('button',{name:/第 5 页：/}));
+    advance(200);
+    expect(onPage.mock.calls).toEqual([[1],[2],[4]]);
+    expect(change.mock.calls).toEqual([[true],[false],[true],[false]]);
+  });
+  it('drops pending targets on cancellation, external navigation and unmount',()=>{
+    const {view,props,rail,scroll,advance,onPage,change}=filmstrip();
+    scroll(16);scroll(32,1);
+    fireEvent(rail,Object.assign(new Event('pointercancel',{bubbles:true}),{pointerType:'touch'}));
+    advance(200);
+    scroll(48);scroll(64,1);
+    view.rerender(<MobileReaderPreviews {...props} current={25}/>);
+    advance(200);
+    scroll(80);scroll(96,1);view.unmount();advance(200);
+    expect(onPage.mock.calls).toEqual([[1],[3],[5]]);
+    expect(change.mock.calls).toEqual([[true],[false],[true],[false],[true],[false]]);
+  });
   it('reverses the visible order and scroll mapping without changing the current page',async()=>{
     const pages=Array.from({length:30},(_,index)=>page(index)),onPage=vi.fn();
     const scroll=vi.spyOn(HTMLElement.prototype,'scrollTo').mockImplementation(function(this:HTMLElement,options:any){this.scrollLeft=options.left;});
@@ -251,6 +312,20 @@ describe('Android page preview scheduling', () => {
       expect(reads).toHaveLength(2);
       expect(view.container.querySelector('img')).not.toBeNull();
     } finally { globalThis.IntersectionObserver = original; }
+  });
+
+  it('uses the bounded Android loader for the active outline window and aborts on close', async () => {
+    const pages = Array.from({length: 60}, (_, i) => page(i));
+    const resource = { sourceType: 'archive' as const, sourcePath: '/book.cbz', resourceKey: 'archive:test', key: 'test', title: 'Test', total: pages.length, pages };
+    const view = render(<ReaderOutlineSidebar mobile resource={resource} currentPage={28} onJump={vi.fn()} onClose={vi.fn()}/>);
+    await flush();
+    expect(view.baseElement.querySelectorAll('.reader-outline-thumb')).toHaveLength(60);
+    expect(reads).toEqual(['28.png','27.png']);
+    expect(PendingImage.all.every(image => image.fetchPriority === 'low')).toBe(true);
+    view.unmount();
+    await flush();
+    expect(PendingImage.all.map(image=>image.src)).toEqual(['','']);
+    expect(reads).toHaveLength(2);
   });
 
   it('leaves desktop preview loading on the existing code path', async () => {

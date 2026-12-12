@@ -141,7 +141,7 @@ test('largest custom sizes fit the small desktop reader and mobile ignores deskt
   // The scale variable only exists on desktop; phone styles must stay independent.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-omi-layout', 'mobile');
-  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--desktop-font-scale').trim())).toBe('');
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--desktop-font-scale').trim())).toBe('1');
 });
 
 test('custom typography updates all desktop surfaces and has usable numeric limits', async ({ page }) => {
@@ -175,7 +175,7 @@ test('tag deletion stays muted without selection and becomes rose after selectin
   await expect(page.locator('.tag-manage-section p, .tag-filter-drawer .settings-panel-header p')).toHaveCount(0);
   await drawer.getByRole('button', { name: '选择', exact: true }).click();
   await page.locator('.tag-all-section').getByRole('button', { name: '测试标签', exact: true }).click();
-  await expect(remove).toBeEnabled(); await expect(remove).toHaveCSS('background-color', 'rgb(187, 62, 112)');
+  await expect(remove).toBeEnabled(); await expect(remove).toHaveCSS('background-color', 'rgb(185, 54, 89)');
   await page.screenshot({ path: 'test-results/pc-1.1.27-tags.png' });
   await page.locator('.tag-all-section').getByRole('button', { name: '测试标签', exact: true }).click();
   await expect(remove).toBeDisabled();

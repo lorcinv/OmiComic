@@ -18,6 +18,18 @@ export function zoomRestoreProgress(progress: number) {
 
 export const pageSettleProgress = (progress: number) => 1 - (1 - progress) ** 5;
 
+/** Positions are fractions of the width. Velocity is in CSS pixels/ms. */
+export function pageSettleDuration(from: number, to: number, width: number, velocity: number) {
+  const distance = Math.abs(to - from) * width;
+  const influence = width / 2 * (1 + Math.sin((Math.min(1, distance / width) - .5) * .47123894));
+  const follows = (to - from) * velocity > 0 && Math.abs(velocity) > .4;
+  return Math.max(120, Math.min(360, follows ? 4 * influence / Math.abs(velocity) : (distance / width + 1) * 160));
+}
+
+export function pageSettleFrames(from: number, to: number) {
+  return Array.from({ length: 33 }, (_, i) => from + (to - from) * pageSettleProgress(i / 32));
+}
+
 /** Each frame updates real geometry, including Android's separate Canvas.
  * Cancelling leaves the last presented position available to the next gesture. */
 export function animateReaderMotion(duration: number, update: (progress: number) => void, complete = () => {}) {

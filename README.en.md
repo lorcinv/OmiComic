@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-Windows, macOS, and Android are all at **1.2.20**.
+Windows, macOS, and Android are all at **1.2.21**.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Setup-1.2.20-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-Portable-1.2.20-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.20 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-arm64.zip) |
-| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.20/OmiComic-1.2.20-mac-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-Setup-1.2.21-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-Portable-1.2.21-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.21 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-mac-arm64.zip) |
+| macOS · Intel (x64) | [ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.20**　Fixed an issue on Windows and macOS where a smaller image could replace the intended cover for an image folder; added DRM-free `.azw3` (standalone KF8 and hybrid MOBI/KF8) library scanning, cover extraction, and external open support on Android. [Release notes](docs/releases/v1.2.20.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.21**　High-resolution comics open faster. Drag the new desktop preview strip to browse pages, or use smoother sidebar gestures and page jumps on Android. All platforms now use Windows-style sorting and can read nested ZIP or CBZ volumes over 512 MiB stored without recompression. [Release notes](docs/releases/v1.2.21.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

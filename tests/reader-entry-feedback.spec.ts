@@ -12,7 +12,7 @@ test.describe('phone entry waits only for the current page', () => {
       const api = window.omicomic, getPages = api.getResourcePages, getData = api.getAppData;
       api.getResourcePages = async input => {
         const result = await getPages(input), data = await getData();
-        if (result.ok && data.ok) result.data.readerInit = { settings: data.data.settings, progress: { currentPageIndex: 4, readerViewState: { fitMode: 'fit-window', pageMode: 'single', flow: vertical ? 'vertical' : 'horizontal', pageDirection: 'left-to-right', panorama: true, immersive: false } } as any };
+        if (result.ok && data.ok) {          const init = result.data.readerInit = { settings: data.data.settings, progress: { currentPageIndex: 4, readerViewState: { fitMode: 'fit-window', pageMode: 'single', flow: vertical ? 'vertical' : 'horizontal', pageDirection: 'left-to-right', panorama: true, immersive: false } } as any };          api.getReaderInit = async () => ({ ok: true, data: init });        }
         return result;
       };
       const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = 900;
@@ -105,7 +105,7 @@ for (const double of [false, true]) test(`PC ${double ? 'double' : 'single'} cac
     canvas.getContext('2d')!.fillRect(0, 0, 600, 900); const url = canvas.toDataURL();
     api.getResourcePages = async input => {
       const result = await getPages(input), data = await getData();
-      if (result.ok && data.ok) result.data.readerInit = { settings: { ...data.data.settings, readerPageMode: double ? 'double' : 'single', readerDefaultFitMode: 'fit-window', doublePageFirstSingle: false }, progress: null };
+      if (result.ok && data.ok) {        const init = result.data.readerInit = { settings: { ...data.data.settings, readerPageMode: double ? 'double' : 'single', readerDefaultFitMode: 'fit-window', doublePageFirstSingle: false }, progress: null };        api.getReaderInit = async () => ({ ok: true, data: init });      }
       return result;
     };
     api.getPageImage = async () => ({ ok: true, data: { url, width: 600, height: 900 } });

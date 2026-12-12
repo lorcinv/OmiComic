@@ -2,6 +2,7 @@
  * Cancel the decoder only after the last interested consumer has left. */
 export class SharedImageRead {
   private work?: { controller: AbortController; promise: Promise<Buffer>; users: number };
+  get activeSignal() { return this.work?.controller.signal; }
   read(load: (signal: AbortSignal) => Promise<Buffer>, signal?: AbortSignal): Promise<Buffer> {
     if (signal?.aborted) return Promise.reject(new DOMException('Image read cancelled', 'AbortError'));
     let work = this.work;

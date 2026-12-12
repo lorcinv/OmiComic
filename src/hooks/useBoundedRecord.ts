@@ -6,6 +6,7 @@ export function useBoundedRecord<T>(limit: number) {
   const update = useCallback((action: SetStateAction<Record<string, T>>) => {
     setRecord(previous => {
       const next = typeof action === "function" ? action(previous) : action;
+      if (next === previous) return previous;
       const keys = Object.keys(next);
       if (keys.length <= limit) return next;
       return Object.fromEntries(keys.slice(-limit).map(key => [key, next[key]]));

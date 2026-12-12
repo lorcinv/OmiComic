@@ -40,7 +40,7 @@
 .quick-tags-group:first-child { flex:0 1 auto; max-height:40%; }
 .quick-tags-group h3 { display:flex; justify-content:space-between; margin:0; font-size:14px; font-weight:600; }
 .quick-tags-group h3 span { color:var(--次文字); font-variant-numeric:tabular-nums; }
-.quick-tags-list { flex:1; min-height:0; overflow:auto; display:flex; align-content:flex-start; flex-wrap:wrap; gap:10px 8px; padding:0; border:0; border-radius:0; scrollbar-width:none; overscroll-behavior:contain; }
+.quick-tags-list { flex:1; min-height:0; overflow-x:hidden; overflow-y:auto; touch-action:pan-y; display:flex; align-content:flex-start; flex-wrap:wrap; gap:10px 8px; padding:0; border:0; border-radius:0; scrollbar-width:none; overscroll-behavior:contain; }
 .quick-tags-list::-webkit-scrollbar { display:none; }
 .quick-tags-list .tag-catalogue-chip { border-color:color-mix(in srgb,var(--主文字) 26%,var(--面板色)); }
 [data-omi-layout="desktop"] .quick-tags-list > .tag-filter-chip { border:1px solid color-mix(in srgb,var(--主文字) 26%,var(--面板色)); }

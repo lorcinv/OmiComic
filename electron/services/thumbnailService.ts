@@ -1,12 +1,13 @@
 import { nativeImage } from "electron";
 import { safeRasterImage } from "./documentImageSafety";
-import { nativePageThumbnail } from './pagePreviewService';
+import { clearPagePreviewCache, nativePageThumbnail } from './pagePreviewService';
 import { promises as 文件系统 } from "node:fs";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { EPUBDocumentSource } from "./epubService";
 import { MobiBinarySource } from "./mobiBinarySource";
 import { documentFormats } from "./documentFormats";
+import { compareWindowsNatural } from "../shared/windowsNaturalSort";
 import { readThumbnailDisk, writeThumbnailDisk, clearThumbnailDiskCache, thumbnailDependencies, validThumbnailDependencies } from './thumbnailDiskCache';
 import {
   读取压缩包单张图片,
@@ -16,7 +17,7 @@ import {
 
 const 图片扩展名 = new Set(["jpg", "jpeg", "png", "apng", "webp", "bmp", "gif"]);
 const 压缩包扩展名 = new Set(["zip", "cbz", "rar", "cbr", "7z", "cb7"]);
-const 自然排序器 = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+const 自然排序器 = { compare: compareWindowsNatural };
 // A compressed scan can exceed 12 MiB without being an unsafe raster surface.
 // Decode one candidate at a time; native thumbnails remain <=360px.
 const 缩略图最大字节数 = 64 * 1024 * 1024;
@@ -70,6 +71,7 @@ let thumbnailGeneration = 0;
 export const thumbnailMetrics = { memoryHits: 0, loads: 0, decodes: 0 };
 export async function clearThumbnailCache() {
   thumbnailGeneration++; 缩略图缓存.clear(); 进行中缩略图.clear();
+  clearPagePreviewCache();
   await clearThumbnailDiskCache();
 }
 

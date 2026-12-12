@@ -255,6 +255,9 @@ export const messages: Record<string, readonly [string, string]> = {
     "Page interval",
     "ページ送り間隔"
   ],
+  "翻页设置": ["Page turning", "ページ送り設定"],
+  "全景翻页页数": ["Pages per panorama turn", "パノラマのページ送り量"],
+  "自动翻页间隔": ["Auto-turn interval", "自動ページ送りの間隔"],
   "全景滚动速度": [
     "Continuous scroll speed",
     "連続スクロール速度"
@@ -579,6 +582,7 @@ export const messages: Record<string, readonly [string, string]> = {
     "Customize section layout",
     "一覧のレイアウトを調整"
   ],
+  "主页": ["Home", "ホーム"],
   "启动页": ["Startup page", "起動時の画面"],
   "卡片布局": [
     "Card layout",
@@ -768,9 +772,9 @@ export const messages: Record<string, readonly [string, string]> = {
     "Enable image adjustments",
     "画面調整を有効にする"
   ],
-  "全局画面调整 · 应用于所有漫画": [
-    "Global adjustments · all books",
-    "全体の画面調整 · すべての作品に適用"
+  "全局画面调整": [
+    "Global adjustments",
+    "全体の画面調整"
   ],
   "{0} · 当前漫画单独保存": [
     "{0} · saved for this book",
@@ -2239,6 +2243,10 @@ export const messages: Record<string, readonly [string, string]> = {
   "拖动进度时显示页面预览": [
     "Show previews while scrubbing",
     "進捗をドラッグ中にプレビューを表示"
+  ],
+  "点击进度条时不显示页面预览": [
+    "Don't show previews when clicking the progress bar",
+    "プログレスバーのクリック時はプレビューを表示しない"
   ],
   "上一本：{0}（↑）": [
     "Previous book: {0} (↑)",

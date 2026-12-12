@@ -1,56 +1,206 @@
 import { BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
+import os from 'node:os';
+import { readerBodyBusy, onReaderIdle } from './foregroundWork';
 
-type Thumbnail = {url:string;width:number;height:number};
-let window:BrowserWindow|undefined,boot:Promise<BrowserWindow>|undefined,sequence=0,listening=false;
-let idle:ReturnType<typeof setTimeout>|undefined;
-let active:{id:number;window:BrowserWindow;resolve:(result:Thumbnail)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}|undefined;
+type Thumbnail = { url: string; width: number; height: number };
+type Request = {
+  file: string; data?: Buffer; signal?: AbortSignal; cancel: () => void;
+  resolve: (result: Thumbnail) => void; reject: (error: Error) => void;
+};
+type Timer = ReturnType<typeof setTimeout>;
+const CANCEL_DESTROY_MS = 1000;
+let sequence = 0, listening = false;
+const waiting: Request[] = [];
 
-function decoder(){
-  if(boot)return boot;
-  if(!listening){
-    ipcMain.on('omi:thumbnail-result',(event,result)=>{
-      const task=active;if(!task||event.sender!==task.window.webContents||result.id!==task.id)return;
-      active=undefined;clearTimeout(task.timer);
-      if(result.error)task.reject(Error('Thumbnail decode failed'));
-      else if(result.width>0&&result.height>0&&Math.max(result.width,result.height)<=360&&typeof result.url==='string'&&result.url.startsWith('data:image/png;'))task.resolve({url:result.url,width:result.width,height:result.height});
-      else task.reject(Error('Invalid thumbnail result'));
-      idle=setTimeout(()=>window?.destroy(),30000);idle.unref();
-    });
-    listening=true;
+class DecoderLane {
+  worker?: BrowserWindow;
+  private boot?: Promise<BrowserWindow>;
+  private idle?: Timer;
+  private active?: { id: number; task: Request; timer: Timer };
+  private orphaned = new Map<number, Timer>();
+  busy = false;
+
+  constructor(private readonly idleMs: number) {}
+
+  scheduleIdle() {
+    const worker = this.worker;
+    if (!worker || this.busy || this.orphaned.size) return;
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => {
+      if (!this.busy && !this.orphaned.size && !worker.isDestroyed()) worker.destroy();
+    }, this.idleMs);
+    this.idle.unref();
   }
-  // The application renderer has no access to this preload or its IPC. Only
-  // authorized source paths/bytes from the main process reach the decoder.
-  const owner=BrowserWindow.getAllWindows()[0];
-  const created=new BrowserWindow({show:false,parent:owner,webPreferences:{preload:path.join(__dirname,'thumbnailPreload.js'),contextIsolation:true,nodeIntegration:false,sandbox:false,backgroundThrottling:false}});
-  window=created;
-  const destroy=()=>{if(!created.isDestroyed())created.destroy();};
-  owner?.once('closed',destroy);
-  created.webContents.on('render-process-gone',destroy);
-  created.once('closed',()=>{
-    owner?.removeListener('closed',destroy);
-    if(window===created){window=undefined;boot=undefined;clearTimeout(idle);}
-    if(active?.window===created){const task=active;active=undefined;clearTimeout(task.timer);task.reject(Error('Thumbnail decoder closed'));}
-  });
-  boot=created.loadURL('data:text/html,'+encodeURIComponent('<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"><title>Omi thumbnail decoder</title>')).then(()=>created);
-  return boot;
+
+  async start() {
+    if (this.boot) return this.boot;
+    if (!listening) {
+      ipcMain.on('omi:thumbnail-result', (event, result) => {
+        const lane = lanes.find(item => item.worker?.webContents === event.sender);
+        if (lane && result && Number.isSafeInteger(result.id)) lane.receive(result);
+      });
+      listening = true;
+    }
+    const owner = BrowserWindow.getAllWindows().find(win => !lanes.some(lane => lane.worker === win));
+    const created = new BrowserWindow({ show: false, parent: owner, webPreferences: {
+      preload: path.join(__dirname, 'thumbnailPreload.js'), contextIsolation: true,
+      nodeIntegration: false, sandbox: false, backgroundThrottling: false,
+    } });
+    this.worker = created;
+    const destroy = () => { if (!created.isDestroyed()) created.destroy(); };
+    owner?.once('closed', destroy);
+    created.webContents.on('render-process-gone', () => {
+      if (this.worker === created && this.active) this.workerFailed(Error('Thumbnail renderer exited'));
+      destroy();
+    });
+    created.once('closed', () => {
+      owner?.removeListener('closed', destroy);
+      if (this.worker !== created) return;
+      this.worker = this.boot = undefined;
+      clearTimeout(this.idle);
+      for (const timer of this.orphaned.values()) clearTimeout(timer);
+      this.orphaned.clear();
+      if (this.active) this.finish(Error('Thumbnail decoder closed'));
+    });
+    try {
+      this.boot = created.loadURL('data:text/html,' + encodeURIComponent('<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"><title>Omi thumbnail decoder</title>')).then(() => created);
+      return await this.boot;
+    } catch (error) { destroy(); throw error; }
+  }
+
+  private receive(result: Thumbnail & { id: number; error?: boolean }) {
+    const watchdog = this.orphaned.get(result.id);
+    if (watchdog !== undefined) {
+      clearTimeout(watchdog);
+      this.orphaned.delete(result.id);
+      this.scheduleIdle();
+      return;
+    }
+    if (this.active?.id !== result.id) return;
+    const { width, height, url } = result;
+    if (result.error) this.finish(Error('Thumbnail decode failed'));
+    else if (Number.isInteger(width) && Number.isInteger(height) && Math.min(width,height) > 0 &&
+        Math.max(width,height) <= 360 && typeof url === 'string' && url.startsWith('data:image/png;base64,')) {
+      this.finish(undefined, { width, height, url });
+    } else this.finish(Error('Invalid thumbnail result'));
+  }
+
+  private finish(error?: Error, image?: Thumbnail) {
+    const { task, timer } = this.active!;
+    clearTimeout(timer);
+    this.active = undefined;
+    task.signal?.removeEventListener('abort', task.cancel);
+    if (error) task.reject(error); else task.resolve(image!);
+    this.release();
+  }
+
+  private release() {
+    this.busy = false;
+    this.scheduleIdle();
+    queueMicrotask(pump);
+  }
+
+  private workerFailed(error: Error) {
+    if (this !== lanes[1]) { this.finish(error); return; }
+    // A broken secondary renderer loses its slot. Keep the authorized bytes
+    // and retry on the primary without issuing another archive read.
+    capacity = 1;
+    this.retryActive();
+  }
+
+  private retryActive() {
+    const { task, timer } = this.active!;
+    this.active = undefined;
+    clearTimeout(timer);
+    task.signal?.removeEventListener('abort', task.cancel);
+    enqueueReady(task, true);
+    this.release();
+  }
+
+  async run(task: Request) {
+    this.busy = true;
+    clearTimeout(this.idle);
+    let worker: BrowserWindow;
+    try {
+      worker = await this.start();
+      if (worker.isDestroyed()) throw Error('Thumbnail decoder closed');
+    } catch (error) {
+      if (this === lanes[1]) {
+        capacity = 1;
+        if (!task.signal?.aborted) waiting.unshift(task);
+      } else {
+        task.signal?.removeEventListener('abort', task.cancel);
+        task.reject(error as Error);
+      }
+      this.release();
+      return;
+    }
+    if (task.signal?.aborted) { this.release(); return; }
+    if (readerBodyBusy()) { waiting.unshift(task); this.release(); return; }
+    const id = ++sequence;
+    task.signal?.removeEventListener('abort', task.cancel);
+    task.cancel = () => {
+      if (this.active?.id !== id) return;
+      const watchdog = setTimeout(() => {
+        if (this.orphaned.has(id) && !worker.isDestroyed()) {
+          // The lane may already be decoding a replacement. Preserve that
+          // request and its authorized bytes across the watchdog restart.
+          if (this.worker === worker && this.active) this.retryActive();
+          worker.destroy();
+        }
+      }, CANCEL_DESTROY_MS);
+      watchdog.unref();
+      this.orphaned.set(id, watchdog);
+      this.finish(task.signal?.reason ?? new DOMException('Thumbnail decode aborted', 'AbortError'));
+    };
+    task.signal?.addEventListener('abort', task.cancel, { once: true });
+    const timer = setTimeout(() => {
+      if (this.active?.id !== id) return;
+      this.workerFailed(Error('Thumbnail decode timed out'));
+      if (!worker.isDestroyed()) worker.destroy();
+    }, 30000);
+    this.active = { id, task, timer };
+    try {
+      worker.webContents.send('omi:thumbnail-decode', { id, file: task.data ? undefined : task.file, data: task.data });
+    } catch (error) {
+      this.workerFailed(error as Error);
+      if (!worker.isDestroyed()) worker.destroy();
+    }
+  }
 }
 
-/** Prepare alongside the loaded UI so the first cover need not start a process. */
-export function warmThumbnailDecoder(){
-  void decoder().then(()=>{if(!active){clearTimeout(idle);idle=setTimeout(()=>window?.destroy(),30000);idle.unref();}}).catch(()=>undefined);
+const lanes = [new DecoderLane(30000), new DecoderLane(18000)];
+let capacity = os.totalmem() <= 8 * 1024 ** 3 ? 1 : 2;
+export function thumbnailConcurrency() { return capacity; }
+
+function pump() {
+  if (!waiting.length) return;
+  if (readerBodyBusy()) { onReaderIdle(pump); return; }
+  for (let index = 0; index < capacity && waiting.length; index++) {
+    if (!lanes[index].busy) void lanes[index].run(waiting.shift()!);
+  }
 }
 
-/** Serialized by pagePreviewService. Full-size decode and resize run in a
- * separate renderer process; main receives only the <=360px result. */
-export async function decodeThumbnail(file:string,load?:()=>Promise<Buffer>):Promise<Thumbnail>{
-  clearTimeout(idle);
-  const data=load?await load():undefined,worker=await decoder();
-  return new Promise((resolve,reject)=>{
-    const id=++sequence;
-    const timer=setTimeout(()=>{if(active?.id===id){active=undefined;reject(Error('Thumbnail decode timed out'));worker.destroy();}},30000);
-    active={id,window:worker,resolve,reject,timer};
-    try{worker.webContents.send('omi:thumbnail-decode',{id,file:data?undefined:file,data});}
-    catch(error){active=undefined;clearTimeout(timer);reject(error);}
-  });
+/** No speculative second renderer. The other lane needs a second ready page. */
+export function warmThumbnailDecoder() {
+  void lanes[0].start().then(() => lanes[0].scheduleIdle()).catch(() => undefined);
+}
+
+export async function decodeThumbnail(file: string, load?: () => Promise<Buffer>, signal?: AbortSignal): Promise<Thumbnail> {
+  signal?.throwIfAborted();
+  const data = await load?.();
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => enqueueReady({ file, data, signal, resolve, reject }));
+}
+
+function enqueueReady(request: Omit<Request, 'cancel'>, retry = false) {
+  const task: Request = { ...request, cancel() {
+    const index = waiting.indexOf(task);
+    if (index >= 0) waiting.splice(index, 1);
+    task.reject(task.signal?.reason);
+  } };
+  task.signal?.addEventListener('abort', task.cancel, { once: true });
+  if (retry) waiting.unshift(task); else waiting.push(task);
+  pump();
 }

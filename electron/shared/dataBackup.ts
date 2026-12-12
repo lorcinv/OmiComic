@@ -1,5 +1,5 @@
 import type { OmiComicAppData as StoredAppData, AppSettings } from '../services/appDataService';
-import { normalizeGlobalAutoRead } from './readerPreferences';
+import { normalizeMobilePreviewWidth, normalizeDesktopPreviewWidth, normalizeGlobalAutoRead, normalizePanoramaPageStep } from './readerPreferences';
 type OmiComicAppData = Omit<StoredAppData, 'externalReadGrants'>;
 
 export const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
@@ -19,6 +19,13 @@ export function backupFilename(platform: string, now = new Date()): string {
 export function createDataBackup(data: OmiComicAppData, platform: string, appVersion: string, now = new Date()): DataBackup {
   const copy = structuredClone(data) as OmiComicAppData & { externalReadGrants?: unknown };
   delete copy.externalReadGrants;
+  copy.settings.readerVolumePanoramaPages = normalizePanoramaPageStep(copy.settings.readerVolumePanoramaPages);
+  copy.settings.desktopReaderPreviews = copy.settings.desktopReaderPreviews !== false;
+  copy.settings.desktopHidePreviewOnRailClick = copy.settings.desktopHidePreviewOnRailClick === true;
+  copy.settings.desktopPreviewWidth = normalizeDesktopPreviewWidth(copy.settings.desktopPreviewWidth);
+  copy.settings.mobileReaderPreviews = copy.settings.mobileReaderPreviews !== false;
+  copy.settings.mobilePreviewWidth = normalizeMobilePreviewWidth(copy.settings.mobilePreviewWidth);
+  copy.settings.mobileHidePreviewOnRailClick = copy.settings.mobileHidePreviewOnRailClick === true;
   copy.settings.readerAutoRead = normalizeGlobalAutoRead(copy.settings.readerAutoRead, Object.values(copy.readingProgress));
   for (const mark of copy.bookmarks) delete mark.thumbnailUrl;
   return { format: 'OmiComic.Data', formatVersion: 1, platform: backupPlatform(platform), appVersion, exportedAt: now.toISOString(), data: copy };
@@ -38,6 +45,7 @@ export function parseDataBackup(raw: string): DataBackup {
     root.lastOpenedAt ??= root.addedAt;
     if (!Number.isFinite(root.lastOpenedAt)) fail();
   }
+  if (d.settings.desktopPreviewWidth !== undefined) d.settings.desktopPreviewWidth = normalizeDesktopPreviewWidth(d.settings.desktopPreviewWidth);
   d.temporaryOpened ??= [];
   const record = (r: unknown) => {
     if (!object(r) || !text(r.resourceKey) || !r.resourceKey || !text(r.sourcePath) || !r.sourcePath || !text(r.title)
@@ -173,8 +181,15 @@ export function mergeBackup(local: OmiComicAppData, backup: DataBackup, options:
   const settings: AppSettings = structuredClone(local.settings);
   if (options.includeSettings) {
     if (backup.platform === backupPlatform(platform)) Object.assign(settings, incoming.settings);
-    else for (const key of ['language', 'colorTheme', 'showHomePage', 'readerAutoRead', 'readerPageMode', 'readerDefaultFlow', 'readerDefaultPanorama', 'readerDefaultImmersive', 'doublePageFirstSingle', 'doublePageDirection', 'smartDetectSpreadPage', 'tagSearchMode', 'searchSplitSpaces'] as const) if (incoming.settings[key] !== undefined) Object.assign(settings, { [key]: incoming.settings[key] });
+    else for (const key of ['language', 'colorTheme', 'showHomePage', 'readerAutoRead', 'desktopReaderPreviews', 'desktopHidePreviewOnRailClick', 'desktopPreviewWidth', 'mobileReaderPreviews', 'mobilePreviewWidth', 'mobileHidePreviewOnRailClick', 'readerVolumePanoramaPages', 'readerPageMode', 'readerDefaultFlow', 'readerDefaultPanorama', 'readerDefaultImmersive', 'doublePageFirstSingle', 'doublePageDirection', 'smartDetectSpreadPage', 'tagSearchMode', 'searchSplitSpaces'] as const) if (incoming.settings[key] !== undefined) Object.assign(settings, { [key]: incoming.settings[key] });
   }
+  settings.readerVolumePanoramaPages = normalizePanoramaPageStep(settings.readerVolumePanoramaPages);
+  settings.desktopReaderPreviews = settings.desktopReaderPreviews !== false;
+  settings.desktopHidePreviewOnRailClick = settings.desktopHidePreviewOnRailClick === true;
+  settings.desktopPreviewWidth = normalizeDesktopPreviewWidth(settings.desktopPreviewWidth);
+  settings.mobileReaderPreviews = settings.mobileReaderPreviews !== false;
+  settings.mobilePreviewWidth = normalizeMobilePreviewWidth(settings.mobilePreviewWidth);
+  settings.mobileHidePreviewOnRailClick = settings.mobileHidePreviewOnRailClick === true;
   settings.readerAutoRead = normalizeGlobalAutoRead(settings.readerAutoRead, Object.values(local.readingProgress));
   if (replace) return { ...incoming, settings };
   const first = options.prefer === 'imported' ? incoming : local, second = first === incoming ? local : incoming;

@@ -2,7 +2,7 @@ import { t } from '../i18n';
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent, type PointerEventHandler } from 'react';
 
 interface Props {
-  mobile: boolean; percent: number; current: number; total: number; label: string; rtl: boolean; dragging: boolean;
+  hideLabel?: boolean; mobile: boolean; percent: number; current: number; total: number; label: string; rtl: boolean; dragging: boolean;
   onStart: PointerEventHandler<HTMLDivElement>; onMove: PointerEventHandler<HTMLDivElement>;
   onEnd: PointerEventHandler<HTMLDivElement>; onCancel: PointerEventHandler<HTMLDivElement>; onJump: (index: number) => void;
 }
@@ -27,7 +27,7 @@ export default function ReaderProgressRail(p: Props) {
       const step = e.key === 'ArrowRight' ? (p.rtl ? -1 : 1) : e.key === 'ArrowLeft' ? (p.rtl ? 1 : -1) : 0;
       if (step || e.key === 'Home' || e.key === 'End') { e.preventDefault(); show(); p.onJump(e.key === 'Home' ? 0 : e.key === 'End' ? p.total-1 : p.current-1+step); }
     }}>
-    {!p.mobile && (visible || p.dragging) && <output className="reader-progress-label">{p.label}</output>}
+    {!p.mobile && !p.hideLabel && (visible || p.dragging) && <output className="reader-progress-label">{p.label}</output>}
     <span className="reader-progress-fill" aria-hidden="true"/><span className="reader-progress-thumb" aria-hidden="true"/>
   </div>;
 }
