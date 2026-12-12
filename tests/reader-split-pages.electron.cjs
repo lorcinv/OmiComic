@@ -10,7 +10,7 @@ const { pdf } = require('./android/filmstrip-fixtures.cjs');
 test('packaged reader persists split halves and distinct bookmarks with unchanged folder/CBZ sources', { timeout:180000 }, async t => {
   const packaged=process.env.OMICOMIC_PACKAGED_EXE;
   const executable=packaged?path.resolve(packaged):require('electron');
-  const temp=path.resolve(require('node:os').tmpdir());
+  const temp=await fs.realpath(require('node:os').tmpdir());
   const root=await fs.mkdtemp(path.join(temp,'omi-split-'));
   const book=path.join(root,'Split book');await fs.mkdir(book);
   const wide=new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><path fill="#db5555" d="M0 0h600v900H0z"/><path fill="#347dc2" d="M600 0h600v900H600z"/></svg>').render().asPng();
