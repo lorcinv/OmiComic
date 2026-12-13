@@ -1,0 +1,66 @@
+name: Compare Intel Mac EPUB playback
+on:
+  push:
+    branches: [codex/mac-intel-epub-v1222]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.2.21', '1.2.22']
+    env:
+      GH_REPO: lorcinv/OmiComic
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c7efb8019e67692aef8103c5c17d88fd328b4b6b
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Download and check exact Intel test package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if test "$VERSION" = 1.2.21; then
+            curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 "https://github.com/lorcinv/OmiComic/releases/download/v$VERSION/OmiComic-$VERSION-mac-x64.zip" -o intel.zip
+            echo 'e18224f8a04d83174d7bd11c71a3c873874a936a6e7809dd2db8d01ea66ac9ba  intel.zip' | shasum -a 256 -c
+          else
+            curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GH_REPO/actions/artifacts/16687694528/zip" -o package-artifact.zip
+            echo 'f4f4e156ad6b58560d0f1aa8ec0c18b5f611868a5724edc380f81c9fe4e14b61  package-artifact.zip' | shasum -a 256 -c
+            unzip -q package-artifact.zip -d artifact
+            zip=$(find artifact -type f -name "OmiComic-$VERSION-mac-x64.zip")
+            test -f "$zip"
+            cp "$zip" intel.zip
+          fi
+          ditto -x -k intel.zip unpacked
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' unpacked/OmiComic.app/Contents/Info.plist)" = "$VERSION"
+          file -b unpacked/OmiComic.app/Contents/MacOS/OmiComic | grep -F x86_64
+      - name: Verify EPUB animated WebP with unchanged app and test thresholds
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const p = 'tests/large-animation.electron.cjs';
+          const source = fs.readFileSync(p, 'utf8');
+          const old = "  const page=await app.firstWindow();await page.emulateMedia({reducedMotion:'reduce'});";
+          if (source.split(old).length !== 2) throw new Error('Expected one insertion point');
+          fs.writeFileSync(p,source.replace(old,()=>old+`
+            const start=Date.now();
+            const scheme=url=>String(url).split(':',1)[0];
+            page.on('requestfailed', r=>console.log('Omi request failed', Date.now()-start, scheme(r.url()),r.failure()?.errorText));
+            page.on('response', r=>{if(r.request().resourceType()==='image')console.log('Omi image response',Date.now()-start,scheme(r.url()),r.status());});
+            page.on('pageerror', e=>console.log('Omi renderer error',Date.now()-start,e.message));
+          `));
+          NODE
+          OMICOMIC_PACKAGED_EXE="$PWD/unpacked/OmiComic.app/Contents/MacOS/OmiComic" node --test --test-name-pattern='^large epub webp plays and returns$' tests/large-animation.electron.cjs
