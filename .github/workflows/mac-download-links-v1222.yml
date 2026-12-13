@@ -1,0 +1,55 @@
+name: Correct macOS v1.2.22 download links
+on:
+  push:
+    branches: [codex/mac-download-links-v1222]
+    paths: ['.github/workflows/mac-download-links-v1222.yml']
+permissions:
+  contents: write
+jobs:
+  links:
+    if: github.repository == 'lorcinv/OmiComic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify both published Mac packages and replace the outdated release note
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}"
+          gh api repos/lorcinv/OmiComic/releases/tags/v1.2.22 > before.json
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          snapshot = json.loads(Path('before.json').read_text())
+          assert snapshot['id'] == 480622895 and snapshot['tag_name'] == 'v1.2.22' and not snapshot['draft']
+          hashes = {
+              'OmiComic-1.2.22-mac-arm64.zip': '5a4bcd1878a2627a44aafcb78af27b97d9f06545b5ef43fa5e61e74e3b5059b4',
+              'OmiComic-1.2.22-mac-x64.zip': '6760de969cc239d4dd301cff0610c13e147488cff3b372064ab17688d5b068bd',
+          }
+          assets = {a['name']: a for a in snapshot['assets']}
+          base = 'https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/'
+          for name, digest in hashes.items():
+              assert assets[name]['digest'] == 'sha256:' + digest
+              assert assets[name]['browser_download_url'] == base + name
+              assert assets[name]['state'] == 'uploaded'
+          old = r'^macOS 1\.2\.22 将在后续补充，当前 macOS 最新版仍为 \[v1\.2\.21\]\((?:https://github\.com/lorcinv/OmiComic)?/releases/tag/v1\.2\.21\)。(\r?)$'
+          replacement = 'macOS 1.2.22：[Apple 芯片（arm64）](' + base + 'OmiComic-1.2.22-mac-arm64.zip) · [Intel 芯片（x64）](' + base + 'OmiComic-1.2.22-mac-x64.zip)'
+          body, count = re.subn(old, lambda m: replacement + m[1], snapshot['body'], flags=re.M)
+          if not count and replacement in snapshot['body']:
+              body = snapshot['body']
+          else:
+              assert count == 1, 'The outdated line did not match exactly; no update sent'
+              Path('patch.json').write_text(json.dumps({'body': body}, ensure_ascii=False))
+          Path('expected.json').write_text(json.dumps(body))
+          PY
+          if [[ -f patch.json ]]; then
+            gh api repos/lorcinv/OmiComic/releases/480622895 > preflight.json
+            diff -q <(jq -S '{body,assets:(.assets|map(del(.download_count)))}' before.json) <(jq -S '{body,assets:(.assets|map(del(.download_count)))}' preflight.json)
+            gh api --method PATCH repos/lorcinv/OmiComic/releases/480622895 --input patch.json > /dev/null
+          fi
+          gh api repos/lorcinv/OmiComic/releases/480622895 > after.json
+          jq -e --slurpfile expected expected.json '.body == $expected[0]' after.json >/dev/null
+          diff -q <(jq -S 'del(.body,.updated_at) | .assets |= map(del(.download_count))' before.json) <(jq -S 'del(.body,.updated_at) | .assets |= map(del(.download_count))' after.json)
+          echo 'Both Mac download links verified; other release fields and assets unchanged.'
