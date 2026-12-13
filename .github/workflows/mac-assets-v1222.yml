@@ -1,0 +1,58 @@
+name: Publish verified macOS v1.2.22 ZIPs
+on:
+  push:
+    branches: [codex/mac-assets-v1.2.22]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: omicomic-mac-v1.2.22-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'lorcinv/OmiComic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: lorcinv/OmiComic
+      BUILD_ID: '49139814184'
+      SOURCE_SHA: c7efb8019e67692aef8103c5c17d88fd328b4b6b
+    steps:
+      - name: Verify release and tested build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/lorcinv/OmiComic/commits/v1.2.22 --jq .sha)" = "$SOURCE_SHA"
+          test "$(gh api repos/lorcinv/OmiComic/releases/tags/v1.2.22 --jq .id)" = 480622895
+          test "$(gh run view "$BUILD_ID" --json headSha --jq .headSha)" = "$SOURCE_SHA"
+          gh run watch "$BUILD_ID" --exit-status --interval 20
+      - name: Verify and append only the two Mac assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p payload
+          for arch in arm64 x64; do
+            gh run download "$BUILD_ID" -n "OmiComic-mac-$arch" -D "stage/$arch"
+            name="OmiComic-1.2.22-mac-$arch.zip"
+            mapfile -t found < <(find "stage/$arch" -type f -name "$name")
+            test "${#found[@]}" = 1
+            unzip -tq "${found[0]}"
+            unzip -Z1 "${found[0]}" > "manifest-$arch.txt"
+            grep -Fx 'OmiComic.app/Contents/Info.plist' "manifest-$arch.txt"
+            grep -Fx 'OmiComic.app/Contents/Resources/7zip/7zz' "manifest-$arch.txt"
+            unzip -p "${found[0]}" OmiComic.app/Contents/MacOS/OmiComic > "exe-$arch"
+            file "exe-$arch" | grep -F "$(if test "$arch" = arm64; then echo arm64; else echo x86_64; fi)"
+            cp "${found[0]}" "payload/$name"
+          done
+          gh release view v1.2.22 --json assets --jq '.assets[].name' > prior-assets.txt
+          for asset in payload/*.zip; do
+            name="${asset##*/}"
+            if grep -Fxq "$name" prior-assets.txt; then
+              echo "Asset already exists, leaving it untouched: $name"
+              exit 1
+            fi
+          done
+          sha256sum payload/*.zip
+          gh release upload v1.2.22 payload/*.zip
+          gh api repos/lorcinv/OmiComic/releases/tags/v1.2.22 --jq '.assets[] | select(.name | test("OmiComic-1.2.22-mac-")) | [.name,.size,.digest] | @tsv'
