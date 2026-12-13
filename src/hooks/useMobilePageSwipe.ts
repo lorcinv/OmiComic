@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
-import { animateReaderMotion, pageSettleDuration, pageSettleProgress } from '../reader/transitionAnimation';
+import { animateReaderMotion, pageSettleDuration, pageSettleProgress, pageTurnMotion } from '../reader/transitionAnimation';
 import { estimateReleaseVelocity, recordMotionSample, type MotionSample } from '../reader/motion';
 import { noteDisplaySamplingMotion } from '../reader/displaySampling';
+import { isAndroid } from '../platform';
 
 type Target = { index: number; key: string };
 const resting = { offset: 0, direction: 0 as -1 | 0 | 1, target: null as Target | null, settling: false };
@@ -12,6 +13,12 @@ const unresist = (offset: number, extent: number) => offset / Math.max(.01, .35 
  * reader confirms that its decoded replacement is visible. */
 export default function useMobilePageSwipe(stage: RefObject<HTMLDivElement>, enabled: boolean, rtl: boolean, shownKey: string, getTarget: (direction: 1 | -1) => Target | null, prepare: (index: number) => void, navigate: (index: number) => void, onBoundary?: (direction: 1 | -1) => void) {
   const [view, setView] = useState(resting), current = useRef(resting), ready = useRef(''), pending = useRef('');
+  const pendingTimer = useRef<number>();
+  const clearPending = () => {
+    window.clearTimeout(pendingTimer.current);
+    pendingTimer.current = undefined;
+    pending.current = '';
+  };
   const animation = useRef(() => {});
   const waiting = useRef<{ key: string; run: () => void; timer: number } | null>(null);
   const point = useRef<{ id: number; x: number; y: number; origin: number; slop: number; dragging: boolean; overflow?: number; samples: MotionSample[] } | null>(null);
@@ -19,9 +26,9 @@ export default function useMobilePageSwipe(stage: RefObject<HTMLDivElement>, ena
   const extent = () => Math.max(1, stage.current?.clientWidth ?? 1);
   const update = (next: typeof resting) => { current.current = next; setView(next); };
   const stopWaiting = () => { if (waiting.current) clearTimeout(waiting.current.timer); waiting.current = null; };
-  const clear = () => { stopWaiting(); animation.current(); point.current = null; ready.current = ''; pending.current = ''; update(resting); };
+  const clear = () => { stopWaiting(); animation.current(); point.current = null; ready.current = ''; clearPending(); update(resting); };
   useLayoutEffect(clear, [shownKey, rtl]);
-  useEffect(() => { if (!enabled) clear(); return () => { stopWaiting(); animation.current(); }; }, [enabled]);
+  useEffect(() => { if (!enabled) clear(); return () => { stopWaiting(); clearPending(); animation.current(); }; }, [enabled]);
 
   const sample = (event: PointerEvent<HTMLDivElement>) => {
     recordMotionSample(point.current!.samples, event, event.timeStamp);
@@ -29,13 +36,13 @@ export default function useMobilePageSwipe(stage: RefObject<HTMLDivElement>, ena
   const settle = (destination: number, velocity: number, complete: () => void) => {
     animation.current();
     const snapshot = current.current, distance = Math.abs(destination - snapshot.offset), width = extent();
-    // As in a native pager, remaining distance and release velocity determine
-    // duration. Both surfaces receive the same quintic deceleration each frame.
-    const duration = pageSettleDuration(snapshot.offset / width, destination / width, width, velocity);
     if (distance < .5) { update({ ...snapshot, offset: destination, settling: true }); complete(); return; }
+    const motion = isAndroid()
+      ? pageTurnMotion(destination - snapshot.offset, width, velocity)
+      : { duration: pageSettleDuration(snapshot.offset / width, destination / width, width, velocity), progress: pageSettleProgress };
     update({ ...snapshot, settling: true });
-    animation.current = animateReaderMotion(duration, progress => {
-      update({ ...snapshot, offset: snapshot.offset + (destination - snapshot.offset) * pageSettleProgress(progress), settling: true });
+    animation.current = animateReaderMotion(motion.duration, progress => {
+      update({ ...snapshot, offset: snapshot.offset + (destination - snapshot.offset) * motion.progress(progress), settling: true });
     }, complete);
   };
   const down = (event: PointerEvent<HTMLDivElement>) => {
@@ -88,7 +95,10 @@ export default function useMobilePageSwipe(stage: RefObject<HTMLDivElement>, ena
     const target = snapshot.target;
     if (commit && target) {
       const finish = () => settle(snapshot.direction * (config.current.rtl ? 1 : -1) * extent(), velocity, () => {
-        pending.current = target.key; config.current.navigate(target.index);
+        pending.current = target.key;
+        // Re-pairing may land on the same shownKey and skip the layout effect.
+        pendingTimer.current = window.setTimeout(clear, 450);
+        config.current.navigate(target.index);
       });
       if (ready.current === target.key) finish();
       else {
@@ -104,7 +114,8 @@ export default function useMobilePageSwipe(stage: RefObject<HTMLDivElement>, ena
     event.preventDefault(); return true;
   };
   const cancel = (event?: PointerEvent<HTMLDivElement>) => {
-    if (event && point.current?.id !== event.pointerId) return;
+    if (event && !pending.current && point.current?.id !== event.pointerId) return;
+    clearPending();
     const dragging = point.current?.dragging; point.current = null;
     if (event && dragging) settle(0, 0, clear);
     else clear();

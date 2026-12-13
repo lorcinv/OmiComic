@@ -143,6 +143,9 @@ final class LocalLibrary {
   private final NativeArchives nativeArchives,previewArchives;
   private static final long MAX_FILE=1024L*1024*1024,MAX_IMAGE=64L*1024*1024;
   private static final int COVER_MIN_EDGE=480, COVER_MAX_EDGE=600, COVER_JPEG_QUALITY=82;
+  private static final int PREVIEW_MAX_EDGE=480, PREVIEW_JPEG_QUALITY=82;
+  private final java.util.concurrent.Semaphore filmstripPreviewPermits=new java.util.concurrent.Semaphore(2,true);
+  private static String previewCacheKey(String key,boolean cover){return cover?key:key+":p2";}
   private static final String[] COLUMNS={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED};
   private static final class Entry {String name,path,mime;Uri uri;long size,modified,cachedAt;boolean directory;}
   private static final class Media {Doc pdfDoc;int pdfPage;String fitAxis;File encodedFile;String encodedKey,bodyUrl;android.graphics.Rect region;int targetWidth;String path,inner,identity;boolean preview,cover;List<String> archiveCover;Media(String p,String i,boolean t,String id){path=p;inner=i;preview=t;identity=id;}}
@@ -654,7 +657,7 @@ final class LocalLibrary {
     // remain paintable while a closed book releases its archives/temporary data.
     if(m.preview){
       if(closed)throw new IOException("文件服务已关闭。");
-      byte[] saved=m.cover?null:thumbnails.get(key+":native");if(saved==null)saved=thumbnails.get(key);
+      byte[] saved=m.cover?null:thumbnails.get(key+":native");if(saved==null)saved=thumbnails.get(previewCacheKey(key,m.cover));
       if(saved!=null)return mediaResponse("image/jpeg",saved);
     }
     awaitReaderCleanup();
@@ -664,21 +667,23 @@ final class LocalLibrary {
       // A warm preview must not wait behind a cold solid-archive decoder.
       fileAccess.readLock().lock();try{
         if(closed)throw new IOException("文件服务已关闭。");byte[] saved=thumbnails.get(key+":native");
-        if(saved==null)saved=thumbnails.get(key);if(saved!=null)return mediaResponse("image/jpeg",saved);
+        if(saved==null)saved=thumbnails.get(previewCacheKey(key,false));if(saved!=null)return mediaResponse("image/jpeg",saved);
         // The visible reader already owns these decoded pixels. Reusing them
         // avoids waiting behind unrelated/solid-archive thumbnail extraction.
         saved=decodedReaderPreview(m);
         if(saved!=null){thumbnails.put(key+":native",saved);return mediaResponse("image/jpeg",saved);}
       }finally{fileAccess.readLock().unlock();}
-      // Only one thumbnail decoder; it never holds the foreground reader/bridge lock.
-      synchronized(previewLock){
+      // Filmstrip previews always decode crisp 480px thumbnails instead of tiny
+      // EXIF stubs, using up to two background permits that yield to foreground bodies.
+      filmstripPreviewPermits.acquire();
+      try{
         awaitPreviewTurn();
         // The body may have completed while this neighbour waited for another
         // preview. Recheck before repeating extraction and decode.
         byte[] shared=decodedReaderPreview(m);
         if(shared!=null){thumbnails.put(key+":native",shared);return mediaResponse("image/jpeg",shared);}
         return mediaResponse(key,m);
-      }
+      }finally{filmstripPreviewPermits.release();}
     }
     return mediaResponse(key,m);
   }
@@ -693,6 +698,89 @@ final class LocalLibrary {
     if(!MainActivity.isApp(uri)||!uri.getPath().startsWith("/media/"))throw new SecurityException("Invalid image URL");
     Media item;synchronized(media){item=media.get(uri.getLastPathSegment());}if(item==null||item.preview)throw new FileNotFoundException();
     fileAccess.readLock().lock();try{if(closed)throw new IOException("文件服务已关闭。");return animationInfo(item);}finally{fileAccess.readLock().unlock();}
+  }
+  static final class JpegHeader {
+    final int width,height;
+    final byte[] thumbnail;
+    JpegHeader(int w,int h,byte[] bytes){width=w;height=h;thumbnail=bytes;}
+  }
+  // Only inspect a bounded prefix. Never trust an extension, thumbnail size
+  // or embedded orientation as the geometry of the source image.
+  static JpegHeader jpegHeader(InputStream input)throws IOException{return jpegHeader(input,true);}
+  private static JpegHeader jpegHeader(InputStream input,boolean thumbnail)throws IOException{
+    byte[] header=new byte[96*1024];
+    int length=0;
+    while(length<header.length){
+      int count=input.read(header,length,header.length-length);
+      if(count<=0)break;
+      length+=count;
+    }
+    if(length<4||header[0]!=(byte)255||header[1]!=(byte)216)return null;
+    BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;
+    BitmapFactory.decodeByteArray(header,0,length,size);
+    int w=size.outWidth,h=size.outHeight;
+    if(w<=0||h<=0||(long)w*h>100000000L)return null;
+    android.media.ExifInterface exif=new android.media.ExifInterface(new ByteArrayInputStream(header,0,length));
+    int orientation=exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);
+    if(orientation!=0&&orientation!=1)return null;
+    if(!thumbnail)return new JpegHeader(w,h,null);
+    byte[] thumb=embeddedJpeg(header,length);
+    if(thumb!=null){
+      BitmapFactory.decodeByteArray(thumb,0,thumb.length,size);
+      if(!"image/jpeg".equals(size.outMimeType)||Math.min(size.outWidth,size.outHeight)<64
+          ||Math.max(size.outWidth,size.outHeight)>512||Math.abs(size.outWidth*(double)h/(size.outHeight*(double)w)-1)>.05)thumb=null;
+    }
+    return new JpegHeader(w,h,thumb);
+  }
+  // Stream-backed platform EXIF readers do not consistently expose IFD1.
+  // Follow only the standard JPEG offset and length inside a single APP1.
+  private static byte[] embeddedJpeg(byte[] data,int length){
+    int pos=2;
+    while(pos+4<=length&&data[pos]==(byte)255){
+      int marker=data[pos+1]&255;
+      if(marker==0xda||marker==0xd9)return null;
+      int size=((data[pos+2]&255)<<8)|(data[pos+3]&255);
+      if(size<2||pos+2+size>length)return null;
+      int start=pos+4;
+      pos+=2+size;
+      if(marker!=0xe1||size<22||data[start]!='E'||data[start+1]!='x'||data[start+2]!='i'||data[start+3]!='f'
+          ||data[start+4]!=0||data[start+5]!=0)continue;
+      java.nio.ByteBuffer tiff=java.nio.ByteBuffer.wrap(data,start+6,size-8).slice();
+      int order=tiff.getShort(0)&65535;
+      if(order==0x4949)tiff.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+      else if(order!=0x4d4d)return null;
+      if(tiff.getShort(2)!=42)return null;
+      int first=tiff.getInt(4),limit=tiff.limit();
+      if(first<8||first>limit-6)return null;
+      int next=first+2+12*(tiff.getShort(first)&65535);
+      if(next>limit-4)return null;
+      int directory=tiff.getInt(next);
+      if(directory<8||directory>limit-2)return null;
+      int count=tiff.getShort(directory)&65535,offset=0,bytes=0;
+      if(count>(limit-directory-2)/12)return null;
+      for(int i=0;i<count;i++){
+        int entry=directory+2+12*i;
+        if(tiff.getShort(entry+2)!=4||tiff.getInt(entry+4)!=1)continue;
+        if(tiff.getShort(entry)==0x201)offset=tiff.getInt(entry+8);
+        if(tiff.getShort(entry)==0x202)bytes=tiff.getInt(entry+8);
+      }
+      if(offset<8||bytes<4||offset>limit-bytes||tiff.get(offset)!=(byte)255||tiff.get(offset+1)!=(byte)216)return null;
+      return Arrays.copyOfRange(data,start+6+offset,start+6+offset+bytes);
+    }
+    return null;
+  }
+  private JpegHeader pageHeader(Media item,boolean thumbnail){
+    if(item==null||item.inner==null||item.cover||!item.inner.toLowerCase(Locale.ROOT).matches(".*[.]jpe?g"))return null;
+    fileAccess.readLock().lock();
+    try{
+      if(closed)return null;
+      try(ImageInput input=imageStream(item)){return jpegHeader(input,thumbnail);}
+    }catch(Exception unavailable){return null;}
+    finally{fileAccess.readLock().unlock();}
+  }
+  JpegHeader panoramaHeader(String url){
+    Media item;synchronized(media){item=media.get(Uri.parse(url).getLastPathSegment());}
+    return pageHeader(item,false);
   }
   private ImageInput imageStream(Media m)throws Exception{
     if(m.encodedFile!=null)return new ImageInput(new FileInputStream(m.encodedFile),m.encodedFile.length(),ImageInput.MAX_ANIMATION,null);
@@ -745,11 +833,11 @@ final class LocalLibrary {
     }
     BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;
     if(m.cover)options.inSampleSize=coverSampleSize(info.width,info.height);
-    else while(Math.max(info.width,info.height)/options.inSampleSize>480)options.inSampleSize*=2;
+    else while(Math.max(info.width,info.height)/(options.inSampleSize*2)>=PREVIEW_MAX_EDGE)options.inSampleSize*=2;
     byte[] first;try(ImageInput input=imageStream(m)){first=AnimationPreview.firstFrame(input,info.mime);}
     Bitmap bitmap=BitmapFactory.decodeByteArray(first,0,first.length,options);
     if(bitmap==null)throw new IOException("动图封面无法解码。");
-    try{byte[] bytes=encodePreview(bitmap,m.cover);thumbnails.put(key,bytes);return mediaResponse("image/jpeg",bytes);}finally{bitmap.recycle();}
+    try{byte[] bytes=encodePreview(bitmap,m.cover);thumbnails.put(previewCacheKey(key,m.cover),bytes);return mediaResponse("image/jpeg",bytes);}finally{bitmap.recycle();}
   }
   static final class DocumentRaster {
     final Bitmap bitmap;final int width,height,sample;final boolean exactFit;
@@ -825,7 +913,10 @@ final class LocalLibrary {
             double widthScale=Math.max(1,targetW)/(double)width,heightScale=Math.max(1,targetH)/(double)height;
             double scale=Math.min(1d,"width".equals(item.fitAxis)?widthScale:"height".equals(item.fitAxis)?heightScale:Math.min(widthScale,heightScale));
             scale=Math.min(scale,Math.sqrt(6_000_000d/((double)width*height)));
-            bitmapW=Math.max(1,(int)Math.floor(width*scale));bitmapH=Math.max(1,(int)Math.floor(height*scale));
+            bitmapW=Math.max(1,(int)Math.round(width*scale));bitmapH=Math.max(1,(int)Math.round(height*scale));
+            if((long)bitmapW*bitmapH>6_000_000L){
+              bitmapW=Math.max(1,(int)Math.floor(width*scale));bitmapH=Math.max(1,(int)Math.floor(height*scale));
+            }
             sample=Math.max(1,(int)Math.ceil(1d/scale));
           }
           if((long)bitmapW*bitmapH>6_000_000L)throw new IOException("PDF 区域尺寸超出上限。");
@@ -857,7 +948,7 @@ final class LocalLibrary {
     if(item==null)return null;
     String key=hash(item.identity+"\n"+item.inner+"\ntrue");byte[] saved=thumbnails.get(key+":native");
     if(saved!=null)return new ReaderPreview(saved,true);
-    saved=thumbnails.get(key);return saved==null?null:new ReaderPreview(saved,false);
+    saved=thumbnails.get(previewCacheKey(key,false));return saved==null?null:new ReaderPreview(saved,false);
   }
   // v5 excludes the soft Gaussian body rasters produced by 1.1.58. Metadata,
   // reading progress, bookmarks and source files remain valid.
@@ -928,7 +1019,7 @@ final class LocalLibrary {
   private WebResourceResponse mediaResponse(String key,Media m)throws Exception{
     fileAccess.readLock().lock();
     try {
-      if(m.preview){byte[] cached=thumbnails.get(key);if(cached!=null)return mediaResponse("image/jpeg",cached);}
+      if(m.preview){byte[] cached=thumbnails.get(previewCacheKey(key,m.cover));if(cached!=null)return mediaResponse("image/jpeg",cached);}
       ImageAnimation.Info animation=animationInfo(m);
       if(animation!=null){
         if(m.preview)yieldColdPreview(m);
@@ -948,11 +1039,11 @@ final class LocalLibrary {
         }
         BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=1;
         if(m.cover)opts.inSampleSize=coverSampleSize(size.outWidth,size.outHeight);
-        else while(Math.max(size.outWidth,size.outHeight)/opts.inSampleSize>480)opts.inSampleSize*=2;
+        else while(Math.max(size.outWidth,size.outHeight)/(opts.inSampleSize*2)>=PREVIEW_MAX_EDGE)opts.inSampleSize*=2;
         Bitmap bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);if(bitmap==null)throw new IOException("图片解码失败。");
         try{bytes=encodePreview(bitmap,m.cover);}finally{bitmap.recycle();}
         mime="image/jpeg";
-        thumbnails.put(key,bytes);
+        thumbnails.put(previewCacheKey(key,m.cover),bytes);
       }
       return mediaResponse(mime,bytes);
     }finally{fileAccess.readLock().unlock();}
@@ -1216,9 +1307,17 @@ final class LocalLibrary {
   }
   private static byte[] encodePreview(Bitmap bitmap,boolean cover)throws IOException{
     if(cover)return encodeCoverBitmap(bitmap);
-    ByteArrayOutputStream out=new ByteArrayOutputStream();
-    bitmap.compress(Bitmap.CompressFormat.JPEG,80,out);
-    return out.toByteArray();
+    Bitmap target=bitmap;
+    try{
+      int max=Math.max(bitmap.getWidth(),bitmap.getHeight());
+      if(max>PREVIEW_MAX_EDGE){
+        float scale=(float)PREVIEW_MAX_EDGE/max;
+        target=Bitmap.createScaledBitmap(bitmap,Math.max(1,Math.round(bitmap.getWidth()*scale)),Math.max(1,Math.round(bitmap.getHeight()*scale)),true);
+      }
+      ByteArrayOutputStream out=new ByteArrayOutputStream();
+      if(!target.compress(Bitmap.CompressFormat.JPEG,PREVIEW_JPEG_QUALITY,out))throw new IOException("预览编码失败。");
+      return out.toByteArray();
+    }finally{if(target!=bitmap)target.recycle();}
   }
   private static byte[] mobiCoverImage(byte[] encoded)throws IOException{
     BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(encoded,0,encoded.length,bounds);

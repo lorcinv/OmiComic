@@ -103,6 +103,28 @@ public class NativeArchivesTest {
   @Test public void largeDeflatedChildFailsBeforeStaging()throws Exception{nested(8,0);}
   @Test public void unsupportedMethodInLargeSliceFailsBeforeFallback()throws Exception{nested(0,12);}
 
+  @Test public void storedPagesBypassDiskAndDeflatedPagesPersist()throws Exception{
+    for(boolean store:new boolean[]{true,false}){
+      book=temp.newFile();bytesRead=0;
+      byte[] data={42,43,44};
+      if(store)Files.write(book.toPath(),stored("1.jpg",data));
+      else try(ZipOutputStream zip=new ZipOutputStream(new FileOutputStream(book))){
+        zip.putNextEntry(new ZipEntry("1.jpg"));zip.write(data);
+      }
+      DiskCache disk=new DiskCache(temp.newFolder(),1024);
+      try(SeekableSource source=new SeekableSource(book);
+          NativeArchives archives=new NativeArchives(new DiskCache(temp.newFolder(),0),disk,true,temp.newFolder())){
+        assertArrayEquals(data,archives.read(source,"book","1.jpg"));
+        String key="book\n1.jpg";
+        if(store)assertFalse(disk.contains(key));
+        else{
+          long end=System.nanoTime()+2000000000L;
+          while(!disk.contains(key)&&System.nanoTime()<end)Thread.sleep(5);
+          assertArrayEquals(data,disk.get(key));
+        }
+      }
+    }
+  }
   @Test public void exactChunksAndEmptyEntry()throws Exception{
     byte[] source=new byte[2*65536+19];
     new Random(42).nextBytes(source);

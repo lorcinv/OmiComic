@@ -3,10 +3,10 @@ package io.github.lorcinv.omicomic;
 import java.io.IOException;
 import java.util.function.BooleanSupplier;
 
-/** Share the configured decode budget and reserve a lane for visible content. */
+/** Share the configured decode budget and give visible waiters the next available lane. */
 final class ReaderDecodeGate {
   interface Check { void run() throws IOException; }
-  private int active, background;
+  private int active, waitingForeground;
   private volatile int concurrency = 2;
 
   synchronized void setConcurrency(int value) {
@@ -17,34 +17,40 @@ final class ReaderDecodeGate {
   int concurrency() { return concurrency; }
 
   final class Permit implements AutoCloseable {
-    private final boolean speculative;
     private boolean closed;
-    Permit(boolean speculative) { this.speculative = speculative; }
     public void close() {
       synchronized (ReaderDecodeGate.this) {
         if (closed) return;
         closed = true;
         active--;
-        if (speculative) background--;
         ReaderDecodeGate.this.notifyAll();
       }
     }
   }
 
   synchronized Permit enter(BooleanSupplier speculative, Check check) throws IOException {
-    for (;;) {
-      check.run();
-      boolean ahead = speculative.getAsBoolean();
-      if (active < concurrency && (!ahead || background < concurrency - 1)) {
-        active++;
-        if (ahead) background++;
-        return new Permit(ahead);
+    boolean queued = false;
+    try {
+      for (;;) {
+        check.run();
+        boolean foreground = !speculative.getAsBoolean();
+        if (foreground != queued) {
+          waitingForeground += foreground ? 1 : -1;
+          queued = foreground;
+          notifyAll();
+        }
+        if (active < concurrency && (foreground || waitingForeground == 0)) {
+          active++;
+          return new Permit();
+        }
+        try { wait(10); }
+        catch (InterruptedException cancelled) {
+          Thread.currentThread().interrupt();
+          throw new ReaderCancelledException(cancelled);
+        }
       }
-      try { wait(10); }
-      catch (InterruptedException cancelled) {
-        Thread.currentThread().interrupt();
-        throw new ReaderCancelledException(cancelled);
-      }
+    } finally {
+      if (queued) { waitingForeground--; notifyAll(); }
     }
   }
 }

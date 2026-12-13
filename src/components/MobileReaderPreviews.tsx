@@ -25,7 +25,7 @@ function previewReleaseVelocity(gesture: MouseDrag, release: PointerEvent<HTMLDi
 }
 
 export default function MobileReaderPreviews({ pages, current, currentGroup, followingProgress = false, rtl = false, width, onPage, onScrubbingChange, nativeImage, nativeImages, nativePages, nativeRadius = 0, documentSource, onMouseEnter, onMouseLeave }: {
-  pages: 阅读页面项[]; current: number; width: number; onPage: (index: number) => void; nativeImage?: string | null;
+  pages: 阅读页面项[]; current: number; width: number; onPage: (index: number, scrubbing?: boolean) => void; nativeImage?: string | null;
   currentGroup?: readonly number[]; followingProgress?: boolean; rtl?: boolean;
   onScrubbingChange?: (scrubbing: boolean) => void;
   nativeImages?: Record<number, { url: string; native?: boolean; error?: string | null; prefetchFailed?: boolean }>; nativeRadius?: number; nativePages?: readonly number[];
@@ -40,6 +40,7 @@ export default function MobileReaderPreviews({ pages, current, currentGroup, fol
   const moving=useRef(false), requested=useRef(current), align=useRef<number|null>(visualIndex(current)*stride);
   const pending=useRef<number[]>([]);
   const progressTarget=useRef<number|null>(null);
+  const progressOrigin=useRef<number|null>(null);
   if(followingProgress)progressTarget.current=current;
   const ownsScroll=useRef(false),publishTimer=useRef<ReturnType<typeof setTimeout>>(),lastPublish=useRef(-Infinity),lastSent=useRef(current);
   const publishAt = useRef(0), stableTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -81,7 +82,8 @@ export default function MobileReaderPreviews({ pages, current, currentGroup, fol
     lastSent.current = target;
     lastPublish.current = Date.now();
     pending.current.push(target);
-    onPageRef.current(target);
+    if (scrubbing.current && (touch.current || drag.current || inertiaFrame.current !== null)) onPageRef.current(target, true);
+    else onPageRef.current(target);
   };
   const requestPage = (index: number, immediate = false, interval = 100) => {
     if (immediate) stopPublishing();
@@ -116,7 +118,10 @@ export default function MobileReaderPreviews({ pages, current, currentGroup, fol
       stableTimer.current = setTimeout(() => {
         stableTimer.current = undefined;
         clearTimeout(publishTimer.current);
-        reportScrubbing(false);
+        // Update the counter even at low speed. During touch momentum a
+        // page can remain centred for 32 ms without the gesture ending.
+        // Only scrollend or the idle fallback releases body admission.
+        if (!touch.current && !drag.current && inertiaFrame.current === null) reportScrubbing(false);
         publish();
       }, Math.max(0, changedAt.current + 32 - now));
     }
@@ -146,6 +151,10 @@ export default function MobileReaderPreviews({ pages, current, currentGroup, fol
   }, []);
   useLayoutEffect(() => {
     const previous = geometry.current;
+    if (followingProgress) {
+      if (!previous.followingProgress) progressOrigin.current = previous.current;
+      else if (current !== previous.current) progressOrigin.current = null;
+    }
     const mouseActive = inertiaFrame.current !== null || drag.current !== null;
     const reordered = previous.rtl !== rtl || rtl && previous.count !== pages.length
       || mouseActive && (previous.pages !== pages || previous.count !== pages.length);
@@ -154,11 +163,18 @@ export default function MobileReaderPreviews({ pages, current, currentGroup, fol
     if (mouseActive && (reordered || previous.followingProgress !== followingProgress || previous.stride !== stride)) {
       cancelMouseMotion();
     }
-    if(reordered){
+    // Pointer-up may land beyond the last move. The committed reader page
+    // owns the alignment even when the previous progress target never arrived.
+    if(reordered || previous.followingProgress && !followingProgress){
       stopPublishing();
       pending.current=[];drag.current=null;ownsScroll.current=false;moving.current=false;
       progressTarget.current=null;requested.current=current;lastSent.current=current;
-      direction.current=rtl?-1:1;lastOffset.current=visualIndex(current)*stride;
+      // A single pending progress tap may briefly echo the exact pre-tap
+      // body. Keep its scroll position until the body catches up. A drag
+      // invalidates that origin on the first changed progress sample.
+      const echo=!reordered && current===progressOrigin.current && current!==previous.current;
+      progressOrigin.current=null;
+      direction.current=rtl?-1:1;lastOffset.current=visualIndex(echo?previous.current:current)*stride;
       align.current=lastOffset.current;setOffset(lastOffset.current);return;
     }
     if(!followingProgress&&progressTarget.current!==null){
@@ -298,7 +314,8 @@ export default function MobileReaderPreviews({ pages, current, currentGroup, fol
   // Follow the actual offset throughout native inertia. Mount only the visible
   // pages plus one on each side, including during a long fling.
   const center=Math.max(0,Math.min(pages.length-1,offset/stride));
-  const selected=progressTarget.current??(ownsScroll.current?sourceIndex(Math.round(center)):current);
+  const releasing = geometry.current.followingProgress && !followingProgress;
+  const selected=releasing ? current : progressTarget.current??(ownsScroll.current?sourceIndex(Math.round(center)):current);
   const radius=Math.ceil(viewport/stride/2)+1;
   const start=Math.max(0,Math.floor(center)-radius), end=Math.min(pages.length,Math.ceil(center)+radius+1);
   useEffect(()=>{

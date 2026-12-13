@@ -53,6 +53,18 @@ describe('Android page preview scheduling', () => {
     return {view,props,rail,advance,scroll,end,onPage,change};
   }
   afterEach(()=>vi.useRealTimers());
+  it.each([1,2])('centres the final release when pointer-up advances %i pages',delta=>{
+    vi.spyOn(HTMLElement.prototype,'scrollTo').mockImplementation(function(this:HTMLElement,options:any){this.scrollLeft=options.left;});
+    vi.spyOn(HTMLElement.prototype,'clientWidth','get').mockReturnValue(360);
+    const {view,props,rail,onPage}=filmstrip();
+    view.rerender(<MobileReaderPreviews {...props} current={12} followingProgress/>);
+    const final=12+delta;
+    view.rerender(<MobileReaderPreviews {...props} current={final} followingProgress={false}/>);
+    expect(rail.scrollLeft).toBe(final*16);
+    expect(rail.querySelector('[aria-pressed=true]')?.getAttribute('aria-label')).toContain('第 '+(final+1)+' 页');
+    fireEvent.click(view.getByRole('button',{name:/第 13 页：/}));
+    expect(onPage).toHaveBeenCalledWith(12);
+  });
   it('shortens slow motion to 32ms and never postpones a scheduled publication on acceleration',()=>{
     const spy=vi.spyOn(HTMLElement.prototype,'scrollTo');
     const {scroll,advance,end,onPage,change}=filmstrip();
@@ -124,7 +136,7 @@ describe('Android page preview scheduling', () => {
     const nativeImages=Object.fromEntries([9,10,11,12,13].map(index=>[index,{url:`native:${index}`,native:true}]));
     render(<MobileReaderPreviews pages={pages} current={10} width={88} onPage={()=>{}} nativeImage="native:10" nativeImages={nativeImages} nativePages={[10,11,9,12,13]} nativeRadius={2}/>);
     await flush();
-    expect(reads).toEqual(['10.png','9.png']);
+    expect(reads).toEqual(['10.png','9.png','11.png']);
     await finishAll();expect(reads).toContain('8.png');
   });
   it('allows thumbnail fallback when speculative clear decoding fails',async()=>{
@@ -175,23 +187,23 @@ describe('Android page preview scheduling', () => {
     const view=render(<MobileReaderPreviews pages={pages} current={20} width={88} nativeImage="native-20" nativeImages={nativeImages} nativeRadius={2} onPage={()=>{}}/>);
     await flush();
     expect([...view.container.querySelectorAll('[data-native-preview]')].map(node=>node.getAttribute('data-native-preview'))).toEqual(['native-18','native-19','native-20','native-21','native-22']);
-    expect(reads).toEqual(['20.png','19.png']);await finishAll();
+    expect(reads).toEqual(['20.png','19.png','21.png']);await finishAll();
     expect(view.container.querySelectorAll('img').length).toBeGreaterThanOrEqual(5);
     expect(view.container.querySelectorAll('[data-native-preview]')).toHaveLength(0);
   });
   it('prioritizes a newly adjacent page over distant reads even when the selected image is native',async()=>{
-    requestMobilePagePreview(page(1),4);requestMobilePagePreview(page(2),3);await flush();
+    requestMobilePagePreview(page(3),5);requestMobilePagePreview(page(1),4);requestMobilePagePreview(page(2),3);await flush();
     const near=requestMobilePagePreview(page(18),1);await flush();
-    expect(reads).toEqual(['2.png','1.png','18.png']);
-    expect(PendingImage.all[1].src).toBe('');
-    PendingImage.all[2].finish();await flush();await expect(near.promise).resolves.toContain('/18.png');
+    expect(reads).toEqual(['2.png','1.png','3.png','18.png']);
+    expect(PendingImage.all[2].src).toBe('');
+    PendingImage.all[3].finish();await flush();await expect(near.promise).resolves.toContain('/18.png');
   });
   it('loads visible tiny previews without waiting for full native neighbours, including failed bodies',async()=>{
     vi.spyOn(HTMLElement.prototype,'clientWidth','get').mockReturnValue(390);
     const pages=Array.from({length:40},(_,index)=>page(index));
     const props={pages,current:20,width:88,nativeImage:'native-20',nativeRadius:2,onPage:()=>{}};
     const view=render(<MobileReaderPreviews {...props} nativeImages={{20:{url:'native-20',native:true}}}/>);
-    await flush();expect(reads).toEqual(['20.png','19.png']);
+    await flush();expect(reads).toEqual(['20.png','19.png','21.png']);
     const nativeImages=Object.fromEntries([18,19,20,21].map(index=>[index,{url:`native-${index}`,native:true}]));
     view.rerender(<MobileReaderPreviews {...props} nativeImages={{...nativeImages,22:{url:'',error:'unreadable'}}}/>);
     await finishAll();expect(reads).toContain('22.png');expect(reads.some(name=>/^(16|17|23|24)\.png$/.test(name))).toBe(true);
@@ -215,41 +227,43 @@ describe('Android page preview scheduling', () => {
     expect(document.querySelector('img')?.getAttribute('src')).toContain('/7.png');
   });
   it('starts the selected page first and holds slots until image decode, not URL registration', async () => {
+    requestMobilePagePreview(page(7), 3);
     requestMobilePagePreview(page(8), 2);
     requestMobilePagePreview(page(9), 1);
     requestMobilePagePreview(page(10), 0);
     await flush();
-    expect(reads).toEqual(['10.png', '9.png']);
+    expect(reads).toEqual(['10.png', '9.png', '8.png']);
     let decoded!: () => void;
     PendingImage.all[0].decode.mockImplementation(() => new Promise<void>(resolve => { decoded = resolve; }));
     PendingImage.all[0].finish(); await flush();
-    expect(reads).toEqual(['10.png', '9.png']);
-    decoded(); await flush();
     expect(reads).toEqual(['10.png', '9.png', '8.png']);
+    decoded(); await flush();
+    expect(reads).toEqual(['10.png', '9.png', '8.png', '7.png']);
   });
 
   it('preempts an off-centre image for a new target without waiting for the slow old decode', async () => {
     const oldTarget = requestMobilePagePreview(page(10), 0);
     requestMobilePagePreview(page(11), 1);
+    requestMobilePagePreview(page(12), 2);
     await flush();
     oldTarget.setPriority(20);
     const selected = requestMobilePagePreview(page(30), 0);
     await flush();
-    expect(reads).toEqual(['10.png', '11.png', '30.png']);
+    expect(reads).toEqual(['10.png', '11.png', '12.png', '30.png']);
     expect(PendingImage.all[0].src).toBe('');
-    PendingImage.all[2].finish(); await flush();
+    PendingImage.all[3].finish(); await flush();
     await expect(selected.promise).resolves.toContain('/30.png');
   });
 
   it('cancels both queued and in-flight obsolete pages after a long scrub', async () => {
     const stale = [0, 1, 2, 3].map(index => requestMobilePagePreview(page(index), index));
-    await flush(); expect(reads).toEqual(['0.png', '1.png']);
+    await flush(); expect(reads).toEqual(['0.png', '1.png', '2.png']);
     stale.forEach(request => request.cancel());
     const current = requestMobilePagePreview(page(240), 0);
     await flush();
-    expect(reads).toEqual(['0.png', '1.png', '240.png']);
-    expect(PendingImage.all.slice(0, 2).every(image => image.src === '')).toBe(true);
-    PendingImage.all[2].finish(); await flush();
+    expect(reads).toEqual(['0.png', '1.png', '2.png', '240.png']);
+    expect(PendingImage.all.slice(0, 3).every(image => image.src === '')).toBe(true);
+    PendingImage.all[3].finish(); await flush();
     await expect(current.promise).resolves.toContain('/240.png');
   });
 
@@ -285,9 +299,9 @@ describe('Android page preview scheduling', () => {
     expect(view.container.querySelectorAll('.mobile-filmstrip-page')).toHaveLength(7);
     view.rerender(<MobileReaderPreviews {...props} current={350} />);
     await flush();
-    expect(reads[2]).toBe('350.png');
+    expect(reads[3]).toBe('350.png');
     expect(view.container.querySelector('[aria-pressed="true"]')?.getAttribute('aria-label')).toContain('351');
-    PendingImage.all[2].finish(); await flush();
+    PendingImage.all[3].finish(); await flush();
     await waitFor(() => expect(view.container.querySelector('[aria-pressed="true"] img')?.getAttribute('src')).toContain('/350.png'));
   });
 
@@ -320,12 +334,12 @@ describe('Android page preview scheduling', () => {
     const view = render(<ReaderOutlineSidebar mobile resource={resource} currentPage={28} onJump={vi.fn()} onClose={vi.fn()}/>);
     await flush();
     expect(view.baseElement.querySelectorAll('.reader-outline-thumb')).toHaveLength(60);
-    expect(reads).toEqual(['28.png','27.png']);
+    expect(reads).toEqual(['28.png','27.png','29.png']);
     expect(PendingImage.all.every(image => image.fetchPriority === 'low')).toBe(true);
     view.unmount();
     await flush();
-    expect(PendingImage.all.map(image=>image.src)).toEqual(['','']);
-    expect(reads).toHaveLength(2);
+    expect(PendingImage.all.map(image=>image.src)).toEqual(['','','']);
+    expect(reads).toHaveLength(3);
   });
 
   it('leaves desktop preview loading on the existing code path', async () => {

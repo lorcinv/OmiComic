@@ -4,6 +4,7 @@ import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.*;
 import org.json.*;
 import android.os.ParcelFileDescriptor;
 import android.system.Os;
@@ -43,6 +44,13 @@ final class NativeArchives implements Closeable {
   private String currentKey;
   private final DiskCache disk;
   private final DiskCache pageDisk;
+  // Keep at most one queued buffer. Saturation drops optional writes, never
+  // runs them on a reader thread. Idle workers expire between books.
+  private final ThreadPoolExecutor zipWrites=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(1),task->new Thread(()->{
+      android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+      task.run();
+    },"Omi-zip-cache"),new ThreadPoolExecutor.DiscardPolicy());
   private final boolean retainPages;
   private final File nestedDirectory;
   private final Map<String,File> nestedFiles=new LinkedHashMap<>(8,.75f,true);
@@ -256,7 +264,6 @@ final class NativeArchives implements Closeable {
     long epoch=cacheEpoch.get();
     String key=identity+"\n"+name;
     synchronized(this){byte[] cached=pages.get(key);if(cached!=null)return cached;}
-    byte[] cached=pageDisk.get(key);if(cached!=null){synchronized(this){pageDiskHits++;rememberPage(key,cached,epoch);}return cached;}
     ZipArchive zip;PageEntry metadata;
     synchronized(this){
       if(!indexes.containsKey(identity))images(source,identity);
@@ -266,15 +273,28 @@ final class NativeArchives implements Closeable {
     if(metadata.nestedArchive!=null){
       try(SeekableSource nested=nestedSource(source,identity,metadata.nestedArchive)){return read(nested,childKey(identity,metadata.nestedArchive),metadata.childName);}
     }
+    boolean stored=zip!=null&&zip.isStored(name);
+    if(!stored){
+      byte[] cached=pageDisk.get(key);
+      if(cached!=null){synchronized(this){pageDiskHits++;rememberPage(key,cached,epoch);}return cached;}
+    }
     if(zip!=null){
       // pread has an independent cursor. A background ZIP page must not hold
       // the stateful RAR/7z decoder lock while the user requests another page.
       byte[] data=zip.read(source,name,MAX_IMAGE);synchronized(this){pageDecodes++;zipRandomReads++;rememberPage(key,data,epoch);}
-      if(retainPages&&caching.get()&&epoch==cacheEpoch.get())pageDisk.put(key,data);return data;
+      if(!stored&&retainPages&&caching.get()&&epoch==cacheEpoch.get()){
+        long diskEpoch=pageDisk.epoch();
+        zipWrites.execute(()->{
+          synchronized(pageDisk){
+            if(caching.get()&&epoch==cacheEpoch.get()&&diskEpoch==pageDisk.epoch())pageDisk.put(key,data);
+          }
+        });
+      }
+      return data;
     }
     int ordinal=metadata.ordinal;
     synchronized(this){
-    cached=pages.get(key);if(cached!=null)return cached;
+    byte[] cached=pages.get(key);if(cached!=null)return cached;
     try {
       if(reader==null||!identity.equals(currentKey)||ordinal<nextOrdinal) {
         closeReader();reader=open(source);currentKey=identity;nextOrdinal=0;
@@ -427,5 +447,5 @@ final class NativeArchives implements Closeable {
     if(reader!=null){try{reader.close();}catch(IOException ignored){}reader=null;}
     currentKey=null;nextOrdinal=0;
   }
-  @Override public synchronized void close(){closeReader();indexes.clear();indexNameBytes.clear();zipIndexes.clear();pages.clear();cachedBytes=0;for(File file:nestedFiles.values())file.delete();nestedFiles.clear();}
+  @Override public synchronized void close(){cacheEpoch.incrementAndGet();zipWrites.shutdownNow();closeReader();indexes.clear();indexNameBytes.clear();zipIndexes.clear();pages.clear();cachedBytes=0;for(File file:nestedFiles.values())file.delete();nestedFiles.clear();}
 }

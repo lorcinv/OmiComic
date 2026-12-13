@@ -28,3 +28,21 @@ it('uses real bitmap allocation to give ordinary pages more lead than large colo
   expect(nativeReaderBodyCapacity(100*1024*1024,[{native:true,decodedBytes:8640000}])).toBe(12);
   expect(nativeReaderBodyCapacity(100*1024*1024,[{native:true,decodedBytes:30720000}])).toBe(3);
 });
+
+it('moves a portrait window one body at a time without requesting evicted pages again',()=>{
+  const capacity=nativeReaderBodyCapacity(100*1024**2,[{native:true,decodedBytes:6674400,nativeCacheLimitBytes:96*1024**2}]);
+  expect(capacity).toBe(15);
+  const indices=Array.from({length:50},(_,i)=>i);
+  const loaded=new Set<number>();
+  let previous:number[]=[];
+  for(let center=4;center<20;center++){
+    const {keep}=nativePanoramaWindow(indices,center,1,capacity);
+    expect(keep).toHaveLength(15);
+    expect(keep.slice(0,13)).toEqual(indices.slice(center,center+13));
+    for(const i of keep.filter(i=>!previous.includes(i))){
+      expect(loaded.has(i)).toBe(false);
+      loaded.add(i);
+    }
+    previous=keep;
+  }
+});

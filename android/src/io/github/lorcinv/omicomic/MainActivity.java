@@ -62,6 +62,8 @@ public final class MainActivity extends Activity {
     LaunchReveal content=new LaunchReveal(this);
     launchReveal=content;
     readerSurface=new NativeReaderSurface(this,library);
+    content.setSwipeSurface(readerSurface);
+    readerSurface.setSwipeListener(this::event);
     content.addView(readerSurface,new FrameLayout.LayoutParams(-1,-1));
     web = new WebView(this){
       @Override public boolean onKeyPreIme(int code,KeyEvent key){
@@ -187,7 +189,16 @@ public final class MainActivity extends Activity {
               if(method.equals("readerConfigure")){readerSurface.configure(args);if(id!=0)reply(id,true,null);return;}
               if(method.equals("readerFrame")){readerSurface.frame(args);return;}
               if(method.equals("readerSeek")){readerSurface.seek(args);return;}
-              if(method.equals("readerPrepare")){readerSurface.prepare(args,(value,error)->reply(id,value,error==null?null:explain(error),ReaderCancelledException.causedBy(error)?"READER_CANCELLED":null));return;}
+              if(method.equals("readerPanoramaPreview")){readerSurface.panoramaPreview(args,(value,error)->reply(id,value,error==null?null:explain(error)));return;}
+              if(method.equals("readerPrepare")){
+                // Reader entry removes the status inset, and panorama also
+                // hides navigation. Both warm-up and its first join must use
+                // the final canvas even while the scene transition defers bars.
+                if(rootFrame.getHeight()>0&&(args.optBoolean("contain")||args.has("fitAxis"))){
+                  int canvasHeight=rootFrame.getHeight()-(args.has("fitAxis")?0:rootFrame.getPaddingBottom());
+                  if(canvasHeight>args.optInt("height"))args.put("height",canvasHeight);
+                }
+                readerSurface.prepare(args,(value,error)->reply(id,value,error==null?null:explain(error),ReaderCancelledException.causedBy(error)?"READER_CANCELLED":null));return;}
               if(method.equals("readerStats")){reply(id,readerSurface.stats(),null);return;}
               if(method.equals("beginScene")){sceneTransition.begin(args.optLong("request"),args.optBoolean("coverRoot"),()->reply(id,true,null));return;}
               if(method.equals("readerIntent")){sceneTransition.readerIntent(args.optString("key"));if(id!=0)reply(id,true,null);return;}
@@ -283,7 +294,7 @@ public final class MainActivity extends Activity {
   private void publishReaderStatusInset(){
     if(web==null)return;
     float density=getResources().getDisplayMetrics().density;
-    web.evaluateJavascript("(()=>{const s=document.documentElement.style;s.setProperty('--android-reader-status-inset','"+(Math.max(0,readerStatusInset)/density)+"px');s.setProperty('--android-reader-safe-left','"+(readerSafeLeft/density)+"px');s.setProperty('--android-reader-safe-top','"+(readerSafeTop/density)+"px');s.setProperty('--android-reader-safe-right','"+(readerSafeRight/density)+"px');s.setProperty('--android-reader-safe-bottom','"+(readerSafeBottom/density)+"px');})()",null);
+    web.evaluateJavascript("(()=>{const root=document.documentElement;if(!root)return;const s=root.style;s.setProperty('--android-reader-status-inset','"+(Math.max(0,readerStatusInset)/density)+"px');s.setProperty('--android-reader-safe-left','"+(readerSafeLeft/density)+"px');s.setProperty('--android-reader-safe-top','"+(readerSafeTop/density)+"px');s.setProperty('--android-reader-safe-right','"+(readerSafeRight/density)+"px');s.setProperty('--android-reader-safe-bottom','"+(readerSafeBottom/density)+"px');})()",null);
   }
   private void applySystemBars(){
     if(web==null)return;
@@ -414,7 +425,8 @@ public final class MainActivity extends Activity {
     Uri uri=input.getData();int flags=input.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
     work.execute(()->{try{getContentResolver().takePersistableUriPermission(uri,flags);reply(id,library.addGrant(uri,request==41),null);}catch(Exception e){reply(id,null,explain(e));}});
   }
-  private void event(String event){try{if(channel!=null)channel.postMessage(new WebMessage(new JSONObject().put("event",event).toString()));}catch(Exception ignored){}}
+  private void event(String event){event(event,null);}
+  private void event(String event,JSONObject data){try{if(channel!=null)channel.postMessage(new WebMessage(new JSONObject().put("event",event).put("data",data).toString()));}catch(Exception ignored){}}
   @Override public void onBackPressed(){
     if(keyboardVisible){
       web.evaluateJavascript("document.documentElement.dataset.randomBrowse === 'on'",value->{
@@ -443,7 +455,7 @@ public final class MainActivity extends Activity {
     if(webStopped){resumeDrawGate.begin();web.onResume();webStopped=false;}
   }
   @Override protected void onResume(){super.onResume();refreshSystemTheme();library.pauseCatalog(false);sceneTransition.resume();event("app-resume");event("resume");resumeDrawGate.readyWhenWebIsReady();}
-  @Override protected void onPause(){resetEpubReaderViewport();library.pauseCatalog(true);readerVolumeKeys=false;capturedVolumeKeys.clear();sceneTransition.pause();launchReveal.finish();event("app-pause");event("pause");resumeDrawGate.pause();super.onPause();}
+  @Override protected void onPause(){if(readerSurface!=null)readerSurface.cancelSwipe();resetEpubReaderViewport();library.pauseCatalog(true);readerVolumeKeys=false;capturedVolumeKeys.clear();sceneTransition.pause();launchReveal.finish();event("app-pause");event("pause");resumeDrawGate.pause();super.onPause();}
   // onPause can run while the launcher is still animating the app window.
   // Suspend WebView only once it is invisible, keeping that outgoing frame.
   @Override protected void onStop(){web.onPause();webStopped=true;super.onStop();}

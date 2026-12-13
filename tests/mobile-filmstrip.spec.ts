@@ -2,6 +2,23 @@ import {test,expect,type Page} from '@playwright/test';
 
 test.use({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
 const railOf=(page:Page)=>page.locator('.mobile-reader-filmstrip');
+test('tablet page numbers stay centered even when WebView aligns button contents to the start', async ({page})=>{
+  await page.setViewportSize({width:1280,height:800});
+  await page.goto('/tests/fixtures/filmstrip.html');
+  await page.addStyleTag({content:'.mobile-filmstrip-page button { align-items:flex-start }'});
+  for (const width of [1280,800]) {
+    await page.setViewportSize({width,height:width===1280?800:1280});
+    const captions=page.locator('.mobile-filmstrip-page strong');
+    await expect(captions.first()).toBeVisible();
+    const offsets=await captions.evaluateAll(labels=>labels.map(label=>{
+      const image=label.closest('button')!.querySelector('.resource-detail-thumbnail-image')!.getBoundingClientRect();
+      const range=document.createRange();range.selectNodeContents(label);
+      const text=range.getBoundingClientRect();
+      return Math.abs((text.left+text.right-image.left-image.right)/2);
+    }));
+    expect(Math.max(...offsets)).toBeLessThan(1);
+  }
+});
 async function setup(page:Page){
   await page.goto('/tests/fixtures/filmstrip.html');
   await expect(railOf(page)).toBeVisible();

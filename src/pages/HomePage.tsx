@@ -1,4 +1,7 @@
 import { t, tr } from '../i18n';
+import { createPortal } from 'react-dom';
+import InvalidRecordsDialog from '../components/InvalidRecordsDialog';
+import { findInvalidRecords, type InvalidRecords } from '../library/invalidRecords';
 import MobileIcon from "../components/MobileIcon";
 import { pageIdentity, resolvePageIndex } from '../../electron/shared/readerPreferences';
 import { clearResourceThumbnailCache, getResourceThumbnail } from "../reader/thumbnailClient";
@@ -63,15 +66,67 @@ export default function HomePage({ onBrowse, onSettings, onOpenReader, refreshTo
   const [retry, setRetry] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshStatus, setRefreshStatus] = useState('');
+  const [invalid, setInvalid] = useState<InvalidRecords | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const pendingCheck = useRef<AbortController | null>(null);
+  const pendingReload = useRef(false);
+  useEffect(() => () => pendingCheck.current?.abort(), []);
+  useEffect(() => {
+    if (!invalid) return;
+    const dismiss = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
+      event.preventDefault();
+      if (!clearing) setInvalid(null);
+    };
+    window.addEventListener('omi-home-back', dismiss);
+    window.addEventListener('keydown', dismiss, true);
+    return () => {
+      window.removeEventListener('omi-home-back', dismiss);
+      window.removeEventListener('keydown', dismiss, true);
+    };
+  }, [invalid, clearing]);
   const refresh = async () => {
-    if (refreshing) return;
+    if (refreshing || pendingCheck.current || invalid) return;
+    const controller = new AbortController();
+    pendingCheck.current = controller;
     setRefreshing(true); setRefreshStatus('正在刷新…'); setError(null);
     try {
       clearResourceThumbnailCache(); clearMobileTreeCache(); invalidateLibraryCatalog();
       const result = await window.omicomic.refreshThumbnails?.();
       if (result && !result.ok) throw new Error(result.error.message);
+      if (controller.signal.aborted) return;
+      pendingReload.current = true;
       setRetry(value => value + 1);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : '刷新失败，请重试。'); setRefreshing(false); setRefreshStatus('刷新失败'); }
+      const snapshot = await window.omicomic.getAppData();
+      if (!snapshot.ok) throw new Error(snapshot.error.message);
+      const records = await findInvalidRecords(snapshot.data, { signal: controller.signal, failOnCheckError: true });
+      if (controller.signal.aborted) return;
+      setInvalid(records);
+    } catch (cause) { pendingReload.current = false; setError(cause instanceof Error ? cause.message : '刷新失败，请重试。'); setRefreshing(false); setRefreshStatus('刷新失败'); }
+    finally {
+      if (pendingCheck.current === controller) {
+        pendingCheck.current = null;
+        if (!controller.signal.aborted && !pendingReload.current) {
+          setRefreshing(false);
+          setRefreshStatus(prev => (prev === '刷新失败' ? prev : '已刷新'));
+        }
+      }
+    }
+  };
+  const clearInvalid = async () => {
+    if (!invalid || clearing) return;
+    setClearing(true);
+    try {
+      const { sourcePaths, resourceKeys } = invalid;
+      const result = await window.omicomic.clearInvalidResourceRecords({ sourcePaths, resourceKeys });
+      if (!result.ok) throw new Error(result.error.message);
+      setRetry(value => value + 1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '清理失效资源记录失败，请稍后重试。');
+    } finally {
+      setClearing(false);
+      setInvalid(null);
+    }
   };
   const generation = useRef(0);
   const openRequest = useRef(0);
@@ -133,9 +188,16 @@ export default function HomePage({ onBrowse, onSettings, onOpenReader, refreshTo
             setBooks(items => items.map(book => book.resourceKey === item.resourceKey ? { ...book, thumbnail: thumbnail.data.url } : book));
           } catch { /* A missing cover never prevents opening a book. */ }
         }));
-        if (generation.current === current) { setRefreshing(false); if (retry > 0) setRefreshStatus('已刷新'); }
+        if (generation.current === current) {
+          pendingReload.current = false;
+          if (!pendingCheck.current) {
+            setRefreshing(false);
+            if (retry > 0) setRefreshStatus('已刷新');
+          }
+        }
       } catch (cause) {
         if (generation.current !== current) return;
+        pendingReload.current = false;
         setBooks([]);
         setLoading(false); setRefreshing(false); setRefreshStatus('刷新失败');
         setError(cause instanceof Error ? cause.message : "暂时无法读取最近阅读记录。");
@@ -244,6 +306,9 @@ export default function HomePage({ onBrowse, onSettings, onOpenReader, refreshTo
       </div>
       </div>
       {mobile && refreshStatus && <span className="sr-only" role="status">{t(refreshStatus)}</span>}
+      {mobile && invalid && createPortal(
+        <InvalidRecordsDialog count={invalid.count} busy={clearing} onCancel={() => setInvalid(null)}
+          onConfirm={() => void clearInvalid()} />, document.body)}
       {mobile ? <nav className="mobile-home-nav" aria-label={t("首页导航")}><button className="is-primary" aria-label={t("打开资源库")} onClick={browse}><MobileIcon name="library"/>{t("进入资源库")}</button><button onClick={() => void refresh()} disabled={refreshing} aria-busy={refreshing}><MobileIcon name="refresh"/>{t(refreshing ? "刷新中…" : "刷新")}</button><button onClick={onSettings}><MobileIcon name="settings"/>{t("设置")}</button></nav> : null}
     </div>
   );

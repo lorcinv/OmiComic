@@ -21,7 +21,7 @@ export function connectAndroid(): Promise<NativeCall> {
       const pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: number }>();
       port.onmessage = event => {
         const message = JSON.parse(event.data);
-        if (message.event) { window.dispatchEvent(new CustomEvent(`omi-${message.event}`)); return; }
+        if (message.event) { window.dispatchEvent(new CustomEvent(`omi-${message.event}`, { detail: message.data })); return; }
         const callback = pending.get(message.id);
         if (!callback) return;
         clearTimeout(callback.timer); pending.delete(message.id);

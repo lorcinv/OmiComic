@@ -11,6 +11,8 @@ import type {DocumentSource} from '../reader/documentSource';
 import { uiOptions, setUiLanguage, normalizeLanguage } from '../i18n';
 import AppIcon from '../components/AppIcon';
 import { t, tr } from '../i18n';
+import { findInvalidRecords, type InvalidRecords } from '../library/invalidRecords';
+import InvalidRecordsDialog from '../components/InvalidRecordsDialog';
 import ModalOverlay from '../components/ModalOverlay';
 import { cancelMobileNavigation, mobileNavigate, mobileNavigationEpoch, type MobileNavigationOrigin } from '../hooks/mobileNavigation';
 import { useMobileDrawerGesture } from '../hooks/mobileDrawerGesture';
@@ -232,7 +234,6 @@ type 移动到书架目标 = {
 
 type 清空书架确认状态 = { folder: VirtualFolder } | null;
 type 清空无效资源确认状态 = { folder: VirtualFolder; resourceKeys: string[] } | null;
-type 全局清空无效资源确认状态 = { sourcePaths: string[]; resourceKeys: string[]; count: number } | null;
 type 框选状态 = {
   view: 选择视图;
   container: HTMLDivElement;
@@ -1169,7 +1170,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [待删除虚拟文件夹, 设置待删除虚拟文件夹] = useState<(VirtualFolder & { selection?: VirtualFolder[] }) | null>(null);
   const [待清空虚拟文件夹, 设置待清空虚拟文件夹] = useState<清空书架确认状态>(null);
   const [待清空无效资源, 设置待清空无效资源] = useState<清空无效资源确认状态>(null);
-  const [待全局清空无效资源, 设置待全局清空无效资源] = useState<全局清空无效资源确认状态>(null);
+  const [待全局清空无效资源, 设置待全局清空无效资源] = useState<InvalidRecords | null>(null);
   const [正在检查全局无效资源, 设置正在检查全局无效资源] = useState(false);
   const [已忽略无效资源清理Key, 设置已忽略无效资源清理Key] = useState<string | null>(null);
   const [加入虚拟文件夹目标, 设置加入虚拟文件夹目标] = useState<{ items: VirtualFolderItemInput[]; title: string; anchor?: { x: number; y: number } } | null>(null);
@@ -5166,60 +5167,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     显示成功提示("资源已更新。");
   }
 
-  function 收集内部资源记录(): VirtualFolderItemInput[] {
-    const 记录表 = new Map<string, VirtualFolderItemInput>();
-    const 加入记录 = (项目: { resourceKey: string; sourcePath: string; sourceType: 资源类型; title: string }): void => {
-      if (!项目.resourceKey || !项目.sourcePath) return;
-      if (!记录表.has(项目.resourceKey)) {
-        记录表.set(项目.resourceKey, {
-          resourceKey: 项目.resourceKey,
-          sourcePath: 项目.sourcePath,
-          sourceType: 项目.sourceType,
-          title: 项目.title,
-        });
-      }
-    };
-
-    for (const 项目 of 最近打开列表) 加入记录(项目);
-    for (const 项目 of 临时存放列表) 加入记录(项目);
-    for (const 项目 of 收藏列表) 加入记录(项目);
-    for (const 项目 of 书签列表) 加入记录(项目);
-    for (const 项目 of Object.values(阅读进度表)) 加入记录(项目);
-    for (const 项目 of Object.values(资源元数据表)) 加入记录(项目);
-    for (const 文件夹 of 虚拟文件夹列表) {
-      for (const 项目 of 文件夹.items) 加入记录(项目);
-    }
-
-    return [...记录表.values()];
-  }
-
-  async function 扫描全局无效资源记录(): Promise<全局清空无效资源确认状态> {
-    const 路径记录表 = new Map<string, VirtualFolderItemInput[]>();
-    for (const 项目 of 收集内部资源记录()) {
-      const 同路径记录 = 路径记录表.get(项目.sourcePath) ?? [];
-      同路径记录.push(项目);
-      路径记录表.set(项目.sourcePath, 同路径记录);
-    }
-
-    const 失效路径集合 = new Set<string>();
-    const 失效Key集合 = new Set<string>();
-    for (const [sourcePath, 同路径记录] of 路径记录表.entries()) {
-      const 代表记录 = 同路径记录[0];
-      const 结果 = await window.omicomic.checkResourcePath({ path: sourcePath, type: 代表记录.sourceType });
-      if (!结果.ok || !结果.data.exists || !结果.data.readable) {
-        失效路径集合.add(sourcePath);
-        for (const 项目 of 同路径记录) 失效Key集合.add(项目.resourceKey);
-      }
-    }
-
-    if (失效路径集合.size === 0 && 失效Key集合.size === 0) return null;
-    return {
-      sourcePaths: [...失效路径集合],
-      resourceKeys: [...失效Key集合],
-      count: 失效Key集合.size,
-    };
-  }
-
   async function 处理刷新按钮(): Promise<void> {
     设置导航会话(value => value + 1);
     设置可阅读页数表({});
@@ -5233,7 +5180,10 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       const 封面刷新 = await window.omicomic.refreshThumbnails?.();
       if (封面刷新 && !封面刷新.ok) throw new Error(封面刷新.error.message);
       clearResourceThumbnailCache();
-      const 清理目标 = await 扫描全局无效资源记录();
+      const 清理目标 = await findInvalidRecords({
+        recentOpened: 最近打开列表, temporaryOpened: 临时存放列表, favorites: 收藏列表, bookmarks: 书签列表,
+        readingProgress: 阅读进度表, resourceMeta: 资源元数据表, virtualFolders: 虚拟文件夹列表,
+      });
       if (清理目标) {
         设置错误信息(`检测到 ${清理目标.count} 个路径失效资源，原记录不会自动删除。`);
         设置待全局清空无效资源(清理目标);
@@ -10818,25 +10768,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           </ModalOverlay>
         )}
         {待全局清空无效资源 && 渲染对话框(
-          <ModalOverlay
-            className="root-delete-overlay"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="global-invalid-resource-clear-title"
-            onClick={() => {
-              if (!删除确认处理中) 设置待全局清空无效资源(null);
-            }}
-          >
-            <div className="root-delete-dialog" onClick={(事件) => 事件.stopPropagation()}>
-              <h2 id="global-invalid-resource-clear-title">{t("清空无效资源记录")}</h2>
-              <p>{t("检测到")}{待全局清空无效资源.count}{t("个路径失效资源。清空只会移除 OmiComic 内部 omicomic-data.json 中的相关记录， 不会删除真实漫画文件，不会移动真实漫画文件，也不会复制真实漫画文件。")}</p>
-              <strong>{t("包含最近阅读、收藏、书签、阅读进度、资源信息和书架引用。")}</strong>
-              <div className="root-delete-actions">
-                <button type="button" disabled={删除确认处理中} onClick={() => 设置待全局清空无效资源(null)}>{t("取消")}</button>
-                <button type="button" className="danger-action" disabled={删除确认处理中} onClick={() => void 清空全局无效资源记录()}>{t("确认清空")}</button>
-              </div>
-            </div>
-          </ModalOverlay>
+          <InvalidRecordsDialog count={待全局清空无效资源.count} busy={删除确认处理中}
+            onCancel={() => 设置待全局清空无效资源(null)} onConfirm={() => void 清空全局无效资源记录()} />
         )}
         {待删除根目录 && 渲染对话框(
           <ModalOverlay

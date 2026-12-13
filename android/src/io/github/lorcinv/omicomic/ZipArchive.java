@@ -92,6 +92,10 @@ final class ZipArchive {
     if(date==0)return null;
     Calendar calendar=new GregorianCalendar();calendar.clear();calendar.set(1980+(date>>9),((date>>5)&15)-1,date&31,(time>>11)&31,(time>>5)&63,(time&31)*2);return calendar.getTimeInMillis();
   }
+  boolean isStored(String name){
+    Entry entry=entries.get(name);
+    return entry!=null&&entry.method==0;
+  }
   private long dataStart(SeekableSource source,Entry entry)throws IOException{
     byte[] header=source.readAt(entry.offset,30);
     if(u32(header,0)!=0x04034b50L||u16(header,8)!=entry.method||(u16(header,6)&1)!=0)throw new IOException("ZIP 索引已失效，请刷新目录。");

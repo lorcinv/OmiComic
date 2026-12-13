@@ -113,7 +113,8 @@ test.describe('phone motion and transparency',()=>{
     const rail=page.getByRole('slider',{name:'阅读进度'}),r=(await rail.boundingBox())!;
     await page.mouse.move(r.x+2,r.y+r.height/2);await page.mouse.down();await page.mouse.move(r.x+r.width*.45,r.y+r.height/2,{steps:12});await page.mouse.up();
     const strip=page.locator('.mobile-reader-previews');await expect(strip).toBeVisible();await expect(strip).toHaveCSS('backdrop-filter','none');
-    expect(await strip.evaluate(el=>getComputedStyle(el).backgroundColor)).toMatch(/\/ 0\.5\)/);
+    expect(await strip.evaluate(el=>getComputedStyle(el).backgroundColor)).toMatch(/\/ 0\.6\)/);
+    await expect(strip.locator('.resource-detail-thumbnail-caption strong').first()).toHaveCSS('color',await roleColor(page,'主文字'));
     const selected=strip.locator('.resource-detail-thumbnail.is-selected');await selected.hover();await expect(selected).toHaveCSS('transform','none');
     expect(await selected.evaluate(el=>getComputedStyle(el,'::after').borderTopWidth)).toBe('2px');
     expect(await selected.evaluate(el=>el.getBoundingClientRect().top-el.closest('.mobile-reader-filmstrip')!.getBoundingClientRect().top)).toBeGreaterThanOrEqual(1);

@@ -18,6 +18,16 @@ export function zoomRestoreProgress(progress: number) {
 
 export const pageSettleProgress = (progress: number) => 1 - (1 - progress) ** 5;
 
+export const pageTurnProgress = (t: number) => 1 - (1 - t) ** 3;
+
+export function pageTurnMotion(remaining: number, width: number, velocity: number) {
+  const fraction = Math.min(1, Math.abs(remaining) / Math.max(1, width));
+  const base = 220 + 120 * fraction;
+  const vDuration = remaining * velocity > 0 && Math.abs(velocity) > .3
+    ? 3 * Math.abs(remaining) / Math.abs(velocity) : base;
+  return { duration: Math.max(180, Math.min(340, base, vDuration)), progress: pageTurnProgress };
+}
+
 /** Positions are fractions of the width. Velocity is in CSS pixels/ms. */
 export function pageSettleDuration(from: number, to: number, width: number, velocity: number) {
   const distance = Math.abs(to - from) * width;

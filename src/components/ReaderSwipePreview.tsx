@@ -18,7 +18,7 @@ export default function ReaderSwipePreview({pages,groupKey,sizes,adjustments,gam
   const ready=useRef(new Set<string>()),notify=useRef(onPrepared);notify.current=onPrepared;
   const prepared=()=>pages.every(page=>ready.current.has(`${page.index}:effects`)&&(page.native||page.error||ready.current.has(`${page.index}:content`)));
   const complete=(index:number,kind:'effects'|'content')=>{ready.current.add(`${index}:${kind}`);if(active&&prepared())notify.current(groupKey);};
-  useLayoutEffect(()=>{if(active&&prepared())notify.current(groupKey);},[active,groupKey]);
+  useLayoutEffect(()=>{if(active&&prepared())notify.current(groupKey);},[active,groupKey,pages]);
   return <div className="reader-swipe-preview" aria-hidden="true" data-swipe-group={groupKey} data-swipe-active={active} style={style}>
     <div className="reader-swipe-group" style={pan?readerMotionStyle(pan.x,pan.y):undefined}>
       {pages.map((page,index)=>{const size=sizes[index];if(!size)return null;const imageStyle={width:page.half?size.width*2:size.width,height:size.height,maxWidth:'none',maxHeight:'none'};

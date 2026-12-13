@@ -80,6 +80,32 @@ public class ReaderCoordinationTest {
   private static Object field(Object target,String name)throws Exception{
     Field f=target.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(target);
   }
+  private static byte[] jpeg(int width,int height)throws IOException{
+    ByteArrayOutputStream out=new ByteArrayOutputStream();
+    javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(width,height,java.awt.image.BufferedImage.TYPE_BYTE_GRAY),"jpeg",out);
+    return out.toByteArray();
+  }
+  @Test public void embeddedJpegPreviewKeepsSourceGeometryAndRejectsUnrelatedAspectRatios()throws Exception{
+    byte[] body=jpeg(960,1374);
+    for(int width:new int[]{111,220}){
+      byte[] thumb=jpeg(width,160);
+      ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+      DataOutputStream out=new DataOutputStream(bytes);
+      out.writeShort(0xffd8);out.writeShort(0xffe1);out.writeShort(2+6+56+thumb.length);
+      out.writeBytes("Exif");out.writeShort(0);
+      out.writeShort(0x4d4d);out.writeShort(42);out.writeInt(8);
+      out.writeShort(0);out.writeInt(14);
+      out.writeShort(3);
+      out.writeShort(0x103);out.writeShort(3);out.writeInt(1);out.writeShort(6);out.writeShort(0);
+      out.writeShort(0x201);out.writeShort(4);out.writeInt(1);out.writeInt(56);
+      out.writeShort(0x202);out.writeShort(4);out.writeInt(1);out.writeInt(thumb.length);
+      out.writeInt(0);out.write(thumb);out.write(body,2,body.length-2);
+      LocalLibrary.JpegHeader result=LocalLibrary.jpegHeader(new ByteArrayInputStream(bytes.toByteArray()));
+      assertNotNull(result);assertEquals(960,result.width);assertEquals(1374,result.height);
+      if(width==111)assertArrayEquals(thumb,result.thumbnail);else assertNull(result.thumbnail);
+    }
+    assertNull(LocalLibrary.jpegHeader(new ByteArrayInputStream(new byte[]{1,2,3,4})));
+  }
   @Test public void coldPreviewYieldsThenUsesPublishedOrientedBitmapWithoutOpeningAnArchive()throws Exception{
     Context context=RuntimeEnvironment.getApplication();
     LocalLibrary library=new LocalLibrary(context);
@@ -121,5 +147,75 @@ public class ReaderCoordinationTest {
       assertEquals(1,surface.stats().getInt("previewHits"));
       assertEquals(0,surface.stats().getInt("nativeBitmapDecodes"));
     }finally{pool.shutdownNow();surface.close();library.close();body.recycle();}
+  }
+
+  @Test public void filmstripPreviewIgnoresTinyExifThumbnailAndLegacyPoisonedCache()throws Exception{
+    byte[] body=jpeg(1920,2748),thumb=jpeg(111,160);
+    ByteArrayOutputStream combined=new ByteArrayOutputStream();
+    DataOutputStream out=new DataOutputStream(combined);
+    out.writeShort(0xffd8);out.writeShort(0xffe1);out.writeShort(2+6+56+thumb.length);
+    out.writeBytes("Exif");out.writeShort(0);
+    out.writeShort(0x4d4d);out.writeShort(42);out.writeInt(8);
+    out.writeShort(0);out.writeInt(14);
+    out.writeShort(3);
+    out.writeShort(0x103);out.writeShort(3);out.writeInt(1);out.writeShort(6);out.writeShort(0);
+    out.writeShort(0x201);out.writeShort(4);out.writeInt(1);out.writeInt(56);
+    out.writeShort(0x202);out.writeShort(4);out.writeInt(1);out.writeInt(thumb.length);
+    out.writeInt(0);out.write(thumb);out.write(body,2,body.length-2);
+
+    Context context=RuntimeEnvironment.getApplication();
+    LocalLibrary library=new LocalLibrary(context);
+    File jpegFile=Files.createTempFile("c108-preview",".jpg").toFile();
+    Files.write(jpegFile.toPath(),combined.toByteArray());
+    try{
+      DiskCache thumbnails=(DiskCache)field(library,"thumbnails");
+      thumbnails.put("c108",thumb);
+      Class<?> media=Class.forName(LocalLibrary.class.getName()+"$Media");
+      Constructor<?> item=media.getDeclaredConstructor(String.class,String.class,boolean.class,String.class);
+      item.setAccessible(true);
+      Object preview=item.newInstance("book.zip","002.jpg",true,"sig");
+      Field encodedFile=media.getDeclaredField("encodedFile");encodedFile.setAccessible(true);encodedFile.set(preview,jpegFile);
+      ((Map)field(library,"media")).put("c108",preview);
+
+      try(InputStream input=library.media("c108").getData()){
+        Bitmap decoded=BitmapFactory.decodeStream(input);
+        assertNotNull(decoded);
+        assertEquals(335,decoded.getWidth());
+        assertEquals(480,decoded.getHeight());
+        decoded.recycle();
+      }
+      assertNotNull(thumbnails.get("c108:p2"));
+    }finally{
+      library.close();
+      Files.deleteIfExists(jpegFile.toPath());
+    }
+  }
+
+  @Test public void nativeSeekPrioritizesBothImmediateAdjacentSpreads()throws Exception{
+    Context context=RuntimeEnvironment.getApplication();
+    LocalLibrary library=new LocalLibrary(context);
+    NativeReaderSurface surface=new NativeReaderSurface(context,library);
+    try{
+      surface.configure(new org.json.JSONObject().put("session",1).put("active",true).put("reading",true).put("memoryMb",100).put("concurrency",2));
+      surface.seek(new org.json.JSONObject().put("session",1).put("seek",1)
+          .put("focus",new org.json.JSONArray(Arrays.asList("p20")))
+          .put("keep",new org.json.JSONArray(Arrays.asList("p20","p21","p19","p22","p18"))));
+      Method nearLimit=NativeReaderSurface.class.getDeclaredMethod("nearRankLimit");nearLimit.setAccessible(true);
+      int singleLimit=(int)nearLimit.invoke(surface);
+      Map<String,Integer> singleRanks=(Map<String,Integer>)field(surface,"workingKeys");
+      assertEquals(3,singleLimit);
+      assertTrue(singleRanks.get("p21")<singleLimit);
+      assertTrue(singleRanks.get("p19")<singleLimit);
+      assertFalse(singleRanks.get("p22")<singleLimit);
+
+      surface.seek(new org.json.JSONObject().put("session",1).put("seek",2)
+          .put("focus",new org.json.JSONArray(Arrays.asList("p20","p21")))
+          .put("keep",new org.json.JSONArray(Arrays.asList("p20","p21","p22","p23","p18","p19","p24","p25"))));
+      int doubleLimit=(int)nearLimit.invoke(surface);
+      Map<String,Integer> doubleRanks=(Map<String,Integer>)field(surface,"workingKeys");
+      assertEquals(6,doubleLimit);
+      for(String key:Arrays.asList("p22","p23","p18","p19"))assertTrue(doubleRanks.get(key)<doubleLimit);
+      assertFalse(doubleRanks.get("p24")<doubleLimit);
+    }finally{surface.close();library.close();}
   }
 }

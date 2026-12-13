@@ -21,6 +21,18 @@ final class ReaderBitmapDecoder {
       check.run();bitmap.setDensity(Bitmap.DENSITY_NONE);bitmap.setHasMipMap(true);return bitmap;
     }catch(IOException|RuntimeException|OutOfMemoryError error){if(bitmap!=null)bitmap.recycle();throw error;}
   }
+  // The sampled body is still privately owned here. Scale before EXIF
+  // rotation, so even a rotated JPEG never needs two oversized bodies.
+  static Bitmap fit(Bitmap raw,int width,int height,Check check)throws IOException{
+    if(width>raw.getWidth()||height>raw.getHeight())return raw;
+    Bitmap result=null;
+    try{
+      check.run();
+      result=Bitmap.createScaledBitmap(raw,width,height,true);
+      result.setDensity(Bitmap.DENSITY_NONE);
+      return result;
+    }finally{if(result!=raw)raw.recycle();}
+  }
   // Encoded size alone misses highly compressed long pages. Native sampling
   // keeps the existing decode budget without scanning every pixel in Java.
   static boolean useNativeSampling(long encodedBytes,int width,int height){

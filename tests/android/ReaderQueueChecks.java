@@ -28,16 +28,20 @@ public final class ReaderQueueChecks {
     require(cancellations.get()==1,"Obsolete job lost its cancellation reply");queue.shutdownNow();
 
     ReaderDecodeGate gate=new ReaderDecodeGate();ReaderDecodeGate.Permit background=gate.enter(()->true,()->{});
-    AtomicBoolean speculative=new AtomicBoolean(true),enteredSecond=new AtomicBoolean();CountDownLatch second=new CountDownLatch(1);
-    Thread waiting=new Thread(()->{try(ReaderDecodeGate.Permit p=gate.enter(speculative::get,()->{})){enteredSecond.set(true);second.countDown();}catch(IOException e){throw new RuntimeException(e);}});waiting.start();
-    require(!second.await(40,TimeUnit.MILLISECONDS),"Two speculative encoded reads ran together");
-    try(ReaderDecodeGate.Permit foreground=gate.enter(()->false,()->{})){
-      require(!enteredSecond.get(),"Speculation consumed the reserved foreground lane");
-    }
-    speculative.set(false);await(second);waiting.join();
+    ReaderDecodeGate.Permit second=gate.enter(()->true,()->{});
+    AtomicBoolean speculative=new AtomicBoolean(true);
+    CountDownLatch blocked=new CountDownLatch(1),promoted=new CountDownLatch(1);
+    Thread waiting=new Thread(()->{
+      try(ReaderDecodeGate.Permit p=gate.enter(speculative::get,blocked::countDown)){promoted.countDown();}
+      catch(IOException e){throw new RuntimeException(e);}
+    });
+    waiting.start();await(blocked);
+    require(!promoted.await(40,TimeUnit.MILLISECONDS),"Exceeded two decode lanes");
+    speculative.set(false);second.close();await(promoted);waiting.join();
+    ReaderDecodeGate.Permit occupied=gate.enter(()->true,()->{});
     AtomicBoolean cancelled=new AtomicBoolean();CountDownLatch stopped=new CountDownLatch(1);
     Thread abandoned=new Thread(()->{try(ReaderDecodeGate.Permit p=gate.enter(()->true,()->{if(cancelled.get())throw new IOException("cancelled");})){throw new AssertionError("Cancelled decode entered");}catch(IOException expected){stopped.countDown();}});abandoned.start();
-    cancelled.set(true);await(stopped);background.close();abandoned.join();
+    cancelled.set(true);await(stopped);occupied.close();background.close();abandoned.join();
     try(ReaderDecodeGate.Permit p=gate.enter(()->false,()->{})){}
     ReaderDecodeGate expanded=new ReaderDecodeGate();expanded.setConcurrency(4);
     ReaderDecodeGate.Permit firstBackground=expanded.enter(()->true,()->{});
@@ -47,13 +51,12 @@ public final class ReaderQueueChecks {
     Thread fourth=new Thread(()->{try(ReaderDecodeGate.Permit p=expanded.enter(()->true,()->{})){fourthBackground.countDown();}catch(IOException error){throw new RuntimeException(error);}});
     fourth.start();
     try {
-      require(!fourthBackground.await(40,TimeUnit.MILLISECONDS),"Speculation filled the fourth decode lane");
+      await(fourthBackground);fourth.join();
       try(ReaderDecodeGate.Permit visible=expanded.enter(()->false,()->{})){
-        require(fourthBackground.getCount()==1,"Visible content lost its reserved lane");
+        require(expanded.concurrency()==4,"Unexpected decode capacity");
       }
-      firstBackground.close();await(fourthBackground);fourth.join();
     } finally {firstBackground.close();secondBackground.close();thirdBackground.close();fourth.interrupt();fourth.join();}
     expanded.setConcurrency(2);require(expanded.concurrency()==2,"Decode capacity did not shrink");
-    System.out.println("reader-queue-priority, cancellation, promotion and reserved decode lane passed");
+    System.out.println("reader-queue-priority, cancellation, promotion and idle decode lanes passed");
   }
 }

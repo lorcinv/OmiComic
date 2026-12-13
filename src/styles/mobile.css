@@ -495,11 +495,10 @@ html[data-platform="android"] .root-delete-dialog { width:100%; max-width:560px;
 .reader-layout.is-mobile-reader .reader-footer.is-rtl .mobile-reader-total { order:-1; }
 .reader-layout.is-mobile-reader .reader-footer.is-rtl .mobile-reader-current { order:1; }
 .reader-layout.is-mobile-reader .reader-footer.is-rtl .mobile-reader-play { order:2; }
-.mobile-reader-previews { position:absolute; z-index:10; inset:auto 0 62px; padding:6px 0; background:color-mix(in srgb,var(--面板色) 50%,transparent); backdrop-filter:none; }
+.mobile-reader-previews { position:absolute; z-index:10; inset:auto 0 62px; padding:6px 0; background:color-mix(in srgb,var(--面板色) 60%,transparent); backdrop-filter:none; }
 .reader-layout:not(.is-mobile-reader) .mobile-reader-previews {
   bottom:var(--reader-footer-preview-offset,58px);
   border-top:0;
-  background:color-mix(in srgb,var(--面板色) 50%,transparent);
   backdrop-filter:none;
   user-select:none;
 }
@@ -510,9 +509,9 @@ html[data-platform="android"] .root-delete-dialog { width:100%; max-width:560px;
 .mobile-filmstrip-page .resource-detail-thumbnail { position:relative; width:100%; padding:2px; border-radius:7px; min-width:0; transform:none; box-shadow:none; transition:none; animation:none; -webkit-tap-highlight-color:transparent; }
 .mobile-filmstrip-page .resource-detail-thumbnail:hover,.mobile-filmstrip-page .resource-detail-thumbnail:active,.mobile-filmstrip-page .resource-detail-thumbnail:focus { transform:none; border-color:transparent; background:transparent; box-shadow:none; outline:none; }
 .mobile-filmstrip-page .resource-detail-thumbnail-image { width:100%; aspect-ratio:2/3; height:auto; }
-.mobile-filmstrip-page .resource-detail-thumbnail-caption { display:block; padding:4px 0; text-align:center; }
+.mobile-filmstrip-page .resource-detail-thumbnail-caption { display:block; width:100%; padding:4px 0; text-align:center; }
 .mobile-filmstrip-page .resource-detail-thumbnail-caption > span { display:none; }
-.mobile-filmstrip-page .resource-detail-thumbnail-caption strong { font-size:calc(12px * var(--desktop-font-scale, 1)); }
+.mobile-filmstrip-page .resource-detail-thumbnail-caption strong { color:var(--主文字); font-size:calc(12px * var(--desktop-font-scale, 1)); }
 .mobile-filmstrip-page .resource-detail-thumbnail.is-selected { border-color:transparent; background:var(--强调浅色); box-shadow:none; }
 .mobile-filmstrip-page .resource-detail-thumbnail.is-selected::after { content:''; position:absolute; inset:0; z-index:1; border:2px solid var(--强调色); border-radius:inherit; pointer-events:none; }
 

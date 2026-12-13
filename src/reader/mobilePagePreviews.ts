@@ -1,3 +1,4 @@
+import { isAndroid } from '../platform';
 import type { 阅读页面项 } from '../types';
 
 type DecodedPreview = { url: string; image: HTMLImageElement };
@@ -11,7 +12,7 @@ type CachedPreview = DecodedPreview & { sourcePath: string; expires: number; byt
 const tasks = new Map<string, Task>();
 const running = new Set<Task>();
 const cache = new Map<string, CachedPreview>();
-const maxConcurrent = 2, maxCacheBytes = 8 * 1024 * 1024, cacheLifetime = 60_000;
+const maxCacheBytes = 8 * 1024 * 1024, cacheLifetime = 60_000;
 let order = 0, cacheBytes = 0, scheduled = false;
 const cancelled = () => new DOMException('Preview cancelled', 'AbortError');
 const keyFor = (page: 阅读页面项) => JSON.stringify([page.sourcePath, page.archiveInnerPath, page.virtualPath, page.type, page.modifiedAt, page.pageId]);
@@ -95,7 +96,7 @@ function schedule(): void {
       const next = [...tasks.values()].filter(task => !task.controller && task.users.size)
         .sort((a, b) => priorityOf(a) - priorityOf(b) || a.order - b.order)[0];
       if (!next) return;
-      if (running.size >= maxConcurrent) {
+      if (running.size >= (isAndroid() ? 3 : 2)) {
         const obsolete = [...running].sort((a, b) => priorityOf(b) - priorityOf(a))[0];
         // A newly selected page must not wait behind two old/off-centre reads.
         // Subscribers are retained: the displaced neighbour can resume later.

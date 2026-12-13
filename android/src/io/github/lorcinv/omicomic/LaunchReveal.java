@@ -9,6 +9,7 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.PixelCopy;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewAnimationUtils;
 import android.view.ViewTreeObserver;
@@ -134,7 +135,45 @@ final class LaunchReveal extends FrameLayout {
   boolean isFinished() { return finished; }
   float progress() { return finished ? -1f : running ? easing.getInterpolation(Math.min(1f, (SystemClock.uptimeMillis()-started)/(float)DURATION)) : 0f; }
 
-  @Override public boolean onInterceptTouchEvent(android.view.MotionEvent event) {
-    return !finished || super.onInterceptTouchEvent(event);
+  private NativeReaderSurface swipeSurface;
+  void setSwipeSurface(NativeReaderSurface surface) { swipeSurface = surface; }
+
+  @Override public void requestDisallowInterceptTouchEvent(boolean disallow) {
+    // WebView can claim the stream on DOWN before the axis is known. Only
+    // keep observing a candidate inside the reader's explicitly safe area.
+    if (disallow && swipeSurface != null && swipeSurface.trackingSwipe()) return;
+    super.requestDisallowInterceptTouchEvent(disallow);
+  }
+
+  private boolean returningPinch;
+  @Override public boolean dispatchTouchEvent(MotionEvent event) {
+    // Interception already sent CANCEL to WebView. Restart the first pointer
+    // at its current position before delivering the real second pointer.
+    if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && swipeSurface != null
+        && swipeSurface.draggingPanorama()) {
+      swipeSurface.onSwipeTouchEvent(event);
+      int first = event.getActionIndex() == 0 ? 1 : 0;
+      MotionEvent.PointerProperties properties = new MotionEvent.PointerProperties();
+      MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
+      event.getPointerProperties(first, properties);
+      event.getPointerCoords(first, coords);
+      MotionEvent down = MotionEvent.obtain(event.getDownTime(), event.getEventTime(), MotionEvent.ACTION_DOWN, 1,
+          new MotionEvent.PointerProperties[]{properties}, new MotionEvent.PointerCoords[]{coords},
+          event.getMetaState(), event.getButtonState(), event.getXPrecision(), event.getYPrecision(),
+          event.getDeviceId(), event.getEdgeFlags(), event.getSource(), event.getFlags());
+      returningPinch = true;
+      try { super.dispatchTouchEvent(down); }
+      finally { returningPinch = false; down.recycle(); }
+    }
+    return super.dispatchTouchEvent(event);
+  }
+
+  @Override public boolean onTouchEvent(MotionEvent event) {
+    return !finished || (swipeSurface != null && swipeSurface.onSwipeTouchEvent(event)) || super.onTouchEvent(event);
+  }
+
+  @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+    if (returningPinch) return false;
+    return !finished || (swipeSurface != null && swipeSurface.onInterceptSwipeTouch(event)) || super.onInterceptTouchEvent(event);
   }
 }

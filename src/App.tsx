@@ -206,7 +206,7 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
         }
         return;
       }
-      window.omicomic.minimizeWindow();
+      if (window.dispatchEvent(new Event('omi-home-back', { cancelable: true }))) window.omicomic.minimizeWindow();
     };
     window.addEventListener("omi-back",back);
     return () => window.removeEventListener("omi-back",back);
@@ -406,6 +406,20 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
     设置当前页面("阅读器");
   }
 
+  function nativeWarmupSpec(资源: 阅读资源结果, 起始页: number) {
+    const first = 资源.pages[起始页];
+    if (!hasAndroidRenderer() || !first || /\.gif$/i.test(first.name) || 资源.sourceType === 'pdf' || 资源.sourceType === 'epub' || 资源.sourceType === 'mobi' || !资源.readerInit) {
+      return null;
+    }
+    const view = 资源.readerInit.progress?.readerViewState, settings = 资源.readerInit.settings;
+    const panorama = view?.panorama ?? settings?.readerDefaultPanorama;
+    const fitAxis = panorama ? ((view?.flow ?? settings?.readerDefaultFlow) === 'vertical' ? 'width' : 'height') : undefined;
+    const contain = !panorama && (view?.fitMode ?? settings?.readerDefaultFitMode) === 'fit-window';
+    const doublePair = !panorama && (view?.pageMode ?? settings?.readerPageMode) === 'double'
+      && !(起始页 === 0 && ((view && 'doublePageFirstSingle' in view ? view.doublePageFirstSingle : undefined) ?? settings?.doublePageFirstSingle));
+    return { first, fitAxis, contain, doublePair, memoryMb: settings?.readerMemoryCacheSizeMb };
+  }
+
   async function 打开阅读器页面(
     资源: 阅读资源结果,
     起始页: number,
@@ -416,10 +430,10 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
     const openingTicket=mobile?beginReaderOpening(资源.sourcePath):undefined;
     const request = ++阅读打开请求.current;
     等待阅读画面.current?.finish(false);
-    const first=资源.pages[起始页];
-    if(hasAndroidRenderer()&&first&&!/\.gif$/i.test(first.name)&&资源.sourceType!=='pdf'&&(资源.sourceType!=='epub' && 资源.sourceType!=='mobi')){
+    const warmedSpec = nativeWarmupSpec(资源, 起始页);
+    if (warmedSpec) {
       // Start native decoding alongside module/settings preparation, not afterwards.
-      void androidCall('readerPrepare',{sourcePath:first.sourcePath,archiveInnerPath:first.archiveInnerPath,type:first.type,width:Math.round(innerWidth*devicePixelRatio),height:Math.round(innerHeight*devicePixelRatio)}).catch(()=>undefined);
+      void androidCall('readerPrepare',{fitAxis:warmedSpec.fitAxis,contain:warmedSpec.contain,memoryMb:warmedSpec.memoryMb,sourcePath:warmedSpec.first.sourcePath,archiveInnerPath:warmedSpec.first.archiveInnerPath,type:warmedSpec.first.type,width:Math.round(innerWidth*devicePixelRatio/(warmedSpec.doublePair?2:1)),height:Math.round(innerHeight*devicePixelRatio)}).catch(()=>undefined);
     }
     try {
       await Promise.all([加载阅读器(), flushReaderAutoRead()]);
@@ -437,6 +451,12 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
       return;
     }
     if (!应用已挂载.current || request !== 阅读打开请求.current || !readerOpeningCurrent(openingTicket)) {if(mobile)cancelReaderOpening(资源.sourcePath,openingTicket);return;}
+    const nextSpec = nativeWarmupSpec(资源, 起始页);
+    if (nextSpec && (!warmedSpec || warmedSpec.fitAxis !== nextSpec.fitAxis || warmedSpec.contain !== nextSpec.contain || warmedSpec.doublePair !== nextSpec.doublePair)) {
+      // Warm the same level the reader will request. An oversized first
+      // body would otherwise set the budget estimate for the whole strip.
+      void androidCall('readerPrepare',{fitAxis:nextSpec.fitAxis,contain:nextSpec.contain,memoryMb:nextSpec.memoryMb,sourcePath:nextSpec.first.sourcePath,archiveInnerPath:nextSpec.first.archiveInnerPath,type:nextSpec.first.type,width:Math.round(innerWidth*devicePixelRatio/(nextSpec.doublePair?2:1)),height:Math.round(innerHeight*devicePixelRatio)}).catch(()=>undefined);
+    }
     const 准备后显示 = mobile || 当前页面 !== '阅读器';
     if (准备后显示) {
       // Keep the outgoing screen until the actual fitted first frame is ready.
