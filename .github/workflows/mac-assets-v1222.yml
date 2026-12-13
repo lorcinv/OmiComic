@@ -9,44 +9,8 @@ concurrency:
   group: omicomic-mac-v1.2.22-publish
   cancel-in-progress: false
 jobs:
-  inspect-intel:
-    if: github.repository == 'lorcinv/OmiComic'
-    runs-on: macos-15-intel
-    timeout-minutes: 18
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: lorcinv/OmiComic
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: c7efb8019e67692aef8103c5c17d88fd328b4b6b
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci
-      - name: Check the exact original Intel package with a longer decode observation
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh run download 49139814184 -n OmiComic-mac-x64 -D original
-          zip=$(find original -name 'OmiComic-1.2.22-mac-x64.zip' -type f)
-          test -f "$zip"
-          ditto -x -k "$zip" unpacked
-          test -x unpacked/OmiComic.app/Contents/MacOS/OmiComic
-          node <<'NODE'
-          const fs = require('node:fs');
-          const p = 'tests/large-animation.electron.cjs';
-          const s = fs.readFileSync(p, 'utf8');
-          const original = 'await expect.poll(()=>current.evaluate(i=>i.complete&&i.naturalWidth>0)).toBeTruthy();';
-          const replacement = 'const decodeStarted=Date.now(); await expect.poll(()=>current.evaluate(i=>i.complete&&i.naturalWidth>0),{timeout:20000}).toBeTruthy(); t.diagnostic("Image readiness wait: "+(Date.now()-decodeStarted)+" ms");';
-          if (s.split(original).length!==2) throw Error('Expected exactly one original readiness check');
-          fs.writeFileSync(p,s.replace(original,replacement));
-          NODE
-          OMICOMIC_PACKAGED_EXE="$PWD/unpacked/OmiComic.app/Contents/MacOS/OmiComic" node --test --test-name-pattern='^large epub webp plays and returns$' tests/large-animation.electron.cjs
   publish:
-    needs: inspect-intel
-    if: always() && !cancelled() && github.repository == 'lorcinv/OmiComic'
+    if: github.repository == 'lorcinv/OmiComic'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -63,15 +27,17 @@ jobs:
           test "$(gh api repos/lorcinv/OmiComic/releases/tags/v1.2.22 --jq .id)" = 480622895
           test "$(gh run view "$BUILD_ID" --json headSha --jq .headSha)" = "$SOURCE_SHA"
           gh api "repos/lorcinv/OmiComic/actions/runs/$BUILD_ID/jobs" --jq '.jobs[] | select(.name | endswith("arm64)")) | .conclusion' | grep -Fx success
-      - name: Verify and append only the two Mac assets
+      - name: Verify and append only the Apple Silicon asset
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p payload
           arches=(arm64)
-          if test "${{ needs.inspect-intel.result }}" = success; then arches+=(x64); fi
           for arch in "${arches[@]}"; do
-            gh run download "$BUILD_ID" -n "OmiComic-mac-$arch" -D "stage/$arch"
+            mkdir -p "stage/$arch"
+            curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 3 --max-time 120 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$GH_REPO/actions/artifacts/16687795356/zip" -o artifact.zip
+            echo 'd3a92248c442cde845a1838da5c4e63790483e60766cae5e5c99f97122732ce1  artifact.zip' | sha256sum --check
+            unzip -q artifact.zip -d "stage/$arch"
             name="OmiComic-1.2.22-mac-$arch.zip"
             mapfile -t found < <(find "stage/$arch" -type f -name "$name")
             test "${#found[@]}" = 1
