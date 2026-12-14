@@ -1,0 +1,138 @@
+name: Append tested Mac packages to OmiComic v1.2.23
+on:
+  push:
+    branches: ['codex/mac-assets-v1.2.23']
+    paths: ['.github/workflows/mac-assets-v1223.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: omicomic-mac-v1.2.23-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'lorcinv/OmiComic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 95
+    steps:
+      - name: Verify tagged build, ZIPs and Mac test results, then append assets and the two links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: lorcinv/OmiComic
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import hashlib, json, plistlib, re, shutil, struct, subprocess, time, zipfile
+          from pathlib import Path
+          def api(endpoint, *args):
+              return json.loads(subprocess.check_output(['gh','api','repos/lorcinv/OmiComic/'+endpoint,*args]))
+          def sha(path):
+              with path.open('rb') as file:
+                  return hashlib.file_digest(file, 'sha256').hexdigest()
+          tag = 'v1.2.23'
+          rid = 482028944
+          build = 49355452385
+          commit = '93952d974ca90341c03b2b81e442b8cafeb0346d'
+          # Bounded wait for the two native builders; never publish a partial or failing build.
+          for i in range(140):
+              suite = api('actions/runs/'+str(build))
+              assert suite['head_sha'] == commit and suite['head_branch'] == 'codex/apple-test-v1.2.23'
+              if suite['status'] == 'completed':
+                  break
+              if i % 10 == 0:
+                  print('Waiting for native Mac builders:',suite['status'], flush=True)
+              time.sleep(30)
+          assert suite['head_sha'] == commit and suite['head_branch'] == 'codex/apple-test-v1.2.23'
+          assert suite['path'] == '.github/workflows/apple-test.yml'
+          assert suite['status'] == 'completed' and suite['conclusion'] == 'success'
+          jobs = api('actions/runs/'+str(build)+'/jobs')['jobs']
+          assert len(jobs) == 2 and all(j['conclusion'] == 'success' for j in jobs)
+          assert all(any(s['name'] == 'Exercise packaged native reader' and s['conclusion']=='success' for s in j['steps']) for j in jobs)
+          assert {j['id'] for j in jobs} == {151887901429,151887901861}
+          expected={}
+          artifacts=api('actions/runs/'+str(build)+'/artifacts')['artifacts']
+          for arch,cpu in [('arm64',0x0100000C), ('x64',0x01000007)]:
+              matches=[a for a in artifacts if a['name']=='OmiComic-mac-'+arch and not a['expired']]
+              assert len(matches)==1
+              a=matches[0]
+              assert re.fullmatch('sha256:[0-9a-f]{64}',a['digest'])
+              expected[arch]=(a['id'],a['digest'][7:],cpu)
+          fixed_assets = {
+              'OmiComic-1.2.23-android.apk': (880861076, '5ce5749769d64ba42563ed3bb030570e27e545939b6ecab2e8f616164db9e34d'),
+              'OmiComic-1.2.23-source.zip': (880860728, 'a6c75933001a30eab92e8016b31003083b22ea60d6b14b969280d78597f6e6c9'),
+              'OmiComic-Portable-1.2.23-x64.zip': (880862727, '4c7ef3584abfcba8a136ef8bec7bdcb1b9b2eac74f3831ebed8e8f5859f2079d'),
+              'OmiComic-Setup-1.2.23-x64.exe': (880861962, '0b37bfce789636752a526054957062d078cfb9f1ac80fa75dcd89818701ba686'),
+              'SHA256SUMS.txt': (880860629, '6880576cdc1e45de35246deccece63629a21db1066e63cd73f06f90e8e39dc4e')
+          }
+          def current():
+              assert api('commits/'+tag)['sha']==commit
+              r=api('releases/tags/'+tag)
+              assert r['id']==rid and r['tag_name']==tag and not r['draft'] and not r['prerelease']
+              items={a['name']:a for a in r['assets']}
+              for n,(i,h) in fixed_assets.items():
+                  assert (items[n]['id'], items[n]['digest']) == (i,'sha256:'+h)
+              return r,items
+          initial,_=current()
+          base='https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/'
+          old = r'^macOS 1\.2\.23 将在后续补充，当前 macOS 最新版仍为 \[v1\.2\.22\]\((?:https://github\.com/lorcinv/OmiComic)?/releases/tag/v1\.2\.22\)。(\r?)$'
+          replacement = 'macOS 1.2.23：[Apple 芯片（arm64）](' + base + 'OmiComic-1.2.23-mac-arm64.zip) · [Intel 芯片（x64）](' + base + 'OmiComic-1.2.23-mac-x64.zip)'
+          body,count=re.subn(old,lambda m:replacement+m[1],initial['body'],flags=re.M)
+          assert count==1 or (count==0 and replacement in body)
+          payload={}
+          for arch,(aid,digest,cpu) in expected.items():
+              artifact=api('actions/artifacts/'+str(aid))
+              assert (artifact['name'],artifact['digest']) == ('OmiComic-mac-'+arch,'sha256:'+digest)
+              assert artifact['workflow_run']['id']==build and artifact['workflow_run']['head_sha']==commit
+              archive=Path(arch+'.zip')
+              with archive.open('wb') as out:
+                  subprocess.run(['gh','api','repos/lorcinv/OmiComic/actions/artifacts/'+str(aid)+'/zip'],stdout=out,check=True)
+              assert sha(archive)==digest
+              name='OmiComic-1.2.23-mac-'+arch+'.zip'
+              path=Path(name)
+              with zipfile.ZipFile(archive) as z:
+                  hits=[x for x in z.namelist() if x.split('/')[-1]==name]
+                  assert len(hits)==1
+                  with z.open(hits[0]) as data,path.open('wb') as out:
+                      shutil.copyfileobj(data,out)
+                  rows=[x for x in z.namelist() if x.endswith('apple-desktop/result.json')]
+                  assert len(rows)==1
+                  stats=json.loads(z.read(rows[0]))
+                  assert stats['info']['platform']=='darwin' and stats['info']['arch']==arch and stats['info']['version']=='1.2.23'
+                  assert stats['archives']==4 and stats['pdf'] and stats['reopened'] and len(stats['animations'])==12
+              with zipfile.ZipFile(path) as z:
+                  assert z.testzip() is None
+                  root='OmiComic.app/Contents/'
+                  assert plistlib.loads(z.read(root+'Info.plist'))['CFBundleShortVersionString']=='1.2.23'
+                  assert root+'Resources/7zip/7zz' in z.namelist()
+                  exe=root+'MacOS/OmiComic'
+                  assert z.getinfo(exe).external_attr>>16 & 0o111
+                  with z.open(exe) as f:
+                      assert struct.unpack('<II',f.read(8))==(0xfeedfacf,cpu)
+              payload[name]=('sha256:'+sha(path),path.stat().st_size)
+              print('Checked',name,*payload[name],flush=True)
+          snapshot,items=current()
+          assert snapshot['body']==initial['body']
+          for name,(digest,size) in payload.items():
+              if name in items:
+                  assert items[name]['digest']==digest and items[name]['size']==size
+          for name in payload:
+              if name not in items:
+                  subprocess.run(['gh','release','upload',tag,name],check=True)
+          def verify():
+              release,assets=current()
+              for name,(digest,size) in payload.items():
+                  a=assets[name]
+                  assert (a['digest'],a['size'],a['state'],a['browser_download_url'])==(digest,size,'uploaded',base+name)
+              return release
+          before=verify()
+          assert before['body']==initial['body']
+          if count==1:
+              Path('patch.json').write_text(json.dumps({'body':body},ensure_ascii=False))
+              api('releases/'+str(rid),'--method','PATCH','--input','patch.json')
+          after=verify()
+          assert after['body']==body
+          assert all(before[k]==after[k] for k in ['name','tag_name','target_commitish','published_at','draft','prerelease','id'])
+          print('Both Mac ZIPs and release links verified. Original five asset IDs and digests unchanged.')
+          PY
