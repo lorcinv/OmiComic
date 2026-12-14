@@ -76,7 +76,17 @@ export default function MobileSettings({ settings, onSaved, onClose, bookSetting
         <p className="settings-hint">{t("默认保留关键词中的空格。开启后，空格分隔的条件必须同时满足。")}</p>
         <p className="settings-hint">{t("逗号分隔条件；| 表示满足任一条件。此设置也控制多个标签的筛选关系。")}</p>
         {select('mobilePageSize',t("每页数量"),[50,100,150,200,500].map(n=>({value:n,label:String(n)})),50)}
-        {select('sortMode',t("资源库默认排序"),[{value:'name-asc',label:'名称升序'},{value:'name-desc',label:'名称降序'},{value:'time-desc',label:'最新修改'},{value:'time-asc',label:'最早修改'},{value:'type',label:'资源类型'}])}
+        {select('sortMode',t("资源库默认排序"),[
+          {value:'name-asc',label:'名称升序'},
+          {value:'name-desc',label:'名称降序'},
+          {value:'time-desc',label:'最新修改'},
+          {value:'time-asc',label:'最早修改'},
+          {value:'type-asc',label:'类型升序'},
+          {value:'type-desc',label:'类型降序'},
+          {value:'progress-asc',label:'已读进度升序'},
+          {value:'progress-desc',label:'已读进度降序'},
+        ])}
+        {select('readCompleteThreshold',t("已读判定进度"),[80,85,90,95,100].map(n=>({value:n,label:`${n}%`})),100)}
         {toggle('folderFirst',t("文件夹优先"))}{toggle('hideBookshelfItemsInLibrary',t("资源库隐藏已加入书架的资源"))}
         {select('recentOpenedLimit',t("最近阅读记录上限"),[50,100,150,200].map(n=>({value:n,label:String(n)})))}
       </>}

@@ -9,6 +9,7 @@ import { backupFilename, createDataBackup, parseDataBackup, mergeBackup, autoMat
 import { mobileTypography } from '../../electron/shared/desktopTypography';
 import { normalizeThemePreferences } from '../../electron/shared/colorTheme';
 import { normalizeStartupPage } from '../../electron/shared/startupPage';
+import { normalizeReadCompleteThreshold } from '../library/readProgress';
 import { compareDirectoryNames } from '../library/directoryOrder';
 import { firstComicArchivePage, type ComicArchivePage } from '../../electron/shared/comicPageSort';
 
@@ -29,7 +30,7 @@ const defaults: AppSettings = {
   mobileLibraryLayout: "grid", mobileGridColumns: 2, mobileListCoverSize: 82, readerVolumeKeys: false, readerVolumeKeysReversed: false, mobilePanoramaTapPaging:false,
   colorTheme: "mist", followSystemTheme: false, dayColorTheme: "mist", cardSize: "medium", cardScale: 100, detailThumbnailScale: 100,
   pageSize: 50, sortMode: "name-asc", sortDirection: "asc", folderFirst: true,
-  hideBookshelfItemsInLibrary: true, showProgressBar: true, showProgressText: true,
+  hideBookshelfItemsInLibrary: true, readCompleteThreshold: 100, showProgressBar: true, showProgressText: true,
   progressTextMode: "page", progressBarThickness: "normal", readerDefaultFitMode: "fit-window",
   readerPageMode: "single", readerDefaultFlow: "horizontal", readerDefaultPanorama: false,
   readerDefaultImmersive: false, doublePageFirstSingle: true, doublePageDirection: "left-to-right",
@@ -83,6 +84,12 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
   else delete data.settings.startupPage;
   if (![50,100,150,200,500].includes(Number(data.settings.pageSize))) data.settings.pageSize = 50;
   data.settings.searchSplitSpaces = data.settings.searchSplitSpaces === true;
+  {
+    const validSorts = new Set(["name-asc", "name-desc", "time-asc", "time-desc", "type-asc", "type-desc", "progress-asc", "progress-desc"]);
+    const rawSort = String(data.settings.sortMode) === "type" ? "type-asc" : String(data.settings.sortMode);
+    data.settings.sortMode = (validSorts.has(rawSort) ? rawSort : "name-asc") as AppSettings['sortMode'];
+    data.settings.readCompleteThreshold = normalizeReadCompleteThreshold(data.settings.readCompleteThreshold);
+  }
   // Preserve existing direct-file references when upgrading to history-only storage.
   for (const item of data.temporaryOpened) {
     if (!data.recentOpened.some(recent => recent.resourceKey === item.resourceKey)
@@ -185,6 +192,10 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     getReaderInit: resourceKey => read(() => ({ settings: data.settings, progress: data.readingProgress[resourceKey] ?? null })),
     updateSettings: input => write(d => {
       const settings = {...d.settings,...input,...normalizeThemePreferences({...d.settings,...input}),...mobileTypography({...d.settings,...input})};
+      const validSorts = new Set(["name-asc", "name-desc", "time-asc", "time-desc", "type-asc", "type-desc", "progress-asc", "progress-desc"]);
+      const rawSort = String(settings.sortMode) === "type" ? "type-asc" : String(settings.sortMode);
+      settings.sortMode = (validSorts.has(rawSort) ? rawSort : "name-asc") as AppSettings['sortMode'];
+      settings.readCompleteThreshold = normalizeReadCompleteThreshold(settings.readCompleteThreshold);
       settings.mobilePreviewWidth = normalizeMobilePreviewWidth(settings.mobilePreviewWidth);
       settings.desktopPreviewWidth = normalizeDesktopPreviewWidth(settings.desktopPreviewWidth);
       settings.readerVolumePanoramaPages = normalizePanoramaPageStep(settings.readerVolumePanoramaPages);
@@ -230,6 +241,24 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
       d.resourceMeta[input.resourceKey]=next;
       const favorite=d.favorites.find(item=>item.resourceKey===input.resourceKey);if(favorite)Object.assign(favorite,{note:next.note,tags:next.tags,updatedAt:next.updatedAt});
       return next;
+    }),
+    batchAddResourceTags: (inputs, addedTags) => write(d => {
+      const normalized = tags(addedTags);
+      if (!normalized.length || !inputs.length) return [];
+      const now = Date.now();
+      const seen = new Set<string>();
+      const updated = [];
+      for (const input of inputs) {
+        if (seen.has(input.resourceKey)) continue;
+        seen.add(input.resourceKey);
+        const old = d.resourceMeta[input.resourceKey] ?? d.favorites.find(item => item.resourceKey === input.resourceKey);
+        const next = { ...input, note: old?.note ?? "", tags: tags([...(old?.tags ?? []), ...normalized]), updatedAt: now };
+        d.resourceMeta[input.resourceKey] = next;
+        const favorite = d.favorites.find(item => item.resourceKey === input.resourceKey);
+        if (favorite) Object.assign(favorite, { note: next.note, tags: next.tags, updatedAt: now });
+        updated.push(next);
+      }
+      return updated;
     }),
     updateTagOrder: input => write(d=>(d.tagOrder=tags(input))),
     deleteTags: input => write(d=>{for(const i of [...d.favorites,...d.bookmarks,...Object.values(d.resourceMeta),...d.virtualFolders]) i.tags=(i.tags??[]).filter(t=>!input.includes(t));d.tagOrder=d.tagOrder.filter(t=>!input.includes(t));return d;}),

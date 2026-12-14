@@ -2,13 +2,14 @@
 
 # 版本记录
 
-Windows 和 Android 最新版为 **1.2.22**，macOS 最新版为 **1.2.21**。 [本次更新](v1.2.22.md)
+Windows 和 Android 最新版为 **1.2.23**，macOS 最新版为 **1.2.22**。 [本次更新](v1.2.23.md)
 
-[查看 Windows / Android 版](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.22) · [查看 macOS 版](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.21)
+[查看 Windows / Android 版](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.23) · [查看 macOS 版](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.22)
 
 | 版本 | 平台 | 发行页 |
 | --- | --- | --- |
-| v1.2.22 | Windows x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.22) |
+| v1.2.23 | Windows x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.23) |
+| v1.2.22 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.22) |
 | v1.2.21 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.21) |
 | v1.2.20 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.20) |
 | v1.2.19 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.19) |

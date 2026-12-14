@@ -11,20 +11,42 @@ export function canPairPages(first: PageSize | undefined, second: PageSize | und
   return (first.width / first.height + second.width / second.height) * viewport.height <= viewport.width + 0.5;
 }
 
-export function fitPage(size: PageSize, viewport: PageSize, mode: 阅读器缩放模式): PageSize {
+export function rotatedBoundingSize(size: PageSize, rotation = 0): PageSize {
+  if (Math.abs(rotation) <= 0.001) return size;
+  const rad = (Math.abs(rotation) * Math.PI) / 180;
+  const c = Math.abs(Math.cos(rad));
+  const s = Math.abs(Math.sin(rad));
+  return {
+    width: size.width * c + size.height * s,
+    height: size.width * s + size.height * c,
+  };
+}
+
+export function fitPage(size: PageSize, viewport: PageSize, mode: 阅读器缩放模式, rotation = 0): PageSize {
   if (mode === "original" || viewport.width <= 0 || viewport.height <= 0) return size;
+  const target = rotatedBoundingSize(size, rotation);
   const scale = mode === "fit-width"
-    ? viewport.width / size.width
+    ? viewport.width / target.width
     : mode === "fit-height"
-      ? viewport.height / size.height
-      : Math.min(viewport.width / size.width, viewport.height / size.height);
+      ? viewport.height / target.height
+      : Math.min(viewport.width / target.width, viewport.height / target.height);
   return { width: size.width * scale, height: size.height * scale };
 }
 
-export function fitSpread(pages: PageSize[], viewport: PageSize, mode: 阅读器缩放模式): PageSize[] {
-  if (pages.length < 2 || mode === "original" || viewport.width <= 0 || viewport.height <= 0) return pages.map(size => fitPage(size, viewport, mode));
-  const widthFitHeight = viewport.width / pages.reduce((sum, size) => sum + size.width / size.height, 0);
-  const height = mode === "fit-width" ? widthFitHeight : mode === "fit-height" ? viewport.height : Math.min(viewport.height, widthFitHeight);
+export function fitSpread(pages: PageSize[], viewport: PageSize, mode: 阅读器缩放模式, rotation = 0): PageSize[] {
+  if (pages.length < 2 || mode === "original" || viewport.width <= 0 || viewport.height <= 0) return pages.map(size => fitPage(size, viewport, mode, rotation));
+  const aspectSum = pages.reduce((sum, size) => sum + size.width / size.height, 0);
+  if (Math.abs(rotation) <= 0.001) {
+    const widthFitHeight = viewport.width / aspectSum;
+    const height = mode === "fit-width" ? widthFitHeight : mode === "fit-height" ? viewport.height : Math.min(viewport.height, widthFitHeight);
+    return pages.map(size => ({ width: height * size.width / size.height, height }));
+  }
+  const target = rotatedBoundingSize({ width: aspectSum, height: 1 }, rotation);
+  const height = mode === "fit-width"
+    ? viewport.width / target.width
+    : mode === "fit-height"
+      ? viewport.height / target.height
+      : Math.min(viewport.width / target.width, viewport.height / target.height);
   return pages.map(size => ({ width: height * size.width / size.height, height }));
 }
 

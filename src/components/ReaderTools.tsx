@@ -14,7 +14,16 @@ export interface PagingProps {
   onFlushAutoRead: () => void;
 }
 
-interface Props extends PagingProps {
+export interface RotateProps {
+  rotation?: number;
+  rotationLocked?: boolean;
+  rotateDisabled?: boolean;
+  onRotation?: (angle: number) => void;
+  onResetRotation?: () => void;
+  onToggleRotationLock?: () => void;
+}
+
+interface Props extends PagingProps, RotateProps {
   disabled: boolean; epub: boolean;
   adjustments: ImageAdjustments; onAdjustments: (value: ImageAdjustments) => void;
   running: boolean; onPlay: () => void; onPanel: (open: boolean) => void;
@@ -38,6 +47,48 @@ export function ReaderPagingIcon() {
   );
 }
 
+export function ReaderRotateIcon() {
+  return (
+    <svg className="reader-rotate-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="7.5" y="10" width="9" height="10" rx="1.5" transform="rotate(-12 12 15)"/>
+      <path d="M7.6 5.9a6.6 6.6 0 0 1 8.8 0"/>
+      <path d="m15.6 3.5.9 2.4-2.5.5"/>
+    </svg>
+  );
+}
+
+const ROTATION_PRESETS = [-180, -90, 0, 90, 180] as const;
+
+export function ReaderRotateControls({
+  rotation = 0,
+  rotationLocked = false,
+  rotateDisabled = false,
+  onRotation,
+  onResetRotation,
+  onToggleRotationLock,
+}: RotateProps) {
+  return <>
+    <Slider label={t('旋转角度')} min={-180} max={180} step={1} unit="°" disabled={rotateDisabled}
+      value={rotation} onChange={value => onRotation?.(value)} />
+    <div className="reader-rotate-presets" role="group" aria-label={t('旋转预设')}>
+      {ROTATION_PRESETS.map(deg => (
+        <button key={deg} type="button" disabled={rotateDisabled} aria-pressed={rotation === deg} onClick={() => onRotation?.(deg)}>
+          {deg}°
+        </button>
+      ))}
+    </div>
+    <div className="reader-rotate-actions">
+      <button type="button" className="reader-tool-reset" disabled={rotateDisabled} onClick={() => onResetRotation?.()}>
+        {t('重置旋转')}
+      </button>
+      <button type="button" className={`reader-tool-reset reader-rotate-lock ${rotationLocked ? 'is-active' : ''}`}
+        aria-pressed={rotationLocked} disabled={rotateDisabled} onClick={() => onToggleRotationLock?.()}>
+        {t('锁定旋转')}
+      </button>
+    </div>
+  </>;
+}
+
 export function ReaderPagingControls({ panoramaPageStep, onPanoramaPageStep, autoRead, onAutoRead, onFlushAutoRead }: PagingProps) {
   return <>
     <Slider label={t('全景翻页页数')} min={0.25} max={2} step={0.25} unit={' ' + t('页')}
@@ -50,16 +101,18 @@ export function ReaderPagingControls({ panoramaPageStep, onPanoramaPageStep, aut
 }
 
 export default function ReaderTools(props: Props) {
-  const [panel, setPanel] = useState<'adjustments' | 'paging' | 'zoom' | null>(null);
+  const [panel, setPanel] = useState<'adjustments' | 'paging' | 'rotate' | 'zoom' | null>(null);
   const [position, setPosition] = useState({ left: 8, top: 52 });
   const tools = useRef<HTMLDivElement>(null), popup = useRef<HTMLDivElement>(null);
   const adjustmentsButton = useRef<HTMLButtonElement>(null);
   const pagingButton = useRef<HTMLButtonElement>(null);
+  const rotateButton = useRef<HTMLButtonElement>(null);
   const zoomButton = useRef<HTMLButtonElement>(null);
-  const trigger = panel === 'zoom' ? zoomButton : panel === 'paging' ? pagingButton : adjustmentsButton;
-  const title = t(panel === 'zoom' ? '缩放' : panel === 'paging' ? '翻页设置' : '画面调整');
+  const trigger = panel === 'zoom' ? zoomButton : panel === 'paging' ? pagingButton : panel === 'rotate' ? rotateButton : adjustmentsButton;
+  const title = t(panel === 'zoom' ? '缩放' : panel === 'paging' ? '翻页设置' : panel === 'rotate' ? '旋转' : '画面调整');
   const onPanel = useRef(props.onPanel); onPanel.current = props.onPanel;
   useLayoutEffect(() => { onPanel.current(Boolean(panel)); return () => onPanel.current(false); }, [panel]);
+  useEffect(() => { if (panel === 'rotate' && props.rotateDisabled) setPanel(null); }, [panel, props.rotateDisabled]);
   useLayoutEffect(() => {
     if (!panel) return;
     const reposition = () => {
@@ -73,7 +126,7 @@ export default function ReaderTools(props: Props) {
     if (!panel) return;
     const outside = (event: PointerEvent) => {
       const target = event.target;
-      if (!(target instanceof Node) || tools.current?.contains(target) || pagingButton.current?.contains(target) || popup.current?.contains(target)) return;
+      if (!(target instanceof Node) || tools.current?.contains(target) || pagingButton.current?.contains(target) || rotateButton.current?.contains(target) || popup.current?.contains(target)) return;
       // GlassSelect renders its own listbox in a portal.
       if (target instanceof Element && target.closest('[role="listbox"]')) return;
       consumeDismissGesture(event);
@@ -99,12 +152,19 @@ export default function ReaderTools(props: Props) {
       <svg viewBox="0 0 24 24" aria-hidden="true" className="reader-play-icon">{props.running ? <path d="M7 5h3v14H7zM14 5h3v14h-3z"/> : <path d="m8 5 11 7-11 7Z"/>}</svg>
     </button>}
   </div>
-    {props.mobile && <button type="button" ref={pagingButton} disabled={props.disabled} className={`reader-paging-toggle${panel === 'paging' ? ' is-active' : ''}`}
-      aria-expanded={panel === 'paging'} aria-haspopup="dialog" onClick={() => setPanel(panel === 'paging' ? null : 'paging')}>
-      <ReaderPagingIcon />
-      <span>{t("翻页设置")}</span>
-    </button>}
-    {panel && createPortal(<div className={`reader-tool-panel ${props.mobile?'is-mobile-tool-panel':''} ${panel==='zoom'?'reader-zoom-panel':''}`} ref={popup} role="dialog" aria-modal="false" aria-label={title} style={{ left: position.left, top: position.top, maxHeight: `calc(100dvh - ${position.top + 12}px)` }} onKeyDown={e => { if (e.key !== 'Escape') e.stopPropagation(); }}>
+    {props.mobile && <>
+      <button type="button" ref={pagingButton} disabled={props.disabled} className={`reader-paging-toggle${panel === 'paging' ? ' is-active' : ''}`}
+        aria-expanded={panel === 'paging'} aria-haspopup="dialog" onClick={() => setPanel(panel === 'paging' ? null : 'paging')}>
+        <ReaderPagingIcon />
+        <span>{t("翻页设置")}</span>
+      </button>
+      <button type="button" ref={rotateButton} disabled={props.disabled || props.rotateDisabled} className={`reader-paging-toggle reader-rotate-toggle${panel === 'rotate' ? ' is-active' : ''}`}
+        aria-expanded={panel === 'rotate'} aria-haspopup="dialog" onClick={() => setPanel(panel === 'rotate' ? null : 'rotate')}>
+        <ReaderRotateIcon />
+        <span>{t("旋转")}</span>
+      </button>
+    </>}
+    {panel && createPortal(<div className={`reader-tool-panel ${props.mobile?'is-mobile-tool-panel':''} ${panel==='zoom'?'reader-zoom-panel':panel==='rotate'?'reader-rotate-panel':''}`} ref={popup} role="dialog" aria-modal="false" aria-label={title} style={{ left: position.left, top: position.top, maxHeight: `calc(100dvh - ${position.top + 12}px)` }} onKeyDown={e => { if (e.key !== 'Escape') e.stopPropagation(); }}>
       {panel==='zoom'?<>
         <label className="reader-tool-slider"><span>{t('缩放比例')}<output>{Math.round((props.zoom??1)*100)}%</output></span><input aria-label={t('缩放比例')} aria-valuetext={`${Math.round((props.zoom??1)*100)}%`} type="range" min="-100" max="100" step="1" value={Math.round(Math.log(props.zoom??1)/Math.log((props.zoom??1)<1?1/MIN_READER_ZOOM:MAX_READER_ZOOM)*100)} onChange={event=>{const value=Number(event.target.value);props.onZoom?.(Math.pow(value<0?1/MIN_READER_ZOOM:MAX_READER_ZOOM,value/100));}}/></label>
         <div className="reader-zoom-ticks"><span>{MIN_READER_ZOOM*100}%</span><span>100%</span><span>{MAX_READER_ZOOM*100}%</span></div>
@@ -113,7 +173,9 @@ export default function ReaderTools(props: Props) {
       {props.mobile && <div className="reader-tool-heading"><strong>{title}</strong><button aria-label={t("关闭面板")} onClick={() => setPanel(null)}><MobileIcon name="close"/></button></div>}
         {panel === 'paging'
           ? <div className="reader-tool-section"><ReaderPagingControls {...props}/></div>
-          : <ReaderAdjustmentControls {...props}/>}
+          : panel === 'rotate'
+            ? <div className="reader-tool-section reader-rotate-section"><ReaderRotateControls {...props}/></div>
+            : <ReaderAdjustmentControls {...props}/>}
       </>}
     </div>, document.body)}
   </>;

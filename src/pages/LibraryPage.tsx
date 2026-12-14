@@ -1,6 +1,8 @@
 import { primaryModifier } from '../platform';
 import { parseSplitIdentity } from '../../electron/shared/splitPages';
 import { compareDirectoryNames, directoryOrder } from "../library/directoryOrder";
+import { buildFolderReadingStats, isComicRead, normalizeReadCompleteThreshold, readingProgressPercent, type ReadCompleteThreshold, type ReadStatusFilter } from '../library/readProgress';
+import ReadStatusSegment from '../components/ReadStatusSegment';
 import { cardDropAtPoint } from "../utils/cardDrag";
 import { FontSizeControl } from "../components/FontSizeControl";
 import HomeArtworkSettings from '../components/HomeArtworkSettings';
@@ -244,6 +246,7 @@ type 框选状态 = {
   currentX: number;
   currentY: number;
   baseKeys: string[];
+  dragging: boolean;
 } | null;
 
 type 侧栏浏览项 =
@@ -384,8 +387,12 @@ const 排序方式选项: readonly GlassSelectOption<排序方式>[] = [
   { value: "name-desc", label: "名称降序" },
   { value: "time-asc", label: "修改时间升序" },
   { value: "time-desc", label: "修改时间降序" },
-  { value: "type", label: "类型" },
+  { value: "type-asc", label: "类型升序" },
+  { value: "type-desc", label: "类型降序" },
+  { value: "progress-asc", label: "已读进度升序" },
+  { value: "progress-desc", label: "已读进度降序" },
 ];
+const 已读判定阈值下拉选项: readonly GlassSelectOption<ReadCompleteThreshold>[] = [80, 85, 90, 95, 100].map((值) => ({ value: 值 as ReadCompleteThreshold, label: `${值}%` }));
 const 文件名排序器 = { compare: compareDirectoryNames };
 const 常用拼音首字母: Record<string, string> = {
   小: "x",
@@ -491,6 +498,7 @@ const 默认设置: AppSettings = {
   sortDirection: "asc",
   folderFirst: true,
   hideBookshelfItemsInLibrary: true,
+  readCompleteThreshold: 100,
   showProgressBar: true,
   showProgressText: true,
   progressTextMode: "page",
@@ -983,7 +991,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       if (书架弹窗) { 设置书架弹窗(null); event.preventDefault(); return; }
       if (虚拟文件夹弹窗) { 设置虚拟文件夹弹窗(null); event.preventDefault(); return; }
       if (当前右侧抽屉 === "settings" && 手机设置子页) { 设置手机设置子页(false); event.preventDefault(); return; }
-      if (当前右侧抽屉) { 设置当前右侧抽屉(null); event.preventDefault(); return; }
+      if (当前右侧抽屉) { 关闭右侧抽屉(true); event.preventDefault(); return; }
       if (标签添加弹窗打开) { 关闭标签添加弹窗(); event.preventDefault(); return; }
       if (资源详情路径浮层打开) { 设置资源详情路径浮层打开(false); event.preventDefault(); return; }
       if (资源信息目标 && 资源详情编辑模式) { void 完成资源详情信息编辑(); event.preventDefault(); return; }
@@ -1035,6 +1043,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [进度条粗细, 设置进度条粗细] = useState<进度条粗细>(默认设置.progressBarThickness);
   const [文件夹优先, 设置文件夹优先] = useState(默认设置.folderFirst);
   const [隐藏已加入书架资源, 设置隐藏已加入书架资源] = useState(默认设置.hideBookshelfItemsInLibrary);
+  const [已读判定阈值, 设置已读判定阈值] = useState<ReadCompleteThreshold>(() => normalizeReadCompleteThreshold(默认设置.readCompleteThreshold));
+  const [阅读状态筛选, 设置阅读状态筛选] = useState<ReadStatusFilter>('all');
   const [阅读器默认缩放模式, 设置阅读器默认缩放模式] = useState<阅读器缩放模式>(默认设置.readerDefaultFitMode);
   const [阅读器默认流向, 设置阅读器默认流向] = useState<阅读流向>(默认设置.readerDefaultFlow);
   const [默认开启全景, 设置默认开启全景] = useState(默认设置.readerDefaultPanorama);
@@ -1085,19 +1095,19 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const 当前随机范围 = 当前视图 === "directory" ? 当前根目录 && 随机目录 ? `directory:${当前根目录}` : null
     : 当前视图 === "favorites" || 当前视图 === "bookmarks" ? 当前视图 : null;
   const 随机浏览 = useRandomBrowse(当前随机范围, 手机布局 ? 手机每页数量 : 每页数量,
-    JSON.stringify([搜索内容, 收藏搜索内容, 书签搜索内容, 已选标签列表, 搜索模式, 空格分隔搜索条件]), 随机目录);
+    JSON.stringify([搜索内容, 收藏搜索内容, 书签搜索内容, 已选标签列表, 搜索模式, 空格分隔搜索条件, 阅读状态筛选, 阅读状态筛选 !== 'all' ? 已读判定阈值 : 100]), 随机目录);
   const 随机模式 = 随机浏览.active;
   const 随机目录切换中 = 当前视图 === "directory" && 正在读取;
-  const 浏览排序选项: readonly GlassSelectOption<排序方式 | 'random'>[] = 当前随机范围
-    ? [...排序方式选项, { value: 'random', label: '随机排序', disabled: 随机目录切换中 }] : 排序方式选项;
-  function 应用浏览排序(value: 排序方式 | 'random') {
-    if (value === 'random') { if (!随机模式 && !随机目录切换中) 随机浏览.toggle(); return; }
+  function 应用浏览排序(value: 排序方式) {
     随机浏览.stop(); 设置排序(value); 保存界面设置({ sortMode: value }); 回到第一页();
   }
   const 目录穿透搜索 = 当前视图 === "directory" && Boolean(搜索内容.trim() || 已选标签列表.length);
+  const 需要文件夹进度聚合 = 当前视图 === "directory" && !(目录穿透搜索 || 随机模式)
+    && (阅读状态筛选 !== 'all' || 排序.startsWith('progress-'))
+    && Boolean(当前目录?.items.some((item) => item.type === 'folder'));
   useEffect(() => { if (当前根目录 && 当前目录) observeLibraryDirectory(当前根目录, 当前目录); }, [当前根目录, 当前目录]);
   const 目录索引范围 = 随机模式 && 当前视图 === "directory" ? 随机目录 : 当前根目录;
-  const 目录索引 = useLibraryCatalog(目录索引范围, 当前视图 === "directory" && (目录穿透搜索 || 随机模式) && isActive && !正在打开资源路径 && !backgroundPaused,
+  const 目录索引 = useLibraryCatalog(目录索引范围, 当前视图 === "directory" && (目录穿透搜索 || 随机模式 || 需要文件夹进度聚合) && isActive && !正在打开资源路径 && !backgroundPaused,
     !随机模式 && 排序.startsWith('time-'), 目录索引范围 !== 当前根目录 ? 当前目录 ?? undefined : undefined);
   const 搜索返回会话 = useRef<{ entrance: string; root: string; directory: 目录结果; query: string; tags: string[];
     sort: 排序方式; searchOpen: boolean; scrollTop: number; history: 历史状态; random: ReturnType<typeof 随机浏览.capture> } | null>(null);
@@ -1194,6 +1204,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [书签拖拽落点, 设置书签拖拽落点] = useState<卡片拖拽落点>(null);
   const [中键拖拽悬浮卡片, 设置中键拖拽悬浮卡片] = useState<中键拖拽悬浮卡片>(null);
   const [当前右侧抽屉, 设置当前右侧抽屉] = useState<右侧抽屉>(null);
+  const [快速标签目标, 设置快速标签目标] = useState<ResourceMetaInput[] | null>(null);
   const [当前设置分类, 设置当前设置分类] = useState<设置分类>("library");
   const [设置窗口偏移, 设置设置窗口偏移] = useState({ x: 0, y: 0 });
   const [资源信息目标, 设置资源信息目标] = useState<资源信息目标 | null>(null);
@@ -1279,6 +1290,10 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const 资源详情路径控件 = useRef<HTMLDivElement>(null);
   const 标签添加忽略外部点击截止 = useRef(0);
   const 框选抑制点击 = useRef(false);
+  const 框选抑制清理定时器 = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (框选抑制清理定时器.current !== null) window.clearTimeout(框选抑制清理定时器.current);
+  }, []);
   const 书架备注悬停定时器 = useRef<number | null>(null);
   const 书架备注悬停Key = useRef<string | null>(null);
   const 书架备注鼠标位置 = useRef({ x: 0, y: 0 });
@@ -1381,6 +1396,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     设置进度条粗细(设置.progressBarThickness);
     设置文件夹优先(设置.folderFirst);
     设置隐藏已加入书架资源(设置.hideBookshelfItemsInLibrary);
+    设置已读判定阈值(normalizeReadCompleteThreshold(设置.readCompleteThreshold));
     设置阅读器默认缩放模式(设置.readerDefaultFitMode);
     设置阅读器默认流向(设置.readerDefaultFlow);
     设置默认开启全景(设置.readerDefaultPanorama);
@@ -1661,10 +1677,58 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     return { resourceKeys, sourcePaths };
   }, [虚拟文件夹列表]);
 
-  const 目录查询签名 = JSON.stringify([导航会话, 当前根目录, 当前目录?.path, 搜索内容, 已选标签列表, 搜索模式, 空格分隔搜索条件, 排序, 文件夹优先, 隐藏已加入书架资源, 随机模式]);
+  const 进度筛选版本号 = useRef(0);
+  const 上次筛选进度表 = useRef(阅读进度表);
+  if (上次筛选进度表.current !== 阅读进度表) {
+    上次筛选进度表.current = 阅读进度表;
+    进度筛选版本号.current += 1;
+  }
+  const 文件夹进度汇总 = useMemo(() => {
+    if (!需要文件夹进度聚合 || !当前目录) return null;
+    const 可见文件夹 = 当前目录.items.filter((item) => item.type === 'folder' && !空目录.isHidden(item));
+    return buildFolderReadingStats(当前目录.path, 可见文件夹, 目录索引.items, 阅读进度表, 已读判定阈值);
+  }, [需要文件夹进度聚合, 当前目录, 空目录.isHidden, 目录索引.items, 阅读进度表, 已读判定阈值]);
+  const 文件夹汇总版本号 = useRef(0);
+  const 上次文件夹汇总 = useRef(文件夹进度汇总);
+  if (上次文件夹汇总.current !== 文件夹进度汇总) {
+    上次文件夹汇总.current = 文件夹进度汇总;
+    文件夹汇总版本号.current += 1;
+  }
+  const 进度汇总依赖版本 = 需要文件夹进度聚合 ? 文件夹汇总版本号.current : 0;
+  const 进度依赖版本号 = 阅读状态筛选 !== 'all' || 排序.startsWith('progress-') ? 进度筛选版本号.current : 0;
+  function 匹配阅读状态(progress: ReadingProgress | null | undefined): boolean {
+    if (阅读状态筛选 === 'all') return true;
+    const 已读 = isComicRead(progress, 已读判定阈值);
+    return 阅读状态筛选 === 'read' ? 已读 : !已读;
+  }
+  function 获取文件阅读进度百分比(文件: 文件条目): number {
+    if (文件.type === 'folder' && 文件夹进度汇总) {
+      const stats = 文件夹进度汇总.get(文件.path);
+      if (stats && stats.totalBooks > 0) return stats.averageProgress;
+    }
+    const resourceKey = 获取文件资源Key(文件);
+    return resourceKey ? readingProgressPercent(阅读进度表[resourceKey]) : 0;
+  }
+
+  const 目录查询签名 = JSON.stringify([导航会话, 当前根目录, 当前目录?.path, 搜索内容, 已选标签列表, 搜索模式, 空格分隔搜索条件, 排序, 文件夹优先, 隐藏已加入书架资源, 随机模式, 阅读状态筛选, 阅读状态筛选 !== 'all' ? 已读判定阈值 : 100, 进度依赖版本号, 进度汇总依赖版本, 需要文件夹进度聚合 ? 目录索引.complete : false]);
   const 目录查询来源 = useMemo(() => ((目录穿透搜索 || 随机模式) ? 目录索引.items : 当前目录?.items ?? []).filter(file=>!空目录.isHidden(file)),
     [目录穿透搜索, 随机模式, 目录索引.items, 当前目录, 空目录.isHidden]);
-  const 目录查询条件 = useMemo(() => (文件: 文件条目) => {
+  const 目录容器文件夹签名 = useMemo(() => {
+    if (阅读状态筛选 !== 'unread' || !需要文件夹进度聚合 || !当前目录) return '';
+    const paths: string[] = [];
+    for (const item of 当前目录.items) {
+      if (item.type !== 'folder' || item.containsImages) continue;
+      const thumb = 缩略图表[item.path];
+      if (thumb?.itemCount || (thumb?.childFolderCount ?? 0) > 0
+        || (thumb?.folderSummary && (thumb.folderSummary.folders > 0 || thumb.folderSummary.books > 0))) {
+        paths.push(item.path);
+      }
+    }
+    return paths.join('\0');
+  }, [阅读状态筛选, 需要文件夹进度聚合, 当前目录, 缩略图表]);
+  const 目录查询条件 = useMemo(() => {
+    const 容器文件夹路径集 = 目录容器文件夹签名 ? new Set(目录容器文件夹签名.split('\0')) : null;
+    return (文件: 文件条目) => {
     if (!['folder','image','archive','pdf','epub','mobi'].includes(文件.type)) return false;
     if ((目录穿透搜索 || 随机模式) && 文件.path === 当前根目录 && !文件.containsImages) return false;
     if (随机模式 && !(文件.type === 'folder' ? 文件.containsImages : ['archive','pdf','epub','mobi'].includes(文件.type))) return false;
@@ -1674,11 +1738,29 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       if (已加入书架资源集合.sourcePaths.has(文件.path)) return false;
       if (文件.type === "image" && 已加入书架资源集合.sourcePaths.has(获取父目录路径(文件.path))) return false;
     }
+    if (阅读状态筛选 !== 'all') {
+      const resourceKey = 获取文件资源Key(文件);
+      const progress = resourceKey ? 阅读进度表[resourceKey] : null;
+      if (文件.type === 'folder' && !(目录穿透搜索 || 随机模式) && 文件夹进度汇总) {
+        const stats = 文件夹进度汇总.get(文件.path);
+        const 是容器文件夹 = Boolean(stats?.hasDescendantBooks) || (!文件.containsImages && Boolean(容器文件夹路径集?.has(文件.path)));
+        if (阅读状态筛选 === 'read') {
+          if (!stats || stats.readBooks <= 0) return false;
+        } else {
+          if (stats && stats.totalBooks > 0 && stats.readBooks === stats.totalBooks && (!是容器文件夹 || 目录索引.complete)) {
+            return false;
+          }
+        }
+      } else if (!匹配阅读状态(progress)) {
+        return false;
+      }
+    }
     const info = 获取文件整理信息(文件), tags = info?.tags ?? [];
     return 资源标签匹配筛选模式(tags, 已选标签列表, 搜索模式)
       && 匹配整理搜索(搜索内容, [文件.name, info?.note], tags, 搜索模式);
-  }, [目录查询签名, 资源元数据表, 已加入书架资源集合]);
-  const 目录比较 = useMemo(() => 随机模式 ? () => 0 : directoryOrder({ sortMode: 排序, folderFirst: 文件夹优先 || 目录穿透搜索 }), [排序, 随机模式, 文件夹优先, 目录穿透搜索]);
+    };
+  }, [目录查询签名, 资源元数据表, 已加入书架资源集合, 目录容器文件夹签名, 阅读状态筛选 !== 'all' ? 阅读进度表 : null, 阅读状态筛选 !== 'all' ? 文件夹进度汇总 : null, 阅读状态筛选 !== 'all' && 需要文件夹进度聚合 ? 目录索引.complete : false]);
+  const 目录比较 = useMemo(() => 随机模式 ? () => 0 : directoryOrder({ sortMode: 排序, folderFirst: 文件夹优先 || 目录穿透搜索 }, 获取文件阅读进度百分比), [排序, 随机模式, 文件夹优先, 目录穿透搜索, 排序.startsWith('progress-') ? 阅读进度表 : null, 排序.startsWith('progress-') ? 文件夹进度汇总 : null]);
   const 稳定搜索选项 = useMemo(() => 目录穿透搜索 && !随机模式 ? {
     key: (item: 文件条目) => item.path,
     first: (item: 文件条目) => item.type === 'folder',
@@ -1690,10 +1772,11 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     [目录匹配项目, 随机候选已完整, 随机模式, 随机浏览.revision, 随机浏览.selectionRevision, 手机每页数量, 每页数量]);
 
   const 普通筛选后收藏列表 = useMemo(() => 收藏列表.filter(项目 => {
+    if (!匹配阅读状态(阅读进度表[项目.resourceKey])) return false;
     const info = 获取资源整理信息({ resourceKey: 项目.resourceKey, sourcePath: 项目.sourcePath, sourceType: 项目.sourceType, title: 项目.title }, 项目);
     return 资源标签匹配筛选模式(info.tags, 已选标签列表, 搜索模式)
       && 匹配整理搜索(收藏搜索内容, [项目.title, info.note], info.tags, 搜索模式);
-  }), [收藏列表, 收藏搜索内容, 已选标签列表, 资源元数据表, 搜索模式, 空格分隔搜索条件]);
+  }), [收藏列表, 收藏搜索内容, 已选标签列表, 资源元数据表, 搜索模式, 空格分隔搜索条件, 阅读状态筛选, 阅读状态筛选 !== 'all' ? 已读判定阈值 : 100, 阅读状态筛选 !== 'all' ? 阅读进度表 : null]);
   const 筛选后收藏列表 = useMemo(() => 随机模式 && 当前视图 === 'favorites' ? 随机浏览.select(普通筛选后收藏列表, item => item.resourceKey) : 普通筛选后收藏列表,
     [普通筛选后收藏列表, 随机模式, 随机浏览.revision, 随机浏览.selectionRevision, 手机每页数量, 每页数量]);
   const 普通筛选后书签列表 = useMemo(() => 书签列表.filter(项目 => {
@@ -2221,7 +2304,14 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     if (手机布局 || 排序 === "name-asc") return 左侧.sortIndex - 右侧.sortIndex || 左侧.createdAt - 右侧.createdAt || 文件名排序器.compare(左侧.name, 右侧.name);
     if (排序 === "name-desc") return 文件名排序器.compare(右侧.name, 左侧.name);
     if (排序 === "time-asc") return 左侧.createdAt - 右侧.createdAt || 文件名排序器.compare(左侧.name, 右侧.name);
-    if (排序 === "time-desc" || 排序 === "type") return 右侧.createdAt - 左侧.createdAt || 文件名排序器.compare(左侧.name, 右侧.name);
+    if (排序 === "time-desc" || 排序 === "type-asc" || 排序 === "type-desc") return 右侧.createdAt - 左侧.createdAt || 文件名排序器.compare(左侧.name, 右侧.name);
+    if (排序 === "progress-asc" || 排序 === "progress-desc") {
+      const avg = (folder: VirtualFolder) => folder.items.length
+        ? folder.items.reduce((sum, item) => sum + readingProgressPercent(阅读进度表[item.resourceKey]), 0) / folder.items.length
+        : 0;
+      const lp = avg(左侧), rp = avg(右侧);
+      if (Math.abs(lp - rp) > 0.001) return (排序 === "progress-asc" ? 1 : -1) * (lp - rp);
+    }
     return 文件名排序器.compare(左侧.name, 右侧.name);
   }
   const 筛选后书架文件夹列表 = useMemo(() => {
@@ -2252,12 +2342,13 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         });
       })
       .sort(比较书架文件夹);
-  }, [当前书架文件夹列表, 搜索内容, 搜索模式, 空格分隔搜索条件, 排序, 已选标签列表, 资源元数据表]);
+  }, [当前书架文件夹列表, 搜索内容, 搜索模式, 空格分隔搜索条件, 排序, 已选标签列表, 资源元数据表, 排序.startsWith('progress-') ? 阅读进度表 : null]);
   const 筛选后虚拟文件夹项目 = useMemo(() => {
     const 项目列表 = 当前虚拟文件夹?.items ?? [];
     const 搜索 = 搜索内容;
     return 项目列表
       .filter((项目) => {
+        if (!匹配阅读状态(阅读进度表[项目.resourceKey])) return false;
         const 整理信息 = 获取资源整理信息({
           resourceKey: 项目.resourceKey,
           sourcePath: 项目.sourcePath,
@@ -2279,8 +2370,9 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           || 左侧.addedAt - 右侧.addedAt
           || 文件名排序器.compare(左侧.title, 右侧.title);
       });
-  }, [当前虚拟文件夹, 搜索内容, 已选标签列表, 资源元数据表, 搜索模式, 空格分隔搜索条件]);
+  }, [当前虚拟文件夹, 搜索内容, 已选标签列表, 资源元数据表, 搜索模式, 空格分隔搜索条件, 阅读状态筛选, 阅读状态筛选 !== 'all' ? 已读判定阈值 : 100, 阅读状态筛选 !== 'all' ? 阅读进度表 : null]);
   const 筛选后最近打开列表 = useMemo(() => 当前阅读记录列表.filter((项目) => {
+    if (!匹配阅读状态(获取最近打开阅读进度(项目))) return false;
     const 整理信息 = 获取资源整理信息({
       resourceKey: 项目.resourceKey,
       sourcePath: 项目.sourcePath,
@@ -2296,7 +2388,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       搜索模式,
     );
     return 标签匹配 && 搜索匹配;
-  }), [当前阅读记录列表, 最近搜索内容, 已选标签列表, 资源元数据表, 搜索模式, 空格分隔搜索条件]);
+  }), [当前阅读记录列表, 最近搜索内容, 已选标签列表, 资源元数据表, 搜索模式, 空格分隔搜索条件, 阅读状态筛选, 阅读状态筛选 !== 'all' ? 已读判定阈值 : 100, 阅读状态筛选 !== 'all' ? 阅读进度表 : null]);
   const 最近打开卡片项目 = useMemo(() => 筛选后最近打开列表.map((项目) => {
     const 文件类型: 资源类型 = 项目.sourceType;
     const 扩展名 = 文件类型 === "folder" ? "" : 获取文件扩展名(项目.sourcePath);
@@ -2400,6 +2492,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       : 当前视图 === 'virtual-folder' ? [当前书架ID,当前虚拟文件夹ID] : 当前视图 === 'recent' ? 阅读记录分类 : null,
     手机布局 ? 手机卡片布局 : 'grid', 当前视图 === 'recent' ? 最近搜索内容 : 当前视图 === 'favorites' ? 收藏搜索内容 : 当前视图 === 'bookmarks' ? 书签搜索内容 : 搜索内容,
     已选标签列表,搜索模式,空格分隔搜索条件,排序,当前视图 === 'directory' ? [文件夹优先,隐藏已加入书架资源] : null,
+    阅读状态筛选, 阅读状态筛选 !== 'all' ? 已读判定阈值 : 100, 进度依赖版本号,
     随机模式 ? [当前随机范围,随机浏览.revision] : null]);
   const 目录连续列表 = useContinuousLibrary(列表容器, isActive && 数据已加载 && 初始目录就绪 && 连续列表启用 && !资源信息目标 && !正在读取,
     当前分页项目总数, 手机布局 ? 手机卡片布局 === 'list' ? 手机自适应.listColumns : 手机列数 : 获取卡片列数(卡片缩放), 手机布局 ? 手机每页数量 : 每页数量,
@@ -2628,7 +2721,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     }
 
     设置选择模式(null);
-    设置已选项目Key集合(new Set());
+    设置已选项目Key集合((原集合) => (原集合.size === 0 ? 原集合 : new Set()));
     设置批量删除确认(null);
   }, [当前选择视图, 当前选择视图Key列表, 选择模式]);
 
@@ -5046,7 +5139,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     设置导航会话(value => value + 1);
     重置栏目搜索();
     if (资源信息目标) 关闭资源详情页面(true);
-    if (排序 === "type") 设置排序("name-asc");
+    if (排序 === "type-asc" || 排序 === "type-desc") 设置排序("name-asc");
     if (!当前书架ID && 书架列表[0]) 设置当前书架ID(书架列表[0].id);
     设置当前视图("bookshelf");
     设置当前虚拟文件夹ID(null);
@@ -5067,7 +5160,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
   function 返回书架根层(已转场: unknown = false): void {
     if (手机布局 && 已转场 !== true) { 取消手机后台打开请求(); void mobileNavigate(() => 返回书架根层(true), "folder"); return; }
-    if (排序 === "type") 设置排序("name-asc");
+    if (排序 === "type-asc" || 排序 === "type-desc") 设置排序("name-asc");
     if (!当前书架ID && 书架列表[0]) 设置当前书架ID(书架列表[0].id);
     目录连续列表.sync();
     设置当前视图("bookshelf");
@@ -6085,6 +6178,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     if (手机布局 && 已转场 !== true && 当前右侧抽屉 === "settings") { void mobileNavigate(() => 关闭右侧抽屉(true), "back"); return; }
     const 恢复设置按钮焦点 = 当前右侧抽屉 === "settings";
     设置当前右侧抽屉(null);
+    设置快速标签目标(null);
     设置整理错误(null);
     设置标签添加弹窗打开(false);
     设置标签添加输入("");
@@ -6130,6 +6224,112 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     return 保存成功;
   }
 
+  function 同步已保存整理信息(items: ResourceMetaItem[], addedTags?: string[]): void {
+    if (items.length === 0) return;
+    const 更新映射 = new Map(items.map((item) => [item.resourceKey, item]));
+    设置资源元数据表((原表) => {
+      const 下一步 = { ...原表 };
+      for (const item of items) 下一步[item.resourceKey] = item;
+      return 下一步;
+    });
+    设置收藏列表((原列表) => 原列表.map((项目) => {
+      const 更新 = 更新映射.get(项目.resourceKey);
+      if (!更新) return 项目;
+      return {
+        ...项目,
+        title: 更新.title || 项目.title,
+        sourcePath: 更新.sourcePath || 项目.sourcePath,
+        note: 更新.note,
+        tags: 更新.tags,
+        updatedAt: 更新.updatedAt,
+      };
+    }));
+    if (addedTags?.length) 推入本地标签顺序(addedTags);
+  }
+
+  function 是可打标漫画资源(sourceType: 资源类型, sourcePath: string, view?: 选择视图): boolean {
+    if (sourceType === "unknown") return false;
+    if (view === "directory" && sourceType === "folder") {
+      const thumb = 缩略图表[sourcePath];
+      if (thumb?.itemCount || (thumb?.childFolderCount ?? 0) > 0 || Boolean(thumb?.folderSummary && (thumb.folderSummary.folders > 0 || thumb.folderSummary.books > 0))) return false;
+    }
+    return true;
+  }
+
+  function 过滤可打标漫画(items: ResourceMetaInput[], view?: 选择视图): ResourceMetaInput[] {
+    const seen = new Set<string>();
+    const result: ResourceMetaInput[] = [];
+    for (const item of items) {
+      if (seen.has(item.resourceKey) || !是可打标漫画资源(item.sourceType, item.sourcePath, view)) continue;
+      seen.add(item.resourceKey);
+      result.push(item);
+    }
+    return result;
+  }
+
+  function 打开快速标签抽屉(items: ResourceMetaInput[]): void {
+    if (items.length === 0) return;
+    设置整理错误(null);
+    设置快速标签目标(items);
+    设置当前右侧抽屉("quick-tags");
+  }
+
+  async function 保存单个资源快速标签(item: ResourceMetaInput, tags: string[]): Promise<boolean> {
+    设置整理保存中(true);
+    设置整理错误(null);
+    try {
+      const 结果 = await window.omicomic.updateResourceMeta({ ...item, tags });
+      if (!结果.ok) {
+        设置整理错误(结果.error.message);
+        return false;
+      }
+      同步已保存整理信息([结果.data], tags);
+      return true;
+    } catch {
+      设置整理错误("整理信息保存失败，请稍后重试。");
+      return false;
+    } finally {
+      设置整理保存中(false);
+    }
+  }
+
+  async function 批量追加快速标签(targets: ResourceMetaInput[], addedTags: string[]): Promise<boolean> {
+    const 新增标签 = 规范化标签列表(addedTags);
+    if (targets.length === 0 || 新增标签.length === 0) return false;
+    设置整理保存中(true);
+    设置整理错误(null);
+    try {
+      if (window.omicomic.batchAddResourceTags) {
+        const 结果 = await window.omicomic.batchAddResourceTags(targets, 新增标签);
+        if (!结果.ok) {
+          设置整理错误(结果.error.message);
+          return false;
+        }
+        同步已保存整理信息(结果.data, 新增标签);
+        return true;
+      }
+      const 更新列表: ResourceMetaItem[] = [];
+      for (const item of targets) {
+        const 原信息 = 获取资源整理信息(item);
+        const 合并标签 = 规范化标签列表([...原信息.tags, ...新增标签]);
+        const 结果 = await window.omicomic.updateResourceMeta({ ...item, tags: 合并标签 });
+        if (!结果.ok) {
+          设置整理错误(结果.error.message);
+          if (更新列表.length > 0) 同步已保存整理信息(更新列表, 新增标签);
+          return false;
+        }
+        更新列表.push(结果.data);
+      }
+      同步已保存整理信息(更新列表, 新增标签);
+      return true;
+    } catch {
+      设置整理错误("整理信息保存失败，请稍后重试。");
+      return false;
+    } finally {
+      设置整理保存中(false);
+    }
+  }
+
   async function 保存资源信息(更改?: 整理信息输入): Promise<boolean> {
     if (!资源信息目标 || 整理保存中) return false;
     const 本次保存目标 = 资源信息目标;
@@ -6165,10 +6365,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           设置整理错误(结果.error.message);
           return false;
         }
-        设置资源元数据表((原表) => ({
-          ...原表,
-          [结果.data.resourceKey]: 结果.data,
-        }));
+        同步已保存整理信息([结果.data]);
       }
       推入本地标签顺序(输入.tags ?? []);
       return true;
@@ -6369,7 +6566,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     if (手机布局 || 选择模式 !== 视图 || 事件.button !== 0) return;
     const 目标 = 事件.target;
     if (
-      目标 instanceof HTMLElement
+      目标 instanceof Element
       && 目标.closest("input, select, textarea, .recent-context-menu, .selection-check, .favorite-button, .resource-info-button, .preview-tag-more")
     ) return;
 
@@ -6378,10 +6575,15 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     if (事件.clientX >= 容器边界.left + 事件.currentTarget.clientLeft + 事件.currentTarget.clientWidth
       || 事件.clientY >= 容器边界.top + 事件.currentTarget.clientTop + 事件.currentTarget.clientHeight) return;
 
-    事件.preventDefault();
+    if (框选抑制清理定时器.current !== null) {
+      window.clearTimeout(框选抑制清理定时器.current);
+      框选抑制清理定时器.current = null;
+    }
     框选抑制点击.current = false;
+    const 点击在卡片上 = Boolean(目标 instanceof Element && 目标.closest("[data-selection-key]"));
+    if (!点击在卡片上) 事件.preventDefault();
     const baseKeys = primaryModifier(事件) ? Array.from(已选项目Key集合) : [];
-    if (!primaryModifier(事件) && !(目标 instanceof Element && 目标.closest("[data-selection-key]"))) {
+    if (!primaryModifier(事件) && !点击在卡片上) {
       设置已选项目Key集合(new Set());
     }
     设置框选({
@@ -6394,18 +6596,25 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       currentX: 事件.clientX,
       currentY: 事件.clientY,
       baseKeys,
+      dragging: false,
     });
   }
 
   function 更新框选(事件: ReactMouseEvent<HTMLDivElement>): void {
     if (!框选) return;
+    const 候选 = { ...框选, currentX: 事件.clientX, currentY: 事件.clientY };
+    const 矩形 = 获取框选矩形(候选);
+    const 已拖动 = 框选.dragging || 矩形.width > 5 || 矩形.height > 5;
+    if (!已拖动) return;
     事件.preventDefault();
-    const 新框选 = { ...框选, currentX: 事件.clientX, currentY: 事件.clientY };
+    框选抑制点击.current = true;
+    const 新框选 = { ...候选, dragging: true };
     设置框选(新框选);
     应用框选(新框选);
   }
 
   function 应用框选(状态: NonNullable<框选状态>): void {
+    if (!状态.dragging) return;
     const 选择矩形 = 获取框选矩形(状态);
     if (选择矩形.width > 4 || 选择矩形.height > 4) 框选抑制点击.current = true;
     const 首项 = 状态.container.querySelector<HTMLElement>("[data-selection-key]");
@@ -6436,13 +6645,32 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
   useEffect(() => {
     if (!框选) return;
+    window.addEventListener("mouseup", 结束框选);
+    window.addEventListener("blur", 结束框选);
+    if (!框选.dragging) {
+      return () => {
+        window.removeEventListener("mouseup", 结束框选);
+        window.removeEventListener("blur", 结束框选);
+      };
+    }
     const 滚动时更新 = () => { 设置框选({ ...框选 }); 应用框选(框选); };
     框选.container.addEventListener("scroll", 滚动时更新, { passive: true });
-    return () => 框选.container.removeEventListener("scroll", 滚动时更新);
+    return () => {
+      window.removeEventListener("mouseup", 结束框选);
+      window.removeEventListener("blur", 结束框选);
+      框选.container.removeEventListener("scroll", 滚动时更新);
+    };
   }, [框选, 当前选择视图Key列表]);
 
   function 结束框选(): void {
     if (框选) 设置框选(null);
+    if (框选抑制点击.current) {
+      if (框选抑制清理定时器.current !== null) window.clearTimeout(框选抑制清理定时器.current);
+      框选抑制清理定时器.current = window.setTimeout(() => {
+        框选抑制点击.current = false;
+        框选抑制清理定时器.current = null;
+      }, 0);
+    }
   }
 
   function 框选后忽略点击(事件: ReactMouseEvent): boolean {
@@ -6464,7 +6692,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   function 退出选择模式(): void {
     设置手机排序中(false);
     设置选择模式(null);
-    设置已选项目Key集合(new Set());
+    设置已选项目Key集合((原集合) => (原集合.size === 0 ? 原集合 : new Set()));
     设置批量删除确认(null);
     设置批量删除不再提醒(false);
   }
@@ -6829,8 +7057,19 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     if (target.view === "virtual-folder") floating.push(add,
       {label:"移入书架",icon:"↗",disabled:count === 0,onClick:() => { 打开批量转存到书架弹窗("move",resourceInputs(),target.input.title); close(); }},
       {label:"移出书架",icon:"−",disabled:count === 0,onClick:() => { if (multi) 请求删除选中("virtual-folder"); else 请求右键删除记录("virtual-folder",target.key); close(); }});
-    if (multi) floating.push({label:count === 当前选择视图Key列表.length ? "取消全选" : "全选",icon:"☑",disabled:手机排序中,onClick:() => count === 当前选择视图Key列表.length ? 取消全选() : 全选当前选择视图()});
     if (target.view === 'virtual-folder') floating.push(openPath);
+    if (target.view !== "bookmarks") {
+      const taggable = 过滤可打标漫画(resourceInputs(), target.view);
+      if (taggable.length > 0) {
+        floating.push({
+          label: "快速标签",
+          icon: "tag",
+          disabled: 手机排序中,
+          onClick: () => 打开快速标签抽屉(taggable),
+        });
+      }
+    }
+    if (multi) floating.push({label:count === 当前选择视图Key列表.length ? "取消全选" : "全选",icon:"☑",disabled:手机排序中,onClick:() => count === 当前选择视图Key列表.length ? 取消全选() : 全选当前选择视图()});
     return <MobileActionBar actions={actions} floating={floating} selected={multi ? count : undefined} onDismiss={multi ? undefined : close} />;
   }
 
@@ -6954,8 +7193,14 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
   function 渲染选择工具条(视图: 选择视图, 总数: number) {
     if (手机布局) return null;
-    if (总数 <= 0) return null;
     const 正在选择 = 选择模式 === 视图;
+    if (!正在选择 && 总数 <= 0) {
+      return (
+        <div className="selection-toolbar" aria-label={tr`${获取选择视图名称(视图)}选择操作`}>
+          <button type="button" className="compact-toolbar-button" disabled>{t("选择")}</button>
+        </div>
+      );
+    }
     return (
       <div className="selection-toolbar" aria-label={tr`${获取选择视图名称(视图)}选择操作`}>
         {!正在选择 ? (
@@ -7687,7 +7932,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         detail={Boolean(资源信息目标)}
         drawerLabel={当前视图 === "bookshelf" || 当前视图 === "virtual-folder" ? "书架分类" : "资源库目录"}
         onDrawer={!资源信息目标 && 当前视图 === "directory" ? () => 设置手机侧栏("library") : !资源信息目标 && (当前视图 === "bookshelf" || 当前视图 === "virtual-folder") ? () => 设置手机侧栏("bookshelf") : undefined}
-        onOptions={() => 设置手机显示选项(true)} layout={手机卡片布局}
+        onOptions={() => 设置手机显示选项(true)} optionsActive={阅读状态筛选 !== 'all'} layout={手机卡片布局}
         onLayout={() => 保存界面设置(patchMobileDisplay(界面设置快照.current, 手机显示范围, { layout: 手机卡片布局 === "grid" ? "list" : "grid" }))}
         searchOpen={手机筛选展开} query={当前搜索内容} suggestions={标签建议列表}
         onQuery={value => { 设置当前视图搜索内容(value); 回到第一页(); }}
@@ -7714,7 +7959,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         <label className="mobile-option-row"><span>{t("网格列数 ")}<b>{手机基础列数}</b></span><input aria-label={t("网格列数")} type="range" min="2" max="6" step="1" value={手机基础列数} onChange={event => 保存界面设置(patchMobileDisplay(界面设置快照.current, 手机显示范围, {columns:Number(event.target.value)}))} /></label>
         {手机自适应.wide && <small className="mobile-adaptive-hint">{t("宽屏自动适配")} · {手机列数} {t("列")}</small>}
         <label className="mobile-option-row"><span>{t("列表封面尺寸 ")}<b>{手机封面尺寸}</b></span><input aria-label={t("列表封面尺寸")} type="range" min="64" max="132" step="4" value={手机封面尺寸} onChange={event => 保存界面设置(patchMobileDisplay(界面设置快照.current, 手机显示范围, {coverSize:Number(event.target.value)}))} /></label>
-        <div className="mobile-option-row mobile-sort-row"><span>{t("排序")}</span><GlassSelect value={随机模式 ? 'random' : 排序} options={uiOptions(浏览排序选项)} ariaLabel={t("资源库默认排序")} onChange={应用浏览排序} />{当前随机范围 && <RandomBrowseToggle active={随机模式} onChange={随机浏览.toggle} disabled={随机目录切换中}/>}</div>
+        <div className={`mobile-option-row mobile-sort-row${!当前随机范围 ? " is-without-random" : ""}`}><span>{t("排序")}</span><GlassSelect value={排序} options={uiOptions(排序方式选项)} ariaLabel={t("资源库默认排序")} onChange={应用浏览排序} />{当前随机范围 && <RandomBrowseToggle active={随机模式} onChange={随机浏览.toggle} disabled={随机目录切换中}/>}</div>
+        {当前视图 !== "bookmarks" && 当前视图 !== "bookshelf" && (
+          <div className="mobile-option-row mobile-read-status-row">
+            <ReadStatusSegment value={阅读状态筛选} onChange={(next) => { 设置阅读状态筛选(next); 回到第一页(); }} />
+          </div>
+        )}
         <div className="mobile-display-actions">
         <button className="mobile-settings-link" disabled={正在读取 || 正在检查全局无效资源} onClick={() => { 设置手机显示选项(false); void 处理刷新按钮(); }}>{t("刷新资源库 ")}<MobileIcon name="refresh"/></button>
         {移除索引数量 > 0 && <button className="mobile-settings-link" onClick={async () => { const result = await window.omicomic.restoreResourceIndex(); if (result.ok) { await 同步文件操作(result.data); 设置手机显示选项(false); } else 设置错误信息(result.error.message); }}>{t("恢复文件索引 (")}{移除索引数量})</button>}
@@ -7889,17 +8139,18 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             className="compact-sort-control"
             ariaLabel={t("排序方式")}
             title={t("排序方式")}
-            value={随机模式 ? 'random' : 排序}
-            options={uiOptions(浏览排序选项.map(option => ({ ...option, label: 正在显示书架 && option.value === "name-asc" ? "手动顺序" : option.label })))}
-            disabled={正在显示最近打开 || 正在显示虚拟文件夹 || (!当前随机范围 && !正在显示书架 && !当前目录)}
+            value={排序}
+            options={uiOptions(排序方式选项.map(option => ({ ...option, label: 正在显示书架 && option.value === "name-asc" ? "手动顺序" : option.label })))}
+            disabled={正在显示最近打开 || 正在显示虚拟文件夹 || 正在显示收藏 || 正在显示书签 || (!正在显示书架 && !当前目录)}
             onChange={应用浏览排序}
           />
 
           <div className="view-selection-group">
-          <details className="view-options-menu" ref={视图菜单容器}>
+          <details className={`view-options-menu ${阅读状态筛选 !== 'all' ? 'has-active-filter' : ''}`} ref={视图菜单容器}>
             <summary title={t("调整缩略图和进度显示")}>
               <span className="view-options-icon" aria-hidden="true"><AppIcon name="grid"/></span>
               <span>{t("视图")}</span>
+              {阅读状态筛选 !== 'all' && <span className="view-options-filter-dot" aria-hidden="true" />}
             </summary>
             <div className="view-options-popover">
               <div className="view-options-heading">
@@ -7913,6 +8164,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   value={卡片缩放} disabled={!当前目录 && !正在显示非目录视图}
                   onChange={value => 调整卡片缩放(value, "library")} onCommit={保存缩放设置} />
               </div>
+              {当前视图 !== "bookmarks" && 当前视图 !== "bookshelf" && (
+                <div className="view-option-row view-option-segment-row">
+                  <span>{t("阅读状态")}</span>
+                  <ReadStatusSegment value={阅读状态筛选} onChange={(next) => { 设置阅读状态筛选(next); 回到第一页(); }} compact />
+                </div>
+              )}
               {!正在显示非目录视图 && 当前目录 && (
                 <>
                   <div className="view-option-row view-option-toggle-row">
@@ -8026,7 +8283,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   onMouseDown={(事件) => 开始框选(事件, "recent")}
                   onMouseMove={更新框选}
                   onMouseUp={结束框选}
-                  onMouseLeave={结束框选}
                   onContextMenu={(事件) => {
                     const 目标 = 事件.target;
                     if (
@@ -8079,7 +8335,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       } progress-thickness-${进度条粗细} ${已选项目Key集合.has(项目.resourceKey) ? "is-selected" : ""} ${路径失效 ? "is-path-invalid" : ""}`}
                       onClick={(事件) => {
                         if (框选后忽略点击(事件)) return;
-                        if (选择模式 === "recent") { if (事件.detail <= 1) 切换选择项目(项目.resourceKey); }
+                        if (选择模式 === "recent") { 切换选择项目(项目.resourceKey); }
                         else if ((singleTapNavigation() && 事件.detail <= 1) || 事件.detail === 0) void 打开最近项目(项目);
                       }}
                       onDoubleClick={() => {
@@ -8372,7 +8628,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   onMouseDown={(事件) => 开始框选(事件, "favorites")}
                   onMouseMove={更新框选}
                   onMouseUp={结束框选}
-                  onMouseLeave={结束框选}
                   onContextMenu={(事件) => {
                     const 目标 = 事件.target;
                     if (
@@ -8441,7 +8696,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       }}
                       onClick={(事件) => {
                         if (框选后忽略点击(事件)) return;
-                        if (选择模式 === "favorites") { if (事件.detail <= 1) 切换选择项目(项目.resourceKey); }
+                        if (选择模式 === "favorites") { 切换选择项目(项目.resourceKey); }
                         else if ((singleTapNavigation() && 事件.detail <= 1) || 事件.detail === 0) void 打开收藏项目(项目);
                       }}
                       onDoubleClick={() => {
@@ -8533,7 +8788,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   onMouseDown={(事件) => 开始框选(事件, "bookmarks")}
                   onMouseMove={更新框选}
                   onMouseUp={结束框选}
-                  onMouseLeave={结束框选}
                   onContextMenu={(事件) => {
                     const 目标 = 事件.target;
                     if (
@@ -8582,7 +8836,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       }}
                       onClick={(事件) => {
                         if (框选后忽略点击(事件)) return;
-                        if (选择模式 === "bookmarks") { if (事件.detail <= 1) 切换选择项目(项目.id); }
+                        if (选择模式 === "bookmarks") { 切换选择项目(项目.id); }
                         else if ((singleTapNavigation() && 事件.detail <= 1) || 事件.detail === 0) void 打开书签项目(项目);
                       }}
                       onDoubleClick={() => {
@@ -8679,7 +8933,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                 onMouseDown={(事件) => 开始框选(事件, "virtual-folder")}
                 onMouseMove={更新框选}
                 onMouseUp={结束框选}
-                onMouseLeave={结束框选}
                 onContextMenu={(事件) => {
                   const 目标 = 事件.target;
                   if (
@@ -8752,7 +9005,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                         }}
                         onClick={(事件) => {
                           if (框选后忽略点击(事件)) return;
-                          if (选择模式 === "virtual-folder") { if (事件.detail <= 1) 切换选择项目(项目.resourceKey); }
+                          if (选择模式 === "virtual-folder") { 切换选择项目(项目.resourceKey); }
                           else if ((singleTapNavigation() && 事件.detail <= 1) || 事件.detail === 0) void 打开虚拟文件夹项目(项目);
                         }}
                         onDoubleClick={() => {
@@ -8868,7 +9121,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
               onMouseDown={(事件) => 开始框选(事件, "directory")}
               onMouseMove={更新框选}
               onMouseUp={结束框选}
-              onMouseLeave={结束框选}
               onContextMenu={(事件) => {
                 const 目标 = 事件.target;
                 if (
@@ -8911,7 +9163,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     } progress-thickness-${进度条粗细} ${已选项目Key集合.has(文件.id) ? "is-selected" : ""}`}
                     onClick={(事件) => {
                       if (框选后忽略点击(事件)) return;
-                      if (选择模式 === "directory") { if (事件.detail <= 1) 切换选择项目(文件.id); }
+                      if (选择模式 === "directory") { 切换选择项目(文件.id); }
                       else if ((singleTapNavigation() && 事件.detail <= 1) || 事件.detail === 0) void 打开资源(文件);
                     }}
                     onDoubleClick={() => {
@@ -9285,6 +9537,20 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       onChange={(新排序) => {
                         设置排序(新排序);
                         保存界面设置({ sortMode: 新排序 });
+                        回到第一页();
+                      }}
+                    />
+                  </div>
+                  <div className="settings-row mobile-hidden">
+                    <span>{t("已读判定进度")}</span>
+                    <GlassSelect
+                      value={已读判定阈值}
+                      options={uiOptions(已读判定阈值下拉选项)}
+                      ariaLabel={t("已读判定进度")}
+                      className="settings-glass-select"
+                      onChange={(新阈值) => {
+                        设置已读判定阈值(新阈值);
+                        保存界面设置({ readCompleteThreshold: 新阈值 });
                         回到第一页();
                       }}
                     />
@@ -9744,7 +10010,55 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           </div>
         )}
         {(!手机布局 || isActive) && 当前右侧抽屉 === "tag-filter" && 渲染标签筛选抽屉()}
-        {(!手机布局 || isActive) && 当前右侧抽屉 === 'quick-tags' && 资源信息目标 && <QuickTagsDrawer tags={解析标签输入(整理标签输入)} allTags={全部标签列表} mobile={手机布局} error={整理错误} onClose={关闭右侧抽屉} onSave={async tags=>{const saved=await 保存资源信息({tags});if(saved)设置整理标签输入(tags.join(', '));return saved;}}/>}
+        {(!手机布局 || isActive) && 当前右侧抽屉 === 'quick-tags' && (() => {
+          if (快速标签目标 && 快速标签目标.length > 0) {
+            if (快速标签目标.length === 1) {
+              const item = 快速标签目标[0];
+              return (
+                <QuickTagsDrawer
+                  tags={获取资源整理信息(item).tags}
+                  allTags={全部标签列表}
+                  mobile={手机布局}
+                  error={整理错误}
+                  onClose={关闭右侧抽屉}
+                  onSave={(tags) => 保存单个资源快速标签(item, tags)}
+                />
+              );
+            }
+            const firstTags = 获取资源整理信息(快速标签目标[0]).tags;
+            const commonTags = firstTags.filter((tag) =>
+              快速标签目标.slice(1).every((item) => 获取资源整理信息(item).tags.includes(tag)),
+            );
+            return (
+              <QuickTagsDrawer
+                tags={commonTags}
+                allTags={全部标签列表}
+                mobile={手机布局}
+                error={整理错误}
+                disableRemove
+                batchCount={快速标签目标.length}
+                onClose={关闭右侧抽屉}
+                onSave={async () => false}
+                onAddTags={(added) => 批量追加快速标签(快速标签目标, added)}
+              />
+            );
+          }
+          if (!资源信息目标) return null;
+          return (
+            <QuickTagsDrawer
+              tags={解析标签输入(整理标签输入)}
+              allTags={全部标签列表}
+              mobile={手机布局}
+              error={整理错误}
+              onClose={关闭右侧抽屉}
+              onSave={async (tags) => {
+                const saved = await 保存资源信息({ tags });
+                if (saved) 设置整理标签输入(tags.join(', '));
+                return saved;
+              }}
+            />
+          );
+        })()}
         {完整标签浮层 && createPortal(
           <div className="preview-tag-popover" style={完整标签浮层.style} role="dialog" aria-label={t("隐藏标签列表")}>
             {完整标签浮层.tags.map((标签) => (
@@ -9753,7 +10067,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           </div>,
           document.body,
         )}
-        {框选 && createPortal(
+        {框选?.dragging && createPortal(
           <div
             className="selection-marquee"
             style={{
@@ -9841,14 +10155,29 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             onClick={(事件) => 事件.stopPropagation()}
           >
             {选择模式 === "directory" && 已选项目Key集合.size > 0 && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  void 批量加入收藏(获取已选资源输入("directory"), `已选择 ${已选项目Key集合.size} 个资源`);
-                  设置目录空白菜单(null);
-                }}
-              >{t("加入收藏")}</button>
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    void 批量加入收藏(获取已选资源输入("directory"), `已选择 ${已选项目Key集合.size} 个资源`);
+                    设置目录空白菜单(null);
+                  }}
+                >{t("加入收藏")}</button>
+                {(() => {
+                  const 可打标 = 过滤可打标漫画(获取已选资源输入("directory"), "directory");
+                  return 可打标.length > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        打开快速标签抽屉(可打标);
+                        设置目录空白菜单(null);
+                      }}
+                    >{t("快速标签")}</button>
+                  );
+                })()}
+              </>
             )}
             <div className="context-menu-separator" role="separator" />
             <button
@@ -9869,6 +10198,20 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             role="menu"
             onClick={(事件) => 事件.stopPropagation()}
           >
+            {整理空白菜单.视图 !== "bookmarks" && 选择模式 === 整理空白菜单.视图 && 已选项目Key集合.size > 0 && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const 可打标 = 过滤可打标漫画(获取已选资源输入(整理空白菜单.视图), 整理空白菜单.视图);
+                    if (可打标.length > 0) 打开快速标签抽屉(可打标);
+                    设置整理空白菜单(null);
+                  }}
+                >{t("快速标签")}</button>
+                <div className="context-menu-separator" role="separator" />
+              </>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -9922,6 +10265,23 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                 设置资源菜单(null);
               }}
             >{t("加入收藏")}</button>
+            {是可打标漫画资源(资源菜单.fileType, 资源菜单.localPath, "directory") && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const 使用选中项 = 选择模式 === "directory"
+                    && 已选项目Key集合.size > 0
+                    && 已选项目Key集合.has(资源菜单.itemKey);
+                  const 可打标 = 过滤可打标漫画(
+                    使用选中项 ? 获取已选资源输入("directory") : [资源菜单.input],
+                    "directory",
+                  );
+                  if (可打标.length > 0) 打开快速标签抽屉(可打标);
+                  设置资源菜单(null);
+                }}
+              >{t("快速标签")}</button>
+            )}
             <div className="context-menu-separator" role="separator" />
             </>}
             {渲染菜单选择文件(() => 设置资源菜单(null))}
@@ -9999,6 +10359,26 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                 设置最近菜单(null);
               }}
             >{t("加入收藏")}</button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const 使用选中项 = 选择模式 === "recent"
+                  && 已选项目Key集合.size > 0
+                  && 已选项目Key集合.has(最近菜单.项目.resourceKey);
+                const items = 使用选中项
+                  ? 获取已选资源输入("recent")
+                  : [{
+                      resourceKey: 最近菜单.项目.resourceKey,
+                      sourcePath: 最近菜单.项目.sourcePath,
+                      sourceType: 最近菜单.项目.sourceType,
+                      title: 最近菜单.项目.title,
+                    }];
+                const 可打标 = 过滤可打标漫画(items, "recent");
+                if (可打标.length > 0) 打开快速标签抽屉(可打标);
+                设置最近菜单(null);
+              }}
+            >{t("快速标签")}</button>
             {(是临时存放 || !根目录列表.some(root=>withinPath(最近菜单.项目.sourcePath,root.path))) && <button type="button" role="menuitem" onClick={() => void 临时文件目录加入资源库(最近菜单.项目)}>{t("将所在目录加入资源库")}</button>}
             <div className="context-menu-separator" role="separator" />
             <button
@@ -10076,6 +10456,26 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                 设置收藏菜单(null);
               }}
             >{t("加入书架")}</button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const 使用选中项 = 选择模式 === "favorites"
+                  && 已选项目Key集合.size > 0
+                  && 已选项目Key集合.has(收藏菜单.项目.resourceKey);
+                const items = 使用选中项
+                  ? 获取已选资源输入("favorites")
+                  : [{
+                      resourceKey: 收藏菜单.项目.resourceKey,
+                      sourcePath: 收藏菜单.项目.sourcePath,
+                      sourceType: 收藏菜单.项目.sourceType,
+                      title: 收藏菜单.项目.title,
+                    }];
+                const 可打标 = 过滤可打标漫画(items, "favorites");
+                if (可打标.length > 0) 打开快速标签抽屉(可打标);
+                设置收藏菜单(null);
+              }}
+            >{t("快速标签")}</button>
             <div className="context-menu-separator" role="separator" />
             <button
               type="button"
@@ -10218,14 +10618,25 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             onClick={(事件) => 事件.stopPropagation()}
           >
             {选择模式 === "virtual-folder" && 已选项目Key集合.size > 0 && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  void 批量加入收藏(获取已选资源输入("virtual-folder"), `已选择 ${已选项目Key集合.size} 个资源`);
-                  设置书架内部空白菜单(null);
-                }}
-              >{t("加入收藏")}</button>
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    void 批量加入收藏(获取已选资源输入("virtual-folder"), `已选择 ${已选项目Key集合.size} 个资源`);
+                    设置书架内部空白菜单(null);
+                  }}
+                >{t("加入收藏")}</button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const 可打标 = 过滤可打标漫画(获取已选资源输入("virtual-folder"), "virtual-folder");
+                    if (可打标.length > 0) 打开快速标签抽屉(可打标);
+                    设置书架内部空白菜单(null);
+                  }}
+                >{t("快速标签")}</button>
+              </>
             )}
             <div className="context-menu-separator" role="separator" />
             <button
@@ -10327,6 +10738,18 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                 设置虚拟文件夹资源菜单(null);
               }}
             >{t("加入收藏")}</button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const 项目 = 虚拟文件夹资源菜单?.项目;
+                if (!项目) return;
+                const 目标 = 获取书架资源右键整理目标(项目);
+                const 可打标 = 过滤可打标漫画(目标.items, "virtual-folder");
+                if (可打标.length > 0) 打开快速标签抽屉(可打标);
+                设置虚拟文件夹资源菜单(null);
+              }}
+            >{t("快速标签")}</button>
             <button
               type="button"
               role="menuitem"

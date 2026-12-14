@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 
-export type AppIconName = 'menu' | 'search' | 'grid' | 'list' | 'more' | 'dots' | 'close' | 'back' | 'next' | 'chevron' | 'rename' | 'info' | 'shelf' | 'delete' | 'select' | 'pin' | 'sort' | 'add' | 'move' | 'remove' | 'cover' | 'reset' | 'refresh' | 'settings' | 'library' | 'heart' | 'bookmark' | 'history' | 'open-folder' | 'shuffle' | 'temporary';
+export type AppIconName = 'menu' | 'search' | 'grid' | 'list' | 'more' | 'dots' | 'close' | 'back' | 'next' | 'chevron' | 'rename' | 'info' | 'shelf' | 'delete' | 'select' | 'pin' | 'sort' | 'add' | 'move' | 'remove' | 'cover' | 'reset' | 'refresh' | 'settings' | 'library' | 'heart' | 'bookmark' | 'history' | 'open-folder' | 'shuffle' | 'temporary' | 'tag';
 const paths: Record<Exclude<AppIconName, 'more' | 'dots'>, string> = {
   shuffle: 'M3 5h3c5 0 7 14 12 14h3m-4-4 4 4-4 3M3 19h3c2 0 4-3 6-7m3-5c1-1 2-2 3-2h3m-4-3 4 3-4 4',
   temporary: 'M3.6 6h16.8l1.2 13.2H2.4L3.6 6Zm-.6 8.4h5.4l1.8 2.4h3.6l1.8-2.4H21M8.4 3.6h7.2',
@@ -16,6 +16,7 @@ const paths: Record<Exclude<AppIconName, 'more' | 'dots'>, string> = {
   cover: 'M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M14 8h.01', reset: 'M4 4v6h6M4 10a8 8 0 1 1 1 7', refresh: 'M20 4v6h-6M4 20v-6h6M4 10a8 8 0 0 1 14-5l2 5M4 14l2 5a8 8 0 0 0 14-5',
   settings: 'M5 4v16M12 4v16M19 4v16M2 9h6M9 15h6M16 7h6', library: 'M3 5h7l2 2 2-2h7v15h-7l-2 1-2-1H3zM12 7v14',
   heart: 'M12 20 4 12a5 5 0 0 1 8-6 5 5 0 0 1 8 6z', bookmark: 'M6 4h12v17l-6-4-6 4z', history: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
+  tag: 'M4 6a2 2 0 0 1 2-2h5.17a2 2 0 0 1 1.42.59l7.82 7.82a2 2 0 0 1 0 2.83l-5.17 5.17a2 2 0 0 1-2.83 0L4.59 12.59A2 2 0 0 1 4 11.17V6ZM8.5 8.5h.01',
 };
 export default function AppIcon({ name, style, className = "" }: { name: AppIconName; style?: CSSProperties; className?: string }) {
   return <svg className={`mobile-svg-icon app-svg-icon ${className}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'shelf' ? 1.8 : 1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={style}>

@@ -30,13 +30,14 @@ export function GammaFilter({ id, gamma }: { id: string; gamma: number }) {
     <feFuncB type="gamma" amplitude="1" exponent={1 / gamma} offset="0" />
   </feComponentTransfer></filter></defs></svg>;
 }
-export default function ReaderImageEffects({ children, directUrl, placeholder, serialSampling, requireOriginal = false, settings, gammaId, sourceKey, alignmentKey = '', layoutKey = '', processable = true, sampleable = true, onRasterBytes, onPrepared, onReadinessChange, sourceWidth, sourceHeight, sourceBytes, nativeZoom = false, viewportActive = true, samplingPriority, deferSampling = false, parallelDecode = false }: { children: ReactNode; directUrl?: string; placeholder?: ReactNode; serialSampling?: boolean; requireOriginal?: boolean; settings: ImageAdjustments; gammaId: string; sourceKey: string; alignmentKey?: string; layoutKey?: string; processable?: boolean; sampleable?: boolean; onRasterBytes?: (bytes: number) => void; onPrepared?: () => void; onReadinessChange?: (ready:boolean) => void; sourceWidth?: number; sourceHeight?: number; sourceBytes?: number; nativeZoom?: boolean; viewportActive?: boolean; samplingPriority?: boolean; deferSampling?: boolean; parallelDecode?: boolean }) {
+export default function ReaderImageEffects({ children, directUrl, placeholder, serialSampling, requireOriginal = false, rotated = false, settings, gammaId, sourceKey, alignmentKey = '', layoutKey = '', processable = true, sampleable = true, onRasterBytes, onPrepared, onReadinessChange, sourceWidth, sourceHeight, sourceBytes, nativeZoom = false, viewportActive = true, samplingPriority, deferSampling = false, parallelDecode = false }: { children: ReactNode; directUrl?: string; placeholder?: ReactNode; serialSampling?: boolean; requireOriginal?: boolean; rotated?: boolean; settings: ImageAdjustments; gammaId: string; sourceKey: string; alignmentKey?: string; layoutKey?: string; processable?: boolean; sampleable?: boolean; onRasterBytes?: (bytes: number) => void; onPrepared?: () => void; onReadinessChange?: (ready:boolean) => void; sourceWidth?: number; sourceHeight?: number; sourceBytes?: number; nativeZoom?: boolean; viewportActive?: boolean; samplingPriority?: boolean; deferSampling?: boolean; parallelDecode?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false), [sizeKey, setSizeKey] = useState('');
   const [processed, setProcessed] = useState<{ url: string; key: string } | null>(null), [status, setStatus] = useState('');
   const processedOwner = useRef<{ url: string; key: string; source: string } | null>(null);
   const [decodedProcessed, setDecodedProcessed] = useState<string | null>(null);
-  const desktopImage = !isAndroid() && sampleable && processable;
+  const effectiveSampleable = sampleable && !rotated;
+  const desktopImage = !isAndroid() && effectiveSampleable && processable;
   const [width = 0, height = 0] = sizeKey.split(':').map(Number);
   const needsViewport = desktopImage && (nativeZoom || width * height > processingPreviewPixels || Math.max(width, height) > processingPreviewEdge || preferDesktopViewportDisplay(sourceWidth, sourceHeight));
   // Use the visible source region when a complete preview would undersample it.
@@ -117,7 +118,7 @@ export default function ReaderImageEffects({ children, directUrl, placeholder, s
   const direct = desktopImage && !deferSampling && placeholder ? directUrl : undefined;
   // The direct fit cache always contains unprocessed pixels. CSS filters are
   // applied outside this canvas, and adjusted pixels have their own processingKey.
-  const sampled = useReaderDisplaySampling(host, sourceKey, !deferSampling && sampleable && processable && (!processing || !!direct),
+  const sampled = useReaderDisplaySampling(host, sourceKey, !deferSampling && effectiveSampleable && processable && (!processing || !!direct),
     false, allocations.sampled, { width: sourceWidth, height: sourceHeight, encodedBytes: sourceBytes, parallelDecode, directUrl: direct, serialSampling,
       effectsKey: direct && settings.enabled ? `${settings.denoise}:${settings.sharpen}` : '0:0' },
     layoutKey, samplingPriority, !isAndroid(), needsViewport || processing);
@@ -148,7 +149,7 @@ export default function ReaderImageEffects({ children, directUrl, placeholder, s
     return () => { disposed = true; image.removeEventListener('load', loaded); };
   }, [direct, usePlaceholder]);
   const finalPrepared = processing ? fitPrepared : needsViewport ? !viewportActive || viewport.ready
-    : sampled.prepared && !(sampled.needOriginal && waitForOriginal);
+    : !effectiveSampleable ? true : sampled.prepared && !(sampled.needOriginal && waitForOriginal);
   const displayPending = !isAndroid() && processable ? !finalPrepared : sampled.pending;
   const prepared = useRef(onPrepared); prepared.current = onPrepared;
   const readiness = useRef(onReadinessChange); readiness.current = onReadinessChange;
@@ -167,7 +168,7 @@ export default function ReaderImageEffects({ children, directUrl, placeholder, s
   return <div ref={host} className={`reader-effects ${displayProcessed ? 'has-processed-image' : ''} ${showFit ? 'has-display-raster' : ''} ${displayPending ? 'is-display-pending' : ''}`} style={{ filter: imageFilter(settings, gammaId) }} data-display-sampling={displayPending ? 'pending' : sampled.ready ? 'ready' : 'original'} data-processing={status === '正在处理画面…' ? 'pending' : status ? 'error' : displayProcessed ? 'ready' : 'original'}>
     <div className="reader-effects-original">{usePlaceholder ? placeholder : children}</div>
     {processedUrl && <img className="reader-processed-image" src={processedUrl} style={displayProcessed ? undefined : {visibility:'hidden'}} alt="" aria-hidden="true" draggable={false} onLoad={async event => { const img=event.currentTarget,url=processedUrl;try{await img.decode();}catch{return;}if(img.isConnected)setDecodedProcessed(url); }} />}
-    {sampleable && processable && <canvas ref={sampled.canvas} width={0} height={0} className="reader-display-raster" aria-hidden="true" />}
+    {effectiveSampleable && processable && <canvas ref={sampled.canvas} width={0} height={0} className="reader-display-raster" aria-hidden="true" />}
     {viewportEnabled && <canvas ref={viewport.canvas} width={0} height={0} className="reader-viewport-raster" aria-hidden="true" />}
     {status && <span className="reader-processing-status" role={status.includes('失败') || status.includes('无法') || status.includes('超时') ? 'alert' : 'status'}>{status}</span>}
   </div>;

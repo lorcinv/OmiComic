@@ -3,6 +3,7 @@ import { animateReaderMotion, zoomRestoreProgress } from '../reader/transitionAn
 import { readerMotionStyle } from '../reader/cssMotion';
 import { noteDisplaySamplingMotion } from '../reader/displaySampling';
 import { advanceInertia, estimateTouchVelocity, touchInertiaTime, type MotionSample } from '../reader/motion';
+import { rotatedBoundingSize } from '../reader/layout';
 import { primaryModifier } from '../platform';
 
 type View = { scale: number; x: number; y: number };
@@ -13,7 +14,7 @@ export function isReaderCenter(x: number, y: number, box: Pick<DOMRect, 'left'|'
   const rx=(x-box.left)/box.width,ry=(y-box.top)/box.height;
   return rx>=.25&&rx<=.75&&ry>=.25&&ry<=.75;
 }
-export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey: string, options: {panorama?: boolean; vertical?: boolean; pageSwipe?: boolean; doubleTapZoom?: boolean; onBegin?:()=>void} = {}) {
+export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey: string, options: {panorama?: boolean; vertical?: boolean; pageSwipe?: boolean; doubleTapZoom?: boolean; rotation?: number; domRotated?: boolean; onBegin?:()=>void} = {}) {
   const [view, setView] = useState(initial), current = useRef(initial), config=useRef(options);config.current=options;
   const points = useRef(new Map<number, {x:number;y:number}>());
   const drag = useRef<{x:number;y:number;view:View;distance:number}|null>(null);
@@ -30,13 +31,28 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
   const endRestore = () => { stage.current?.removeAttribute('data-reader-restoring'); };
   const interrupt = () => { stopMomentum(); animation.current(); endRestore(); zoomAnchor.current=null; };
   const pageOverflow = useRef<number | null>(null);
+  const spreadSize = (fit?: {width:number;height:number}) => {
+    const element=stage.current;
+    if(fit)return fit;
+    const content=element?.querySelector('.reader-page-spread')?.getBoundingClientRect();
+    const old=Number(element?.dataset.readerZoom)||current.current.scale;
+    return {width:(content?.width??0)/old,height:(content?.height??0)/old};
+  };
+  const rotatedSpreadSize = (fit?: {width:number;height:number}) => {
+    const raw = spreadSize(fit);
+    const rotation = config.current.rotation ?? 0;
+    if (Math.abs(rotation) <= 0.001) return raw;
+    return (config.current.domRotated === false || Boolean(fit)) ? rotatedBoundingSize(raw, rotation) : raw;
+  };
   const origin = (box: DOMRect, fit?: {width:number;height:number}) => {
     const element=stage.current,center={x:box.left+box.width/2,y:box.top+box.height/2};
     if(!element||!config.current.doubleTapZoom||config.current.panorama)return center;
     const style=getComputedStyle(element),padding=(key:'paddingLeft'|'paddingRight'|'paddingTop'|'paddingBottom')=>parseFloat(style[key])||0;
     const left=padding('paddingLeft'),right=padding('paddingRight'),top=padding('paddingTop'),bottom=padding('paddingBottom');
-    let size=fit;
-    if(!size){const spread=element.querySelector('.reader-page-spread')?.getBoundingClientRect(),scale=Number(element.dataset.readerZoom)||current.current.scale;size={width:(spread?.width??0)/scale,height:(spread?.height??0)/scale};}
+    if (Math.abs(config.current.rotation ?? 0) > 0.001) {
+      return {x:box.left+left+(box.width-left-right)/2,y:box.top+top+(box.height-top-bottom)/2};
+    }
+    const size = rotatedSpreadSize(fit);
     // The ordinary Android page is fitted inside stable safe padding. Its
     // transform origin is that fitted box, not the full-bleed canvas centre.
     return {x:box.left+left+Math.max(box.width-left-right,size.width)/2-element.scrollLeft,
@@ -45,17 +61,22 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
   const constrain = (next: View, fit?: {width:number;height:number}): View => {
     const scale = Math.max(MIN_READER_ZOOM, Math.min(MAX_READER_ZOOM, next.scale));
     const element=stage.current,viewport=element?.getBoundingClientRect();
-    const content=element?.querySelector('.reader-page-spread')?.getBoundingClientRect();
-    const old=Number(element?.dataset.readerZoom)||current.current.scale;
-    const size=fit??{width:(content?.width??0)/old,height:(content?.height??0)/old};
+    const size = rotatedSpreadSize(fit);
     const maxX=viewport?(size.width*scale-viewport.width)/2:0;
     const maxY=viewport?(size.height*scale-viewport.height)/2:0;
-    const center=viewport?origin(viewport,size):null;
+    const center=viewport?origin(viewport,fit):null;
     const shiftX=viewport&&center?center.x-viewport.left-viewport.width/2:0,shiftY=viewport&&center?center.y-viewport.top-viewport.height/2:0;
     const panorama=config.current.panorama,vertical=config.current.vertical;
     // Preserve the original fitted pose at 100%, while allowing enlarged
     // content to reach either edge of the full canvas, including the cutout.
     return {scale,x:panorama&&!vertical?0:Math.max(Math.min(0,-maxX-shiftX),Math.min(Math.max(0,maxX-shiftX),next.x)),y:panorama&&vertical?0:Math.max(Math.min(0,-maxY-shiftY),Math.min(Math.max(0,maxY-shiftY),next.y))};
+  };
+  const hasRotatedOverflow = () => {
+    if (config.current.panorama || Math.abs(config.current.rotation ?? 0) <= 0.001) return false;
+    const viewport = stage.current?.getBoundingClientRect();
+    if (!viewport) return false;
+    const size = rotatedSpreadSize();
+    return size.width * current.current.scale > viewport.width + 1 || size.height * current.current.scale > viewport.height + 1;
   };
   const apply = (next: View, bounded=true) => {
     const value=bounded?constrain(next):next;
@@ -108,6 +129,7 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
     },endRestore);
   };
   useLayoutEffect(()=>{reset(false);return interrupt;},[resetKey]);
+  useLayoutEffect(()=>{if(!options.panorama)apply(current.current);},[options.rotation]);
   useEffect(()=>{
     const stop=()=>{interrupt();samples.current=[];};
     const outside=(event:PointerEvent)=>{if(!stage.current?.contains(event.target as Node))stopMomentum();};
@@ -160,7 +182,7 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
     points.current.set(e.pointerId,{x:e.clientX,y:e.clientY});base();
     samples.current=[];sample({x:e.clientX,y:e.clientY,time:e.timeStamp});
     if(points.current.size>1)pinching.current=true;
-    if(points.current.size>1||!config.current.panorama&&current.current.scale>1){
+    if(points.current.size>1||!config.current.panorama&&(current.current.scale>1||hasRotatedOverflow())){
       if(!gesture.current)config.current.onBegin?.();
       gesture.current=true;e.currentTarget.setPointerCapture(e.pointerId);e.preventDefault();return true;
     }
@@ -189,7 +211,7 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
       }
       return false;
     }
-    if(current.current.scale>1){
+    if(current.current.scale>1||hasRotatedOverflow()){
       // Capturing a zoomed page reserves panning, without consuming a tap.
       if(!pinching.current&&!panned.current&&Math.hypot(a.x-start.x,a.y-start.y)<(e.pointerType==='mouse'?4:8))return false;
       const x=start.view.x+a.x-start.x;
@@ -210,7 +232,7 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
       if(e.timeStamp-last.time<320&&Math.hypot(e.clientX-last.x,e.clientY-last.y)<30){reset();restored=true;}
       else lastTap.current={time:e.timeStamp,x:e.clientX,y:e.clientY};
     }
-    if(!restored&&allowInertia&&!wasPinch&&panned.current&&points.current.size===1&&current.current.scale>1)
+    if(!restored&&allowInertia&&!wasPinch&&panned.current&&points.current.size===1&&(current.current.scale>1||hasRotatedOverflow()))
       coast({x:e.clientX,y:e.clientY,time:e.timeStamp});
     if(panned.current||caught.current)lastTap.current={time:0,x:0,y:0};
     points.current.delete(e.pointerId);if(points.current.size)base();else{drag.current=null;gesture.current=false;pinching.current=false;}
@@ -226,5 +248,5 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
     if(points.current.size)base();else{drag.current=null;gesture.current=false;pinching.current=false;}
   };
   const clampPan=(pan:{x:number;y:number},fit:{width:number;height:number})=>{const value=constrain({...current.current,...pan},fit);return {x:value.x,y:value.y};};
-  return {active:Math.abs(view.scale-1)>.001,scale:view.scale,x:view.x,y:view.y,setScale,toggleAt,zoomAnchor,stop:interrupt,canDoubleClick:()=>!panned.current&&!caught.current&&!pinching.current,stoppedInertiaTap:()=>stoppedInertiaTap.current,clampPan,panTo:(x:number,y:number)=>{interrupt();apply({...current.current,x,y});},pageOverflow:()=>pageOverflow.current,reset:()=>reset(),down,move,up,cancel,style:readerMotionStyle(view.x,view.y,options.panorama?1:view.scale,options.panorama?(options.vertical?'vertical':'horizontal'):undefined) as CSSProperties};
+  return {active:Math.abs(view.scale-1)>.001,scale:view.scale,x:view.x,y:view.y,setScale,toggleAt,zoomAnchor,stop:interrupt,canDoubleClick:()=>!panned.current&&!caught.current&&!pinching.current,stoppedInertiaTap:()=>stoppedInertiaTap.current,clampPan,panTo:(x:number,y:number)=>{interrupt();apply({...current.current,x,y});},pageOverflow:()=>pageOverflow.current,reset:()=>reset(),down,move,up,cancel,style:readerMotionStyle(view.x,view.y,options.panorama?1:view.scale,options.panorama?(options.vertical?'vertical':'horizontal'):undefined,options.panorama||options.domRotated===false?0:(options.rotation??0)) as CSSProperties};
 }

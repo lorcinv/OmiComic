@@ -67,6 +67,7 @@ import {
   更新书架,
   更新虚拟文件夹,
   更新资源整理信息,
+  批量添加资源标签,
   更新书签整理信息,
   更新设置,
   更新资源库状态,
@@ -1235,6 +1236,57 @@ function 注册安全通道(): void {
       return {
         ok: false,
         error: { code: "SAVE_RESOURCE_META_FAILED", message: "资源备注和标签保存失败。" },
+      };
+    }
+  });
+
+  ipcMain.handle("数据:批量添加资源标签", async (_事件, inputs: unknown, addedTags: unknown) => {
+    if (
+      !Array.isArray(inputs)
+      || !Array.isArray(addedTags)
+      || !addedTags.every((标签) => typeof 标签 === "string")
+    ) {
+      return {
+        ok: false,
+        error: { code: "INVALID_RESOURCE_META", message: "批量标签数据无效。" },
+      };
+    }
+
+    const 规范输入: Array<{
+      resourceKey: string;
+      sourcePath: string;
+      sourceType: 资源类型;
+      title: string;
+    }> = [];
+    for (const 项 of inputs) {
+      if (!是资源整理信息输入(项) || 项.resourceKey.trim() === "" || 项.sourcePath.trim() === "") {
+        return {
+          ok: false,
+          error: { code: "INVALID_RESOURCE_META", message: "资源备注和标签数据无效。" },
+        };
+      }
+      const 资源路径 = 规范化路径(项.sourcePath);
+      if (!查找所属根目录(资源路径)) {
+        return {
+          ok: false,
+          error: { code: "PATH_NOT_ALLOWED", message: "当前资源不在已授权的漫画目录内。" },
+        };
+      }
+      规范输入.push({
+        resourceKey: 项.resourceKey,
+        sourcePath: 资源路径,
+        sourceType: 项.sourceType,
+        title: 项.title,
+      });
+    }
+
+    try {
+      const 结果 = await 批量添加资源标签(规范输入, addedTags);
+      return { ok: true, data: 结果 };
+    } catch {
+      return {
+        ok: false,
+        error: { code: "SAVE_RESOURCE_META_FAILED", message: "批量添加标签失败。" },
       };
     }
   });

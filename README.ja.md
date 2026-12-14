@@ -19,21 +19,21 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・Android が **1.2.22**、macOS が **1.2.21** です。
+最新版は Windows・Android が **1.2.23**、macOS が **1.2.22** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-Setup-1.2.22-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-Portable-1.2.22-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.22 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.21 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.21 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-mac-x64.zip) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Setup-1.2.23-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Portable-1.2.23-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.23 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-android.apk) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
 - **Android**：APK をインストールすると、そのまま上書き更新できます。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.22 の主な更新**　Android 版の単ページ・見開き・パノラマ操作を刷新し、滑らかなスワイプと高精細な描画、高速な先読みとホーム更新時のリンク切れ検出に対応しました。プレビューのページ番号を見やすくし、閲覧背景とデスクトップ版のボタン配色も整えました。 [更新内容](docs/releases/v1.2.22.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.23 の主な更新**　Windows・Android のビューアーにページ回転（スライダー調整・クイック角度・ページ送り時の回転固定）を追加し、既読進捗順での並び替え、3 段階の閲覧状態フィルター（外層フォルダーにも対応）、80%–100% の既読判定基準を実装しました。両端末で複数選択の一括クイックタグに対応し、デスクトップ版の選択クリックやお気に入り手動順の不具合を修正、UI の細部も整えました。 [更新内容](docs/releases/v1.2.23.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

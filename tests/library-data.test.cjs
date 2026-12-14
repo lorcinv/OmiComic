@@ -599,3 +599,67 @@ test('mobile typography persists alongside independent desktop sizes', async t =
   const clamped = (await f.load().读取应用数据()).settings;
   assert.equal(clamped.mobileGlobalFontSize, 24); assert.equal(clamped.mobileInfoFontSize, 10);
 });
+
+test('editing tags or notes preserves manual favorites ordering and sortIndex', async t => {
+  const f = await fixture(t);
+  const s = f.service;
+  const a = resource(f.dir, 'a.cbz');
+  const b = resource(f.dir, 'b.cbz');
+  const c = resource(f.dir, 'c.cbz');
+  for (const item of [a, b, c]) await s.添加收藏(item);
+  await s.重排收藏([c.resourceKey, b.resourceKey, a.resourceKey]);
+  await s.更新资源整理信息({ ...a, note: 'edited', tags: ['TagA'] });
+  let data = await f.load().读取应用数据();
+  ordered(data.favorites, [c.resourceKey, b.resourceKey, a.resourceKey]);
+  assert.deepEqual(data.favorites.map(item => item.sortIndex), [0, 1, 2]);
+  assert.deepEqual(data.favorites[2].tags, ['TagA']);
+  assert.equal(data.favorites[2].note, 'edited');
+  await s.更新收藏整理信息(b.resourceKey, { note: 'fav-note', tags: ['TagB'] });
+  data = await f.load().读取应用数据();
+  ordered(data.favorites, [c.resourceKey, b.resourceKey, a.resourceKey]);
+  assert.deepEqual(data.favorites.map(item => item.sortIndex), [0, 1, 2]);
+  assert.deepEqual(data.favorites[1].tags, ['TagB']);
+  assert.equal(data.favorites[1].note, 'fav-note');
+});
+
+test('batch adding resource tags deduplicates, preserves notes and manual favorite order, and persists', async t => {
+  const f = await fixture(t);
+  const s = f.service;
+  const a = resource(f.dir, 'a.cbz');
+  const b = resource(f.dir, 'b.cbz');
+  const c = resource(f.dir, 'c.cbz');
+  await s.更新资源整理信息({ ...a, note: 'Keep note', tags: ['Existing', 'Common'] });
+  for (const item of [a, b, c]) await s.添加收藏(item);
+  await s.重排收藏([c.resourceKey, a.resourceKey, b.resourceKey]);
+  const updated = await s.批量添加资源标签([a, b, a], ['Common', 'NewTag', 'Common', '  ']);
+  assert.equal(updated.length, 2);
+  const data = await f.load().读取应用数据();
+  assert.equal(data.resourceMeta[a.resourceKey].note, 'Keep note');
+  assert.deepEqual(data.resourceMeta[a.resourceKey].tags, ['Existing', 'Common', 'NewTag']);
+  assert.deepEqual(data.resourceMeta[b.resourceKey].tags, ['Common', 'NewTag']);
+  assert.deepEqual(data.favorites[1].tags, ['Existing', 'Common', 'NewTag']);
+  assert.deepEqual(data.favorites[2].tags, ['Common', 'NewTag']);
+  ordered(data.favorites, [c.resourceKey, a.resourceKey, b.resourceKey]);
+  assert.deepEqual(data.favorites.map(item => item.sortIndex), [0, 1, 2]);
+  assert.equal(data.tagOrder.includes('Common'), true);
+  assert.equal(data.tagOrder.includes('NewTag'), true);
+});
+
+test('readCompleteThreshold and extended sort modes persist and migrate legacy type sort', async t => {
+  const f = await fixture(t);
+  const s = f.service;
+  assert.equal((await s.读取应用数据()).settings.readCompleteThreshold, 100);
+  for (const mode of ['type-asc', 'type-desc', 'progress-asc', 'progress-desc']) {
+    await s.更新设置({ sortMode: mode });
+    assert.equal((await f.load().读取应用数据()).settings.sortMode, mode);
+  }
+  await s.更新设置({ readCompleteThreshold: 85 });
+  assert.equal((await f.load().读取应用数据()).settings.readCompleteThreshold, 85);
+  await s.更新设置({ readCompleteThreshold: 82 });
+  assert.equal((await f.load().读取应用数据()).settings.readCompleteThreshold, 100);
+
+  const raw = JSON.parse(await fs.readFile(f.dataPath, 'utf8'));
+  raw.settings.sortMode = 'type';
+  await fs.writeFile(f.dataPath, JSON.stringify(raw, null, 2));
+  assert.equal((await f.load().读取应用数据()).settings.sortMode, 'type-asc');
+});

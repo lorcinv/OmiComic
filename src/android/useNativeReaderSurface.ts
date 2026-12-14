@@ -1,4 +1,4 @@
-import { fitSpread, type PageSize } from "../reader/layout";
+import { fitSpread, rotatedBoundingSize, type PageSize } from "../reader/layout";
 import { useReducer, useRef, useLayoutEffect, type RefObject } from 'react';
 import type { AppSettings } from '../types';
 import type { ImageAdjustments } from '../../electron/shared/readerPreferences';
@@ -14,18 +14,41 @@ type SwipeSide = {kind:'web'} | {kind:'boundary';direction:1|-1} | {
 };
 type SwipeConfig = {
   pageKey:string;enabled:boolean;count:number;viewport:PageSize;mode:Parameters<typeof fitSpread>[2];
+  rotation?:number;nextRotation?:number;
   current?:SwipePage[];left?:SwipeSide;right?:SwipeSide;left2?:SwipeSide;right2?:SwipeSide;
   pendingTarget?:SwipeSide;
   pageToken?:number;commitAck?:number;retainedFor?:string;
 };
 
-function restingSlots(pages:SwipePage[],config:SwipeConfig,x:number,y:number) {
-  const sizes=fitSpread(pages.map(p=>({width:p.half?p.width/2:p.width,height:p.height})),config.viewport,config.mode);
+function roundCssPx(n:number) {
+  const dpr=window.devicePixelRatio||1;
+  return Math.round(n*dpr)/dpr;
+}
+
+function rotatedRectBounds(rect:{left:number;top:number;right:number;bottom:number},pivot:{x:number;y:number},rotation:number) {
+  if(Math.abs(rotation)<=0.001)return rect;
+  const rad=(rotation*Math.PI)/180,cos=Math.cos(rad),sin=Math.sin(rad);
+  const corners=[[rect.left,rect.top],[rect.right,rect.top],[rect.right,rect.bottom],[rect.left,rect.bottom]];
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  for(const [cx,cy] of corners){
+    const dx=cx-pivot.x,dy=cy-pivot.y;
+    const rx=pivot.x+dx*cos-dy*sin,ry=pivot.y+dx*sin+dy*cos;
+    if(rx<minX)minX=rx;
+    if(ry<minY)minY=ry;
+    if(rx>maxX)maxX=rx;
+    if(ry>maxY)maxY=ry;
+  }
+  return {left:minX,top:minY,right:maxX,bottom:maxY};
+}
+
+function restingSlots(pages:SwipePage[],config:SwipeConfig,x:number,y:number,rotation=0) {
+  const sizes=fitSpread(pages.map(p=>({width:p.half?p.width/2:p.width,height:p.height})),config.viewport,config.mode,rotation);
   const dpr=window.devicePixelRatio||1;
   const spreadWidth=sizes.reduce((sum,size)=>sum+size.width,0);
   const spreadHeight=Math.max(0,...sizes.map(size=>size.height));
-  let left=x+Math.max(0,(config.viewport.width-spreadWidth)/2);
-  const spreadTop=y+Math.max(0,(config.viewport.height-spreadHeight)/2);
+  const rotated=Math.abs(rotation)>0.001;
+  let left=x+(rotated?(config.viewport.width-spreadWidth)/2:Math.max(0,(config.viewport.width-spreadWidth)/2));
+  const spreadTop=y+(rotated?(config.viewport.height-spreadHeight)/2:Math.max(0,(config.viewport.height-spreadHeight)/2));
   return pages.map(({url,half},i)=>{
     const {width,height}=sizes[i];
     const top=spreadTop+(spreadHeight-height)/2;
@@ -40,12 +63,14 @@ function restingSide(side:SwipeSide|undefined,config:SwipeConfig,x:number,y:numb
   if(side?.kind!=='native'&&side?.kind!=='pending')return side;
   const {pages,missingAt,...target}=side;
   if(!pages.length)return side.kind==='pending'?{...target,slots:[]}:{kind:'web'};
+  const rotation=config.nextRotation??0;
+  const rotationPivot=[roundCssPx(x+config.viewport.width/2),roundCssPx(y+config.viewport.height/2)];
   // Reserve the other half of an incomplete pair until its true size arrives.
   if(missingAt!==undefined&&pages.length===1){
-    const pair=restingSlots([pages[0],pages[0]],config,x,y);
-    return {...target,slots:[pair[1-missingAt]]};
+    const pair=restingSlots([pages[0],pages[0]],config,x,y,rotation);
+    return {...target,rotation,rotationPivot,slots:[pair[1-missingAt]]};
   }
-  return {...target,slots:restingSlots(pages,config,x,y)};
+  return {...target,rotation,rotationPivot,slots:restingSlots(pages,config,x,y,rotation)};
 }
 
 type PanoramaConfig = {
@@ -73,15 +98,28 @@ function swipeGeometry(config:SwipeConfig, stage:HTMLElement, scene:Element|null
   styleFor:(node:Element)=>CSSStyleDeclaration, rectFor:(node:Element)=>DOMRect, complete:boolean,
   slots:{url:string;rect:number[];clip?:number[];joinPrevious?:boolean}[]) {
   if(!config.enabled)return {enabled:false};
+  const rotation=config.rotation??0;
+  const rotated=Math.abs(rotation)>0.001;
   // Translated preview siblings can double the stage scroll extent.
   const spread=stage.querySelector<HTMLElement>('.reader-page-spread');
+  const spreadRect=spread?rectFor(spread):null;
+  const pivot=spreadRect
+    ?{x:spreadRect.left+spreadRect.width/2,y:spreadRect.top+spreadRect.height/2}
+    :{x:clip.left+clip.width/2,y:clip.top+clip.height/2};
   const hidden=spread?.querySelector('[aria-hidden="true"],.reader-swipe-preview');
-  const width=spread?Math.max(hidden?0:spread.scrollWidth,rectFor(spread).width):stage.scrollWidth;
+  const width=spread?Math.max(hidden?0:spread.scrollWidth,spreadRect!.width):stage.scrollWidth;
+  const fitsWidth=rotated
+    ?(!spreadRect||rotatedBoundingSize(spreadRect,rotation).width<=stage.clientWidth+1.5)
+    :width<=stage.clientWidth+1;
   const inside=!spread||slots.every(slot=>{
     const bounds=slot.clip??slot.rect;
+    if(rotated){
+      const rb=rotatedRectBounds({left:bounds[0],top:bounds[1],right:bounds[2],bottom:bounds[3]},pivot,rotation);
+      return rb.left>=clip.left-1&&rb.right<=clip.right+1;
+    }
     return bounds[0]>=clip.left-1&&bounds[2]<=clip.right+1;
   });
-  const enabled=config.enabled&&complete&&inside&&stage.scrollLeft===0&&width<=stage.clientWidth+1
+  const enabled=config.enabled&&complete&&inside&&stage.scrollLeft===0&&fitsWidth
     &&!stage.hasAttribute('data-reader-restoring')&&!stage.classList.contains('is-panorama')
     &&(Number(stage.dataset.readerZoom)||1)<=1.001
     &&![...document.querySelectorAll(dialogSelector)]
@@ -94,7 +132,7 @@ function swipeGeometry(config:SwipeConfig, stage:HTMLElement, scene:Element|null
   // layout to 1/64 CSS px, which can cross a device-pixel rounding threshold.
   // Keep actual DOM geometry for overflow, transforms and deliberate gaps.
   if(config.current?.length===slots.length){
-    const resting=restingSlots(config.current,config,x,y);
+    const resting=restingSlots(config.current,config,x,y,rotation);
     const near=(a:number[],b:number[])=>a.length===b.length&&a.every((edge,i)=>Math.abs(edge-b[i])<=1.01/(window.devicePixelRatio||1));
     if(slots.every((slot,i)=>slot.url===resting[i].url&&slot.joinPrevious===resting[i].joinPrevious
       &&near(slot.rect,resting[i].rect)&&near(slot.clip??[],resting[i].clip??[]))){
@@ -135,9 +173,9 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
   const force=useRef<()=>void>();
   const panoramaRef=useRef(panorama);
   const hasSwipe=!!swipe,swipeKey=swipe?.enabled===false
-    ? swipe.pageKey+':off:'+swipe.commitAck+':'+swipe.retainedFor : JSON.stringify(swipe);
+    ? swipe.pageKey+':off:'+swipe.commitAck+':'+swipe.retainedFor+':'+(swipe.rotation??0) : JSON.stringify(swipe);
   // A pending half may become ready without changing pageKey or commitAck.
-  const pendingKey=swipe?.pendingTarget && JSON.stringify([swipe.pendingTarget,swipe.viewport,swipe.mode]);
+  const pendingKey=swipe?.pendingTarget && JSON.stringify([swipe.pendingTarget,swipe.viewport,swipe.mode,swipe.nextRotation??0]);
   useLayoutEffect(()=>{swipeRef.current=swipe;panoramaRef.current=panorama;refresh.current?.();},[swipeKey,pendingKey,panorama]);
   useLayoutEffect(()=>{force.current?.();},[revision]);
   useLayoutEffect(()=>{
@@ -167,7 +205,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
       });
       if(changed)observeLayout();
     });
-    if(scene)observer.observe(scene,{attributes:true,childList:true,subtree:true,attributeFilter:['style','class','hidden','aria-hidden','width','height','data-native-image','data-native-preview','data-native-work-key','data-reader-page-crop','data-reader-zoom','data-reader-restoring','data-reader-scrubbing','data-reader-scrub-target','data-reader-entry-pending','data-viewport-ready','data-panorama-jump-phase','data-panorama-entry-phase','data-panorama-jump-direction','data-panorama-transition-role','data-swipe-active']});
+    if(scene)observer.observe(scene,{attributes:true,childList:true,subtree:true,attributeFilter:['style','class','hidden','aria-hidden','width','height','data-native-image','data-native-preview','data-native-work-key','data-reader-page-crop','data-reader-zoom','data-reader-rotation','data-reader-restoring','data-reader-scrubbing','data-reader-scrub-target','data-reader-entry-pending','data-viewport-ready','data-panorama-jump-phase','data-panorama-entry-phase','data-panorama-jump-direction','data-panorama-transition-role','data-swipe-active']});
     const overlays=new MutationObserver(records=>{
       if(records.some(record=>record.target===document.body||
         [...record.addedNodes,...record.removedNodes,record.target].some(node=>node instanceof Element&&node.matches('dialog,[role="dialog"]'))))mark();
@@ -192,6 +230,13 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         const scrubTarget=element.dataset.readerScrubTarget;
         const slots:Array<{url:string;rect:number[];alpha:number;clip?:number[];half?:string;target?:boolean;anchor?:number[];joinPrevious?:boolean}>=[];
         const expected:number[][]=[];
+        const rotation=element.classList.contains('is-panorama')?0:(Number(element.dataset.readerRotation)||0);
+        const rotated=Math.abs(rotation)>0.001;
+        const spreadNode=element.querySelector<HTMLElement>('.reader-page-spread');
+        const spreadBox=spreadNode?rectFor(spreadNode):null;
+        const pivot=spreadBox
+          ?{x:spreadBox.left+spreadBox.width/2,y:spreadBox.top+spreadBox.height/2}
+          :{x:clip.left+clip.width/2,y:clip.top+clip.height/2};
         const visible=new Set<string>();
         const nodes=element.querySelectorAll<HTMLElement>('[data-native-image]');
         let previousPage:HTMLElement|undefined;
@@ -199,12 +244,19 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         const groupSelector='.reader-page-spread.is-double-page,.reader-swipe-group';
         for(const node of nodes){
           const r=rectFor(node);
-          if(r.width>0&&r.right<=clip.left&&r.bottom>clip.top&&r.top<clip.bottom){
+          if(!rotated&&r.width>0&&r.right<=clip.left&&r.bottom>clip.top&&r.top<clip.bottom){
             previousPage=node.closest('[data-reader-page-crop],[aria-hidden="true"]')?undefined:node;
             previousVisible=false;
             continue;
           }
-          if(r.width<=0||r.height<=0||r.left>=clip.right||r.bottom<=clip.top||r.top>=clip.bottom)continue;
+          const vr=rotated?rotatedRectBounds(r,pivot,rotation):r;
+          if(r.width<=0||r.height<=0||vr.right<=clip.left||vr.left>=clip.right||vr.bottom<=clip.top||vr.top>=clip.bottom){
+            if(rotated&&r.width>0&&r.height>0){
+              previousPage=node.closest('[data-reader-page-crop],[aria-hidden="true"]')?undefined:node;
+              previousVisible=false;
+            }
+            continue;
+          }
           if(node.closest('.reader-page-frame[aria-hidden="true"],.reader-swipe-preview[data-swipe-active="false"]')||styleFor(node).visibility==='hidden')continue;
           let alpha=1;
           for(let parent:HTMLElement|null=node;parent&&parent!==element;parent=parent.parentElement)alpha*=Number(styleFor(parent).opacity);
@@ -236,7 +288,8 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         // still belongs to this frame; omitting it used to commit a blank edge.
         element.querySelectorAll<HTMLElement>('.reader-page-loading').forEach(node=>{
           const page=node.closest<HTMLElement>('.reader-page-frame');if(!page)return;
-          const r=rectFor(page);if(r.width>0&&r.height>0&&r.right>clip.left&&r.left<clip.right&&r.bottom>clip.top&&r.top<clip.bottom&&styleFor(page).visibility!=='hidden'){expected.push(nativeRasterRectangle(r,window.devicePixelRatio||1));if(page.dataset.nativeWorkKey)visible.add(page.dataset.nativeWorkKey);}
+          const r=rectFor(page),vr=rotated?rotatedRectBounds(r,pivot,rotation):r;
+          if(r.width>0&&r.height>0&&vr.right>clip.left&&vr.left<clip.right&&vr.bottom>clip.top&&vr.top<clip.bottom&&styleFor(page).visibility!=='hidden'){expected.push(nativeRasterRectangle(r,window.devicePixelRatio||1));if(page.dataset.nativeWorkKey)visible.add(page.dataset.nativeWorkKey);}
         });
         const modal=scene?.querySelector('.mobile-sheet-overlay,.reader-tool-panel') || document.querySelector(dialogSelector);
         const previews:Array<{url:string;rect:number[];clip:number[]}>=[];
@@ -283,7 +336,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
               &&!element.matches('[data-reader-restoring],[data-reader-scrubbing],[data-panorama-jump-phase],[data-panorama-entry-phase]')};
           if(gestureArea)gestureArea.current=nativePanorama.enabled?nativePanorama.safeArea:undefined;
         }
-        const message={session,pendingSlots,nativePanorama,panoramaSyncAck:nativePanorama?.syncAck,commitAck:config?.commitAck??0,retainedFor:config?.retainedFor,pageKey:config?.pageKey,nativeSwipe,viewportWidth:window.innerWidth,clip:rectangle(clip),slots,expected,visible:[...visible],previews,nativeExpected:expected.length>0,loading:expected.length>slots.length,panorama:element.classList.contains('is-panorama'),scrubbing:element.hasAttribute('data-reader-scrubbing'),zoom,restoring:element.hasAttribute('data-reader-restoring')};
+        const message={session,pendingSlots,nativePanorama,panoramaSyncAck:nativePanorama?.syncAck,commitAck:config?.commitAck??0,retainedFor:config?.retainedFor,pageKey:config?.pageKey,nativeSwipe,viewportWidth:window.innerWidth,clip:rectangle(clip),rotation,rotationPivot:[roundCssPx(pivot.x),roundCssPx(pivot.y)],slots,expected,visible:[...visible],previews,nativeExpected:expected.length>0,loading:expected.length>slots.length,panorama:element.classList.contains('is-panorama'),scrubbing:element.hasAttribute('data-reader-scrubbing'),zoom,restoring:element.hasAttribute('data-reader-restoring')};
         const key=JSON.stringify(message);if(key!==last){last=key;androidNotify('readerFrame',{...message,sequence:++geometrySequence});}
       }
       frame=requestAnimationFrame(paint);

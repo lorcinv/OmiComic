@@ -19,21 +19,21 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows 和 Android 最新版为 **1.2.22**，macOS 最新版为 **1.2.21**。
+Windows 和 Android 最新版为 **1.2.23**，macOS 最新版为 **1.2.22**。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-Setup-1.2.22-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-Portable-1.2.22-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.22 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-android.apk) |
-| macOS · Apple Silicon（M 系列，arm64） | [1.2.21 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.21 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.21/OmiComic-1.2.21-mac-x64.zip) |
+| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Setup-1.2.23-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Portable-1.2.23-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.23 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-android.apk) |
+| macOS · Apple Silicon（M 系列，arm64） | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-x64.zip) |
 
 - **Windows**：安装版运行 EXE 按提示安装；免安装版完整解压后运行 `OmiComic.exe`。
 - **Android**：安装 APK，可直接覆盖升级。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.22 更新亮点**　Android 单页、双页和全景翻页全面重构，拖拽顺滑跟手，恢复超采样清晰度并优化跳页及连续翻页预读；首页刷新响应更快，支持首次刷新检测失效资源；预览条页码更清晰，阅读背景和桌面按钮配色更柔和。 [本次更新](docs/releases/v1.2.22.md) · [版本记录](docs/releases/README.md)
+> **1.2.23 更新亮点**　Windows 和 Android 阅读器新增画面旋转（支持角度拖动、快捷角度与翻页锁定旋转），资源库支持按已读进度升降序排列和三段式「阅读状态」筛选（覆盖外层文件夹），设置新增 80%–100% 已读判定比例；双端支持多选批量快速标签，修复桌面端多选点击和收藏排序错乱，打磨三段开关和显示选项排版细节。 [本次更新](docs/releases/v1.2.23.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

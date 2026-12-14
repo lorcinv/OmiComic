@@ -78,7 +78,9 @@ async function setup(platform: 'desktop' | 'android', suffix = '') {
   const sortRandom = () => {
     options();
     fireEvent.click(screen.getByRole('combobox', { name: platform === 'android' ? '资源库默认排序' : '排序方式' }));
-    fireEvent.click(screen.getByRole('option', { name: '随机排序' }));
+    expect(screen.queryByRole('option', { name: '随机排序' })).toBeNull();
+    fireEvent.click(screen.getByRole('option', { name: '名称升序' }));
+    fireEvent.click(randomSwitch());
     closeOptions();
   };
   const back = () => {

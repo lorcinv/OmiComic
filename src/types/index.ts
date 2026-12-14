@@ -8,7 +8,15 @@ export type 阅读资源类型 = "folder" | "image" | "archive" | "pdf" | "epub"
 export type 卡片尺寸 = "small" | "medium" | "large";
 export type 主题配色 = "mist" | "nord" | "sand" | "night";
 export type 每页数量 = 50 | 100 | 150 | 200 | 500;
-export type 排序方式 = "name-asc" | "name-desc" | "time-asc" | "time-desc" | "type";
+export type 排序方式 =
+  | "name-asc"
+  | "name-desc"
+  | "time-asc"
+  | "time-desc"
+  | "type-asc"
+  | "type-desc"
+  | "progress-asc"
+  | "progress-desc";
 export type 进度文本模式 = "page" | "percent";
 export type 进度条粗细 = "thin" | "normal" | "thick";
 export type 阅读器缩放模式 = "fit-window" | "fit-width" | "fit-height" | "original";
@@ -77,6 +85,7 @@ export interface AppSettings {
   sortDirection: "asc" | "desc";
   folderFirst: boolean;
   hideBookshelfItemsInLibrary: boolean;
+  readCompleteThreshold?: number;
   showProgressBar: boolean;
   showProgressText: boolean;
   progressTextMode: 进度文本模式;
@@ -472,6 +481,7 @@ export interface OmiComicApi {
   reorderFavorites(orderedResourceKeys: string[]): Promise<操作结果<FavoriteItem[]>>;
   removeFavorite(resourceKey: string): Promise<操作结果<null>>;
   updateResourceMeta(input: ResourceMetaInput): Promise<操作结果<ResourceMetaItem>>;
+  batchAddResourceTags?(inputs: ResourceMetaInput[], tags: string[]): Promise<操作结果<ResourceMetaItem[]>>;
   updateTagOrder(tags: string[]): Promise<操作结果<string[]>>;
   deleteTags(tags: string[]): Promise<操作结果<OmiComicAppData>>;
   createBookshelf(input: { name: string }): Promise<操作结果<Bookshelf>>;

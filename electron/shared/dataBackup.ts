@@ -82,6 +82,11 @@ export function parseDataBackup(raw: string): DataBackup {
   if (settings.confirmBeforeBatchDelete === null) delete settings.confirmBeforeBatchDelete;
   if (settings.colorTheme !== undefined && !['mist', 'nord', 'sand', 'night'].includes(String(settings.colorTheme))) fail();
   if (settings.confirmBeforeBatchDelete !== undefined && !object(settings.confirmBeforeBatchDelete)) fail();
+  if (settings.sortMode === 'type') settings.sortMode = 'type-asc';
+  if (settings.readCompleteThreshold !== undefined) {
+    const threshold = Number(settings.readCompleteThreshold);
+    settings.readCompleteThreshold = [80, 85, 90, 95, 100].includes(threshold) ? threshold : 100;
+  }
   const copy = createDataBackup(d as unknown as OmiComicAppData, value.platform, value.appVersion, new Date(value.exportedAt));
   return copy;
 }
@@ -181,7 +186,12 @@ export function mergeBackup(local: OmiComicAppData, backup: DataBackup, options:
   const settings: AppSettings = structuredClone(local.settings);
   if (options.includeSettings) {
     if (backup.platform === backupPlatform(platform)) Object.assign(settings, incoming.settings);
-    else for (const key of ['language', 'colorTheme', 'showHomePage', 'readerAutoRead', 'desktopReaderPreviews', 'desktopHidePreviewOnRailClick', 'desktopPreviewWidth', 'mobileReaderPreviews', 'mobilePreviewWidth', 'mobileHidePreviewOnRailClick', 'readerVolumePanoramaPages', 'readerPageMode', 'readerDefaultFlow', 'readerDefaultPanorama', 'readerDefaultImmersive', 'doublePageFirstSingle', 'doublePageDirection', 'smartDetectSpreadPage', 'tagSearchMode', 'searchSplitSpaces'] as const) if (incoming.settings[key] !== undefined) Object.assign(settings, { [key]: incoming.settings[key] });
+    else for (const key of ['language', 'colorTheme', 'showHomePage', 'readerAutoRead', 'desktopReaderPreviews', 'desktopHidePreviewOnRailClick', 'desktopPreviewWidth', 'mobileReaderPreviews', 'mobilePreviewWidth', 'mobileHidePreviewOnRailClick', 'readerVolumePanoramaPages', 'readerPageMode', 'readerDefaultFlow', 'readerDefaultPanorama', 'readerDefaultImmersive', 'doublePageFirstSingle', 'doublePageDirection', 'smartDetectSpreadPage', 'tagSearchMode', 'searchSplitSpaces', 'readCompleteThreshold'] as const) if (incoming.settings[key] !== undefined) Object.assign(settings, { [key]: incoming.settings[key] });
+  }
+  if ((settings.sortMode as string) === 'type') settings.sortMode = 'type-asc';
+  if (settings.readCompleteThreshold !== undefined) {
+    const threshold = Number(settings.readCompleteThreshold);
+    settings.readCompleteThreshold = [80, 85, 90, 95, 100].includes(threshold) ? threshold : 100;
   }
   settings.readerVolumePanoramaPages = normalizePanoramaPageStep(settings.readerVolumePanoramaPages);
   settings.desktopReaderPreviews = settings.desktopReaderPreviews !== false;

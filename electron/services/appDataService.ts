@@ -18,7 +18,15 @@ export type 资源类型 = "folder" | "image" | "archive" | "pdf" | "epub" | "mo
 export type 卡片尺寸 = "small" | "medium" | "large";
 export type 主题配色 = "mist" | "nord" | "sand" | "night";
 export type 每页数量 = 50 | 100 | 150 | 200 | 500;
-export type 排序方式 = "name-asc" | "name-desc" | "time-asc" | "time-desc" | "type";
+export type 排序方式 =
+  | "name-asc"
+  | "name-desc"
+  | "time-asc"
+  | "time-desc"
+  | "type-asc"
+  | "type-desc"
+  | "progress-asc"
+  | "progress-desc";
 export type 排序方向 = "asc" | "desc";
 export type 进度文本模式 = "page" | "percent";
 export type 进度条粗细 = "thin" | "normal" | "thick";
@@ -75,6 +83,7 @@ export interface AppSettings {
   sortDirection: 排序方向;
   folderFirst: boolean;
   hideBookshelfItemsInLibrary: boolean;
+  readCompleteThreshold?: number;
   showProgressBar: boolean;
   showProgressText: boolean;
   progressTextMode: 进度文本模式;
@@ -263,7 +272,8 @@ const 最近打开默认上限: 最近打开记录上限 = 50;
 const 默认书架ID = "bookshelf-default";
 const 每页数量选项 = new Set<number>([50, 100, 150, 200, 500]);
 const 卡片尺寸选项 = new Set<string>(["small", "medium", "large"]);
-const 排序方式选项 = new Set<string>(["name-asc", "name-desc", "time-asc", "time-desc", "type"]);
+const 排序方式选项 = new Set<string>(["name-asc", "name-desc", "time-asc", "time-desc", "type-asc", "type-desc", "progress-asc", "progress-desc"]);
+const 已读判定阈值选项 = new Set<number>([80, 85, 90, 95, 100]);
 const 进度文本模式选项 = new Set<string>(["page", "percent"]);
 const 进度条粗细选项 = new Set<string>(["thin", "normal", "thick"]);
 const 阅读器缩放模式选项 = new Set<string>(["fit-window", "fit-width", "fit-height", "original"]);
@@ -300,6 +310,7 @@ const 默认设置: AppSettings = {
   sortDirection: "asc",
   folderFirst: true,
   hideBookshelfItemsInLibrary: true,
+  readCompleteThreshold: 100,
   showProgressBar: true,
   showProgressText: true,
   progressTextMode: "page",
@@ -446,9 +457,14 @@ function 修正设置(输入: unknown): AppSettings {
   const pageSize = 每页数量选项.has(Number(设置.pageSize))
     ? Number(设置.pageSize) as 每页数量
     : 默认设置.pageSize;
-  const sortMode = 排序方式选项.has(String(设置.sortMode))
-    ? 设置.sortMode as 排序方式
+  const rawSortMode = 设置.sortMode === "type" ? "type-asc" : String(设置.sortMode);
+  const sortMode = 排序方式选项.has(rawSortMode)
+    ? rawSortMode as 排序方式
     : 默认设置.sortMode;
+  const rawThreshold = 读取数字(设置.readCompleteThreshold);
+  const readCompleteThreshold = rawThreshold !== undefined && 已读判定阈值选项.has(rawThreshold)
+    ? rawThreshold
+    : 默认设置.readCompleteThreshold;
   const progressTextMode = 进度文本模式选项.has(String(设置.progressTextMode))
     ? 设置.progressTextMode as 进度文本模式
     : 默认设置.progressTextMode;
@@ -523,6 +539,7 @@ function 修正设置(输入: unknown): AppSettings {
     hideBookshelfItemsInLibrary: typeof 设置.hideBookshelfItemsInLibrary === "boolean"
       ? 设置.hideBookshelfItemsInLibrary
       : 默认设置.hideBookshelfItemsInLibrary,
+    readCompleteThreshold,
     showProgressBar: typeof 设置.showProgressBar === "boolean"
       ? 设置.showProgressBar
       : 默认设置.showProgressBar,
@@ -1557,10 +1574,9 @@ export async function 更新收藏整理信息(resourceKey: string, 输入: 整�
     tags: 整理信息.tags,
     updatedAt: 更新后收藏.updatedAt,
   };
-  数据.favorites = [
-    更新后收藏,
-    ...数据.favorites.filter((项目) => 项目.resourceKey !== resourceKey),
-  ].map((项目, 索引) => ({ ...项目, sortIndex: 索引 }));
+  数据.favorites = 数据.favorites.map((项目) => (
+    项目.resourceKey === resourceKey ? 更新后收藏 : 项目
+  ));
   await 保存应用数据(数据);
   return 更新后收藏;
 }
@@ -1589,13 +1605,12 @@ export async function 重排收藏(orderedResourceKeys: string[]): Promise<Favor
   return 数据.favorites;
 }
 
-export async function 更新资源整理信息(输入: ResourceMetaInput): Promise<ResourceMetaItem> {
-  if (!正在数据变更事务中()) return 排队执行数据变更(() => 更新资源整理信息(输入));
-  const 数据 = await 读取应用数据();
-  if (!资源类型选项.has(输入.sourceType)) throw new Error("INVALID_RESOURCE_META_TYPE");
-  const 原信息 = 数据.resourceMeta[输入.resourceKey] ?? 数据.favorites.find(item=>item.resourceKey===输入.resourceKey);
-  const 整理信息 = 修正整理信息({note:输入.note ?? 原信息?.note,tags:输入.tags ?? 原信息?.tags});
-  const 当前时间 = Date.now();
+function 写入资源整理信息到数据(
+  数据: OmiComicAppData,
+  输入: ResourceMetaInput,
+  整理信息: Required<Pick<整理信息输入, "note" | "tags">>,
+  当前时间: number,
+): ResourceMetaItem {
   const 元数据: ResourceMetaItem = {
     resourceKey: 输入.resourceKey,
     sourcePath: 输入.sourcePath,
@@ -1606,27 +1621,55 @@ export async function 更新资源整理信息(输入: ResourceMetaInput): Promi
     updatedAt: 当前时间,
   };
   数据.resourceMeta[输入.resourceKey] = 元数据;
+  数据.favorites = 数据.favorites.map((项目) => (
+    项目.resourceKey !== 输入.resourceKey ? 项目 : {
+      ...项目,
+      title: 输入.title || 项目.title,
+      sourcePath: 输入.sourcePath || 项目.sourcePath,
+      sourceType: 输入.sourceType === "folder" || 输入.sourceType === "archive" || 输入.sourceType === "pdf" || 输入.sourceType === "epub" || 输入.sourceType === "mobi"
+        ? 输入.sourceType
+        : 项目.sourceType,
+      note: 整理信息.note,
+      tags: 整理信息.tags,
+      updatedAt: 当前时间,
+    }
+  ));
+  return 元数据;
+}
 
-  const 收藏 = 数据.favorites.find((项目) => 项目.resourceKey === 输入.resourceKey);
-  if (收藏) {
-    数据.favorites = [
-      {
-        ...收藏,
-        title: 输入.title || 收藏.title,
-        sourcePath: 输入.sourcePath || 收藏.sourcePath,
-        sourceType: 输入.sourceType === "folder" || 输入.sourceType === "archive" || 输入.sourceType === "pdf" || (输入.sourceType === "epub" || 输入.sourceType==="mobi")
-          ? 输入.sourceType
-          : 收藏.sourceType,
-        note: 整理信息.note,
-        tags: 整理信息.tags,
-        updatedAt: 当前时间,
-      },
-      ...数据.favorites.filter((项目) => 项目.resourceKey !== 输入.resourceKey),
-    ].map((项目, 索引) => ({ ...项目, sortIndex: 索引 }));
-  }
+export async function 更新资源整理信息(输入: ResourceMetaInput): Promise<ResourceMetaItem> {
+  if (!正在数据变更事务中()) return 排队执行数据变更(() => 更新资源整理信息(输入));
+  const 数据 = await 读取应用数据();
+  if (!资源类型选项.has(输入.sourceType)) throw new Error("INVALID_RESOURCE_META_TYPE");
+  const 原信息 = 数据.resourceMeta[输入.resourceKey] ?? 数据.favorites.find(item=>item.resourceKey===输入.resourceKey);
+  const 整理信息 = 修正整理信息({note:输入.note ?? 原信息?.note,tags:输入.tags ?? 原信息?.tags});
+  const 元数据 = 写入资源整理信息到数据(数据, 输入, 整理信息, Date.now());
 
   await 保存应用数据(数据);
-  return 数据.resourceMeta[输入.resourceKey];
+  return 元数据;
+}
+
+export async function 批量添加资源标签(inputs: ResourceMetaInput[], addedTags: string[]): Promise<ResourceMetaItem[]> {
+  if (!正在数据变更事务中()) return 排队执行数据变更(() => 批量添加资源标签(inputs, addedTags));
+  const 新增标签 = 修正整理信息({ tags: addedTags }).tags;
+  if (新增标签.length === 0 || inputs.length === 0) return [];
+  const 数据 = await 读取应用数据();
+  const 当前时间 = Date.now();
+  const 已处理 = new Set<string>();
+  const 结果: ResourceMetaItem[] = [];
+  for (const 输入 of inputs) {
+    if (已处理.has(输入.resourceKey)) continue;
+    if (!资源类型选项.has(输入.sourceType)) throw new Error("INVALID_RESOURCE_META_TYPE");
+    已处理.add(输入.resourceKey);
+    const 原信息 = 数据.resourceMeta[输入.resourceKey] ?? 数据.favorites.find((项目) => 项目.resourceKey === 输入.resourceKey);
+    const 整理信息 = 修正整理信息({
+      note: 原信息?.note,
+      tags: [...(原信息?.tags ?? []), ...新增标签],
+    });
+    结果.push(写入资源整理信息到数据(数据, 输入, 整理信息, 当前时间));
+  }
+  if (结果.length > 0) await 保存应用数据(数据);
+  return 结果;
 }
 
 export async function 更新标签顺序(tags: string[]): Promise<string[]> {

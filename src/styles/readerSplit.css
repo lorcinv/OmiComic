@@ -45,24 +45,26 @@ html[data-platform="android"] .is-mobile-reader .is-toolbar-bookmark .reader-boo
 .reader-sidebar-split .reader-split-toggle { width: 100%; padding: 10px; border-radius: 7px; }
 .reader-sidebar-collapse-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 10px; border-radius: 7px; }
 .reader-sidebar-collapse-label { display: inline-flex; align-items: center; gap: 7px; }
-.reader-sidebar-collapse-toggle .reader-paging-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.reader-sidebar-collapse-toggle :is(.reader-paging-icon, .reader-rotate-icon) { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .reader-sidebar-collapse-chevron { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; transition: transform .15s ease; }
 .reader-sidebar-collapse-toggle[aria-expanded="true"] .reader-sidebar-collapse-chevron { transform: rotate(180deg); }
 .reader-sidebar-collapse-body { display: grid; gap: 12px; padding-top: 4px; }
+.reader-rotate-presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.reader-rotate-presets button { padding: 7px 2px; border-radius: 7px; font-size: calc(12px * var(--desktop-font-scale, 1)); font-variant-numeric: tabular-nums; text-align: center; }
+.reader-rotate-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .reader-split-state { margin-left: auto; color: inherit; }
 .mobile-sheet .reader-split-toggle { min-width: 0; gap: 5px; }
-.mobile-sheet .reader-extra-tools > button:first-child { flex: 1; }
-.mobile-sheet .reader-extra-tools > button:last-child:not(:first-child) { flex: 0 0 auto; }
-.mobile-sheet .reader-zoom-actions { flex-wrap: nowrap; }
-.mobile-sheet .reader-zoom-actions .reader-fit-select { min-width: 0; flex: 1; }
 @media (max-width: 390px) {
-  .mobile-sheet .reader-zoom-actions { gap: 5px; }
-  .mobile-sheet .reader-zoom-actions button { padding-left: 9px; padding-right: 9px; }
-  .mobile-sheet .reader-zoom-actions .reader-panorama-toggle { min-width: 64px; }
-  .mobile-sheet .reader-split-toggle svg { width: 17px; }
+  .mobile-sheet .reader-actions { --mobile-reader-grid-gap: 6px; }
+  .mobile-sheet .reader-actions button { padding-inline: 8px; }
+  .mobile-sheet .reader-zoom-actions .glass-select-trigger { padding-inline: 8px 6px; }
 }
 @media (max-width: 350px) {
-  .mobile-sheet .reader-actions .reader-zoom-actions { gap: 5px; }
-  .mobile-sheet .reader-zoom-actions button { padding-inline: 6px; }
-  .mobile-sheet .reader-zoom-actions .glass-select-trigger { gap: 3px; }
+  .mobile-sheet .reader-actions { --mobile-reader-grid-gap: 5px; }
+  .mobile-sheet .reader-actions button { padding-inline: 5px; }
+  .mobile-sheet .reader-reading-actions button,
+  .mobile-sheet .reader-zoom-actions > button,
+  .mobile-sheet .reader-extra-tools > button,
+  .mobile-sheet .reader-paging-toggle { gap: 4px; }
+  .mobile-sheet .reader-zoom-actions .glass-select-trigger { padding-inline: 6px 5px; gap: 3px; }
 }

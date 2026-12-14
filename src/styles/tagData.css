@@ -35,9 +35,10 @@
 [data-omi-layout="desktop"] .organize-drawer.quick-tags-drawer { background:color-mix(in srgb,var(--玻璃基色) 78%,transparent); backdrop-filter:blur(18px) saturate(1.16); -webkit-backdrop-filter:blur(18px) saturate(1.16); } /* taste-skill-ignore: requested surface matches the existing desktop glass menus. */
 .quick-tags-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:22px 24px 16px; }
 .quick-tags-heading h2 { margin:0; font-size:20px; }
+.quick-tags-list button:disabled { opacity:.6; cursor:default; }
 .quick-tags-content { flex:1; min-height:0; display:flex; flex-direction:column; gap:14px; padding:8px 24px 24px; }
 .quick-tags-group { flex:1 1 0; min-height:0; display:flex; flex-direction:column; gap:12px; }
-.quick-tags-group:first-child { flex:0 1 auto; max-height:40%; }
+.quick-tags-group:first-of-type { flex:0 1 auto; max-height:40%; }
 .quick-tags-group h3 { display:flex; justify-content:space-between; margin:0; font-size:14px; font-weight:600; }
 .quick-tags-group h3 span { color:var(--次文字); font-variant-numeric:tabular-nums; }
 .quick-tags-list { flex:1; min-height:0; overflow-x:hidden; overflow-y:auto; touch-action:pan-y; display:flex; align-content:flex-start; flex-wrap:wrap; gap:10px 8px; padding:0; border:0; border-radius:0; scrollbar-width:none; overscroll-behavior:contain; }

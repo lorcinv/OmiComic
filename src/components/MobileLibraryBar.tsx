@@ -2,7 +2,7 @@ import { t } from '../i18n';
 import { useEffect, useRef } from 'react';
 import Icon from "./MobileIcon";
 interface Props {
-  title: string; onDrawer?: () => void; drawerLabel?: string; onOptions: () => void;
+  title: string; onDrawer?: () => void; drawerLabel?: string; onOptions: () => void; optionsActive?: boolean;
   layout: 'grid' | 'list'; onLayout: () => void;
   searchOpen: boolean; query: string; onQuery: (value: string) => void; onSearch: (open: boolean) => void;
   suggestions: string[]; detail?: boolean;
@@ -27,7 +27,7 @@ export default function MobileLibraryBar(p: Props) {
     </> : <>
       {p.onDrawer && <button className="mobile-icon-button" onClick={p.onDrawer} aria-label={p.drawerLabel ?? t("资源库目录")}><Icon name="menu"/></button>}
       <h1 className="mobile-library-title">{p.title}</h1>
-      {!p.detail && <><button className={`mobile-icon-button ${p.query ? 'is-active' : ''}`} onClick={() => { requestFocus.current = true; p.onSearch(true); }} aria-label={t("搜索")}><Icon name="search"/></button><button className="mobile-icon-button" onClick={p.onLayout} aria-label={p.layout === 'grid' ? t("切换列表卡片") : t("切换网格卡片")}><Icon name={p.layout === 'grid' ? 'list' : 'grid'}/></button><button className="mobile-icon-button" onClick={p.onOptions} aria-label={t("显示选项")}><Icon name="more"/></button></>}
+      {!p.detail && <><button className={`mobile-icon-button ${p.query ? 'is-active' : ''}`} onClick={() => { requestFocus.current = true; p.onSearch(true); }} aria-label={t("搜索")}><Icon name="search"/></button><button className="mobile-icon-button" onClick={p.onLayout} aria-label={p.layout === 'grid' ? t("切换列表卡片") : t("切换网格卡片")}><Icon name={p.layout === 'grid' ? 'list' : 'grid'}/></button><button className={`mobile-icon-button ${p.optionsActive ? 'is-filter-active' : ''}`} onClick={p.onOptions} aria-label={t("显示选项")}><Icon name="more"/></button></>}
     </>}
   </header>;
 }

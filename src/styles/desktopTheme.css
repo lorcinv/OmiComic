@@ -41,7 +41,7 @@
 }
 
 /* :is keeps nested controls (including Select) above older component rules. */
-[data-omi-layout="desktop"] :is(.library-controls, .reader-tool-panel, .view-options-popover, .pagination-bar, .reader-toolbar, .reader-footer, .resource-detail-toolbar, .resource-detail-footer, .resource-detail-preview-controls, .directory-navigation, .settings-window, .root-delete-dialog, .virtual-folder-dialog, .local-file-dialog) :is(button, summary, .glass-select-trigger),
+[data-omi-layout="desktop"] :is(.library-controls, .reader-tool-panel, .view-options-popover, .pagination-bar, .reader-toolbar, .reader-footer, .resource-detail-toolbar, .resource-detail-footer, .resource-detail-preview-controls, .directory-navigation, .settings-window, .root-delete-dialog, .virtual-folder-dialog, .local-file-dialog) :is(button:not(.read-status-segment-btn), summary, .glass-select-trigger),
 [data-omi-layout="desktop"] :is(.secondary-action, .add-library-button, .root-library-picker > summary) {
   border-color: transparent;
   color: var(--控件文字);
@@ -50,14 +50,14 @@
   backdrop-filter: none;
 }
 
-[data-omi-layout="desktop"] :is(.library-controls, .reader-tool-panel, .view-options-popover, .pagination-bar, .reader-toolbar, .reader-footer, .resource-detail-toolbar, .resource-detail-footer, .resource-detail-preview-controls, .directory-navigation, .settings-window, .root-delete-dialog, .virtual-folder-dialog, .local-file-dialog) :is(button, summary, .glass-select-trigger):hover:not(:disabled, .primary-action, .resource-detail-read-button, .danger-action, .local-file-danger, .is-active, [aria-pressed="true"], [aria-selected="true"]),
+[data-omi-layout="desktop"] :is(.library-controls, .reader-tool-panel, .view-options-popover, .pagination-bar, .reader-toolbar, .reader-footer, .resource-detail-toolbar, .resource-detail-footer, .resource-detail-preview-controls, .directory-navigation, .settings-window, .root-delete-dialog, .virtual-folder-dialog, .local-file-dialog) :is(button, summary, .glass-select-trigger):hover:not(:disabled, .primary-action, .resource-detail-read-button, .danger-action, .local-file-danger, .is-active, .read-status-segment-btn, [aria-pressed="true"], [aria-selected="true"]),
 [data-omi-layout="desktop"] :is(.secondary-action, .add-library-button, .root-library-picker > summary):hover:not(:disabled) {
   background: var(--控件悬停);
 }
 
 [data-omi-layout="desktop"] .library-controls .selection-toolbar button { color: var(--控件文字); }
 
-[data-omi-layout="desktop"] :is(.library-controls, .reader-toolbar, .reader-footer, .reader-display-sidebar) :is(button, summary, .glass-select-trigger):is(.is-active, [aria-pressed="true"], [aria-selected="true"]):not(:disabled, .reader-direction-toggle, .reader-flow-toggle, .reader-page-count-toggle),
+[data-omi-layout="desktop"] :is(.library-controls, .reader-toolbar, .reader-footer, .reader-display-sidebar) :is(button, summary, .glass-select-trigger):is(.is-active, [aria-pressed="true"], [aria-selected="true"]):not(:disabled, .reader-direction-toggle, .reader-flow-toggle, .reader-page-count-toggle, .read-status-segment-btn),
 [data-omi-layout="desktop"] button:is(.primary-action, .resource-detail-read-button):not(:disabled) {
   border-color: transparent;
   color: var(--强调文字);

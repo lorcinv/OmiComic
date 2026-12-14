@@ -14,7 +14,15 @@ export type 阅读页类型 = "folder-image" | "archive-image" | "pdf-page" | "e
 export type 阅读资源类型 = "folder" | "image" | "archive" | "pdf" | "epub" | "mobi";
 export type 卡片尺寸 = "small" | "medium" | "large";
 export type 每页数量 = 50 | 100 | 150 | 200 | 500;
-export type 排序方式 = "name-asc" | "name-desc" | "time-asc" | "time-desc" | "type";
+export type 排序方式 =
+  | "name-asc"
+  | "name-desc"
+  | "time-asc"
+  | "time-desc"
+  | "type-asc"
+  | "type-desc"
+  | "progress-asc"
+  | "progress-desc";
 export type 进度文本模式 = "page" | "percent";
 export type 进度条粗细 = "thin" | "normal" | "thick";
 export type 阅读器缩放模式 = "fit-window" | "fit-width" | "fit-height" | "original";
@@ -54,6 +62,7 @@ export interface AppSettings {
   sortDirection: "asc" | "desc";
   folderFirst: boolean;
   hideBookshelfItemsInLibrary: boolean;
+  readCompleteThreshold?: number;
   showProgressBar: boolean;
   showProgressText: boolean;
   progressTextMode: 进度文本模式;
@@ -421,6 +430,8 @@ contextBridge.exposeInMainWorld("omicomic", {
     ipcRenderer.invoke("数据:移除收藏", resourceKey),
   updateResourceMeta: (输入: ResourceMetaInput): Promise<操作结果<ResourceMetaItem>> =>
     ipcRenderer.invoke("数据:更新资源整理信息", 输入),
+  batchAddResourceTags: (inputs: ResourceMetaInput[], tags: string[]): Promise<操作结果<ResourceMetaItem[]>> =>
+    ipcRenderer.invoke("数据:批量添加资源标签", inputs, tags),
   updateTagOrder: (tags: string[]): Promise<操作结果<string[]>> =>
     ipcRenderer.invoke("数据:更新标签顺序", tags),
   deleteTags: (tags: string[]): Promise<操作结果<OmiComicAppData>> =>

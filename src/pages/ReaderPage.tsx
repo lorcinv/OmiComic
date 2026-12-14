@@ -451,6 +451,8 @@ function ReaderPage({
   const [全景模式, 设置全景模式] = useState(初始阅读状态.视图.panorama);
   const [拆分宽页, 设置拆分宽页] = useState(初始阅读状态.视图.splitWidePages === true);
   const [拆页位置, 设置拆页位置] = useState<Record<number, SplitPart>>({ [初始阅读状态.索引]: splitPart(初始阅读状态.视图.splitPageHalf, 初始阅读状态.视图.pageDirection === 'right-to-left') });
+  const [旋转角度, 设置旋转角度] = useState(0);
+  const [锁定旋转, 设置锁定旋转] = useState(false);
   const [工具面板打开, 设置工具面板打开] = useState(false);
   const [桌面阅读设置打开, 设置桌面阅读设置打开] = useState(false);
   const [双页配对起点, 设置双页配对起点] = useState(初始阅读状态.配对起点);
@@ -506,7 +508,7 @@ function ReaderPage({
   const 上次滚轮时间 = useRef(0);
   const 相邻资源切换中 = useRef(false);
   const 阅读区域 = useRef<HTMLDivElement>(null);
-  const 自由缩放 = useReaderZoom(阅读区域, `${resource?.resourceKey}:${缩放模式}:${全景模式}:${阅读流向}`, {panorama:全景模式,vertical:阅读流向==='vertical',pageSwipe:手机布局&&!全景模式,doubleTapZoom:isNativeMobile(),onBegin:()=>取消全景异步导航(true)});
+  const 自由缩放 = useReaderZoom(阅读区域, `${resource?.resourceKey}:${缩放模式}:${全景模式}:${阅读流向}`, {panorama:全景模式,vertical:阅读流向==='vertical',pageSwipe:手机布局&&!全景模式,doubleTapZoom:isNativeMobile(),rotation:全景模式?0:旋转角度,domRotated:!原生图片核心,onBegin:()=>取消全景异步导航(true)});
   const 上次全景几何缩放 = useRef(自由缩放.scale);
   const 全景页面流 = useRef<HTMLDivElement>(null);
   const 保存进度定时器 = useRef<number | null>(null);
@@ -776,6 +778,37 @@ function ReaderPage({
   const 页组间距 = 0;
   const 垂直阅读 = 阅读流向 === "vertical";
   const 模式2 = 全景模式;
+  const 电子书模式 = resource?.sourceType === 'epub' || resource?.sourceType === 'mobi';
+  const 旋转禁用 = 阅读视图初始化中 || 全景模式 || 电子书模式;
+  const 选择旋转角度 = (angle: number) => {
+    const next = Math.max(-180, Math.min(180, Math.round(angle)));
+    设置旋转角度(Object.is(next, -0) ? 0 : next);
+  };
+  const 上次旋转页面Key = useRef('');
+  useLayoutEffect(() => {
+    设置旋转角度(0);
+    设置锁定旋转(false);
+    上次旋转页面Key.current = `${当前页组Key}:${显示拆分半边 ?? ''}`;
+  }, [resource?.resourceKey]);
+  useLayoutEffect(() => {
+    if (!全景模式 && !电子书模式) return;
+    设置旋转角度(0);
+    设置锁定旋转(false);
+  }, [全景模式, 电子书模式]);
+  useLayoutEffect(() => {
+    const 键 = `${当前页组Key}:${显示拆分半边 ?? ''}`;
+    if (上次旋转页面Key.current === 键) return;
+    上次旋转页面Key.current = 键;
+    if (!锁定旋转) 设置旋转角度(0);
+  }, [当前页组Key, 显示拆分半边, 锁定旋转]);
+  const 旋转设置 = {
+    rotation: 旋转角度,
+    rotationLocked: 锁定旋转,
+    rotateDisabled: 旋转禁用,
+    onRotation: 选择旋转角度,
+    onResetRotation: () => 设置旋转角度(0),
+    onToggleRotationLock: () => 设置锁定旋转(v => !v),
+  };
   const 桌面漫画首屏 = !isAndroid() && !手机布局 && !模式2 && 已呈现资源Key !== resource?.resourceKey;
   const 桌面目标页可并行采样 = !手机布局 && !模式2 && Boolean(可显示页组)
     && 可显示页组?.indices.join('|') !== 当前页组Key;
@@ -1421,7 +1454,7 @@ function ReaderPage({
   function 计算页面图片样式(页面索引: number): CSSProperties {
     let 尺寸 = 获取已知页面原始尺寸(页面索引);
     if (尺寸 && 页面需要拆分(页面索引)) {
-      const halfSize = fitPage({width:尺寸.width/2,height:尺寸.height},可用区域,缩放模式);
+      const halfSize = fitPage({width:尺寸.width/2,height:尺寸.height},可用区域,缩放模式,模式2?0:旋转角度);
       return {width:`${halfSize.width*2}px`,height:`${halfSize.height}px`,maxWidth:'none',maxHeight:'none'};
     }
     if (模式2) {
@@ -1430,8 +1463,8 @@ function ReaderPage({
       const 尺寸索引 = 当前页组索引.includes(页面索引) ? 当前页组索引 : 显示页组索引.includes(页面索引) ? 显示页组索引 : 桌面预备页组.get(页面索引) ?? [页面索引];
       const 页组尺寸 = 尺寸索引.map(获取已知页面原始尺寸);
       尺寸 = 页组尺寸.every((size): size is 页面原始尺寸 => Boolean(size))
-        ? fitSpread(页组尺寸, 可用区域, 缩放模式)[尺寸索引.indexOf(页面索引)]
-        : fitPage(尺寸, 可用区域, 缩放模式);
+        ? fitSpread(页组尺寸, 可用区域, 缩放模式, 旋转角度)[尺寸索引.indexOf(页面索引)]
+        : fitPage(尺寸, 可用区域, 缩放模式, 旋转角度);
     }
     return 尺寸
       ? { width: `${尺寸.width}px`, height: `${尺寸.height}px`, maxWidth: "none", maxHeight: "none" }
@@ -1628,7 +1661,7 @@ function ReaderPage({
   const forceRefresh=useNativeReaderSurface(阅读区域,阅读器会话Id.current,原生绘制启用,isActive&&interactive,页面预览打开&&手机工具栏可见,
     手机布局&&isAndroid()&&!模式2 ? {pageKey:当前滑页键,enabled:原生滑页可用,count:显示页组索引.length,
       current:原生滑页可用?视觉页组索引.map(i=>({...原生静态页(i)!,half:页面拆分半边(i)})):undefined,
-      viewport:可用区域,mode:缩放模式,left,right,left2,right2,pageToken:当前滑页令牌,commitAck:原生提交序号.current,
+      viewport:可用区域,mode:缩放模式,rotation:旋转角度,nextRotation:锁定旋转?旋转角度:0,left,right,left2,right2,pageToken:当前滑页令牌,commitAck:原生提交序号.current,
       retainedFor:保留目标键,pendingTarget:保留目标键?原生邻页(1,{index:当前滑页令牌,key:保留目标键}):undefined} : undefined,
     原生全景锚点 ? {
       gestureArea:原生全景手势区域,anchorKey:原生全景锚点,vertical:垂直阅读,rtl:从右到左阅读,
@@ -4890,7 +4923,7 @@ function ReaderPage({
 
   function 渲染拆页按钮() {
     const disabled=阅读视图初始化中||!支持拆页||全景模式||有效页模式!=='single';
-    return <button className={`reader-split-toggle ${拆分宽页?'is-active':''}`} aria-label={t('跨页拆分')} aria-pressed={拆分宽页} disabled={disabled} title={disabled?t('仅图片和 PDF 的普通单页模式可用'):t('跨页拆分')} onClick={()=>{
+    return <button className={`reader-split-toggle ${拆分宽页?'is-active':''}`} aria-label={t('跨页拆分')} aria-pressed={拆分宽页} disabled={disabled} onClick={()=>{
       设置拆分宽页(value=>!value);设置拆页位置({[安全索引]:0});设置跨本提示(null);自由缩放.reset();
     }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v16h5M15 4h5v16h-5"/><path d="M12 3v18" strokeDasharray="2 3"/></svg><span>{t('跨页拆分')}</span>{!手机布局&&<span className="reader-split-state">{t(拆分宽页?'开':'关')}</span>}</button>;
   }
@@ -4985,7 +5018,7 @@ function ReaderPage({
       {!手机布局 && isActive && (桌面阅读设置打开 || (章节侧栏打开 && resource)) && createPortal(
         <div className="reader-sidebar-dismiss-layer" aria-hidden="true" />, document.body,
       )}
-      {!手机布局 && <ReaderDisplaySidebar {...翻页设置} open={桌面阅读设置打开&&isActive} onClose={()=>设置桌面阅读设置打开(false)} fitMode={全景模式?垂直阅读?'fit-width':'fit-height':缩放模式} onFit={选择缩放模式} fitDisabled={阅读视图初始化中||全景模式} adjustments={画面调整} onAdjustments={调整画面} epub={resource?.sourceType==='epub'||resource?.sourceType==='mobi'} splitControl={渲染拆页按钮()}/>}
+      {!手机布局 && <ReaderDisplaySidebar {...翻页设置} {...旋转设置} open={桌面阅读设置打开&&isActive} onClose={()=>设置桌面阅读设置打开(false)} fitMode={全景模式?垂直阅读?'fit-width':'fit-height':缩放模式} onFit={选择缩放模式} fitDisabled={阅读视图初始化中||全景模式} adjustments={画面调整} onAdjustments={调整画面} epub={电子书模式} splitControl={渲染拆页按钮()}/>}
       {章节侧栏打开 && isActive && resource && <ReaderOutlineSidebar key={resource.resourceKey} mobile={手机布局}
         resource={resource} source={文档源} currentPage={安全索引} onClose={() => 设置章节侧栏打开(false)} onJump={(index, entry) => void 跳转到目录项(index, entry)} />}
       {进度保存错误 && <div className="document-save-error" role="alert">{t(进度保存错误 ?? '')}<button aria-label={t("关闭进度提示")} onClick={() => 设置进度保存错误(null)}>×</button></div>}
@@ -5132,7 +5165,7 @@ function ReaderPage({
             /> : <>{渲染沉浸按钮()}<button className={`reader-more-toggle ${桌面阅读设置打开?'is-active':''}`} data-reader-more aria-label={t('阅读设置')} title={t('阅读设置')} aria-haspopup="dialog" aria-expanded={桌面阅读设置打开} disabled={阅读视图初始化中} onClick={()=>设置桌面阅读设置打开(value=>!value)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button></>}
             {手机布局 && 渲染拆页按钮()}
           </div>
-          <ReaderTools {...翻页设置} mobile={手机布局} hideAdjustments={!手机布局} trailing={手机布局?渲染沉浸按钮():undefined} zoom={自由缩放.scale} onZoom={自由缩放.setScale} onResetZoom={自由缩放.reset} disabled={阅读视图初始化中} epub={(resource?.sourceType === 'epub' || resource?.sourceType==='mobi')} adjustments={画面调整} onAdjustments={调整画面} running={自动阅读.running}
+          <ReaderTools {...翻页设置} {...旋转设置} mobile={手机布局} hideAdjustments={!手机布局} trailing={手机布局?渲染沉浸按钮():undefined} zoom={自由缩放.scale} onZoom={自由缩放.setScale} onResetZoom={自由缩放.reset} disabled={阅读视图初始化中} epub={(resource?.sourceType === 'epub' || resource?.sourceType==='mobi')} adjustments={画面调整} onAdjustments={调整画面} running={自动阅读.running}
             onPlay={() => {
               取消全景异步导航(true);
               if (手机布局) { 设置手机阅读设置打开(false); 设置手机工具栏可见(false); }
@@ -5168,7 +5201,8 @@ function ReaderPage({
         data-reader-scrubbing={模式2 && ((进度拖动指针Id.current !== null && 进度手势.current?.moved) || 预览条拖动中) || undefined}
         data-reader-scrub-target={模式2 && resource && (预览条拖动中 || 进度手势.current?.moved) && resource.pages[进度预览索引] ? 原生页面Key(resource.pages[进度预览索引]) : undefined}
         data-reader-zoom={自由缩放.scale}
-        className={`reader-stage ${自由缩放.scale > 1 ? 'is-free-zoomed' : ''} zoom-stage-${全景模式 ? 垂直阅读 ? "fit-width" : "fit-height" : 缩放模式} is-flow-${阅读流向} ${
+        data-reader-rotation={!模式2 && Math.abs(旋转角度) > 0.001 ? 旋转角度 : undefined}
+        className={`reader-stage ${自由缩放.scale > 1 ? 'is-free-zoomed' : ''} ${!模式2 && Math.abs(旋转角度) > 0.001 ? 'is-rotated' : ''} zoom-stage-${全景模式 ? 垂直阅读 ? "fit-width" : "fit-height" : 缩放模式} is-flow-${阅读流向} ${
           模式2 ? "is-panorama" : ""
         } ${全景拖动中 ? "is-panorama-dragging" : ""} ${
           全景动画启用 ? "is-panorama-animated" : "is-panorama-static"
@@ -5245,7 +5279,7 @@ function ReaderPage({
                     ? `is-comic-strip is-${阅读流向}-strip is-panorama-strip`
                     : 当前显示跨页横图 ? "is-spread-single" : 显示页组页面.length === 1 ? "is-single-page" : "is-double-page"
                 }`}
-                style={{...页面流样式, ...自由缩放.style,...(手机滑页.offset?readerMotionStyle(自由缩放.x+手机滑页.offset,自由缩放.y,自由缩放.scale):{})}}
+                style={{...页面流样式, ...自由缩放.style,...(手机滑页.offset?readerMotionStyle(自由缩放.x+手机滑页.offset,自由缩放.y,自由缩放.scale,undefined,原生图片核心||模式2?0:旋转角度):{})}}
               >
                 {模式2显示页面.map((页面) => {
                   const 状态 = 页面图片状态引用.current[页面.index] ?? {
@@ -5296,6 +5330,7 @@ function ReaderPage({
                         parallelDecode={!手机布局}
                         serialSampling={状态.serialSampling}
                         directUrl={直接采样 ? 状态.url : undefined}
+                        rotated={!手机布局 && !模式2 && Math.abs(旋转角度) > 0.001}
                         requireOriginal={自由缩放.scale !== 1 && (显示页组索引.includes(页面.index) || 当前页组索引.includes(页面.index))}
                         placeholder={直接采样 && <span ref={注册页面元素} className="reader-image" role="img" aria-label={页面.name} style={计算页面图片样式(页面.index)} />}
                         onReadinessChange={ready => {
