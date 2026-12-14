@@ -1,0 +1,48 @@
+name: Test v1.2.23 on an available Apple Silicon runner
+on:
+  push:
+    branches: ['codex/mac-assets-v1.2.23']
+    paths: ['.github/workflows/arm64-v1223.yml']
+permissions:
+  contents: read
+jobs:
+  apple:
+    if: github.repository == 'lorcinv/OmiComic'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 93952d974ca90341c03b2b81e442b8cafeb0346d
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify exact source and Apple Silicon host
+        run: |
+          test "$(git rev-parse HEAD)" = 93952d974ca90341c03b2b81e442b8cafeb0346d
+          node -e "if(process.arch!=='arm64'||require('./package.json').desktopVersion!=='1.2.23')throw Error('Unexpected architecture or version')"
+      - run: npm ci
+      - run: npm run dist:mac
+      - name: Extract packaged release and verify app metadata
+        run: |
+          set -euo pipefail
+          ditto -x -k release/OmiComic-1.2.23-mac-arm64.zip unpacked
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' unpacked/OmiComic.app/Contents/Info.plist)" = 1.2.23
+          file -b unpacked/OmiComic.app/Contents/MacOS/OmiComic | grep -F arm64
+          test -f unpacked/OmiComic.app/Contents/Resources/7zip/7zz
+          shasum -a 256 release/OmiComic-1.2.23-mac-arm64.zip
+      - name: Exercise packaged native reader
+        run: OMICOMIC_PACKAGED_EXE="$PWD/unpacked/OmiComic.app/Contents/MacOS/OmiComic" node --test tests/apple-desktop.electron.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: OmiComic-mac-arm64
+          path: |
+            release/OmiComic-1.2.23-mac-arm64.zip
+            test-results/apple-desktop/*.png
+            test-results/apple-desktop/result.json
+          retention-days: 14
