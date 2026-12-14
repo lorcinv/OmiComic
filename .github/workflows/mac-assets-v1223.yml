@@ -13,7 +13,7 @@ jobs:
   publish:
     if: github.repository == 'lorcinv/OmiComic'
     runs-on: ubuntu-latest
-    timeout-minutes: 95
+    timeout-minutes: 20
     steps:
       - name: Verify tagged build, ZIPs and Mac test results, then append assets and the two links
         env:
@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP"
           python3 - <<'PY'
-          import hashlib, json, plistlib, re, shutil, struct, subprocess, time, zipfile
+          import hashlib, json, os, plistlib, re, shutil, struct, subprocess, zipfile
           from pathlib import Path
           def api(endpoint, *args):
               return json.loads(subprocess.check_output(['gh','api','repos/lorcinv/OmiComic/'+endpoint,*args]))
@@ -33,32 +33,23 @@ jobs:
                   return hashlib.file_digest(file, 'sha256').hexdigest()
           tag = 'v1.2.23'
           rid = 482028944
-          build = 49355452385
           commit = '93952d974ca90341c03b2b81e442b8cafeb0346d'
-          # Bounded wait for the two native builders; never publish a partial or failing build.
-          for i in range(140):
-              suite = api('actions/runs/'+str(build))
-              assert suite['head_sha'] == commit and suite['head_branch'] == 'codex/apple-test-v1.2.23'
-              if suite['status'] == 'completed':
-                  break
-              if i % 10 == 0:
-                  print('Waiting for native Mac builders:',suite['status'], flush=True)
-              time.sleep(30)
-          assert suite['head_sha'] == commit and suite['head_branch'] == 'codex/apple-test-v1.2.23'
-          assert suite['path'] == '.github/workflows/apple-test.yml'
-          assert suite['status'] == 'completed' and suite['conclusion'] == 'success'
-          jobs = api('actions/runs/'+str(build)+'/jobs')['jobs']
-          assert len(jobs) == 2 and all(j['conclusion'] == 'success' for j in jobs)
-          assert all(any(s['name'] == 'Exercise packaged native reader' and s['conclusion']=='success' for s in j['steps']) for j in jobs)
-          assert {j['id'] for j in jobs} == {151887901429,151887901861}
+          # ARM and Intel were acquired in separate runs due to an Apple runner capacity cancellation.
+          sources={
+              'arm64': (49358968971,151900452789,'cca714fcdd17c534d0047d73df37734b81378284','.github/workflows/arm64-v1223.yml',16793832837,'0c0e54c34c874450ceefdfd99b08f8fb86a9a8c52a9eea472cbf9124964ef0d5',0x0100000C),
+              'x64': (49355452385,151887901861,'93952d974ca90341c03b2b81e442b8cafeb0346d','.github/workflows/apple-test.yml',16795076762,'0a293b199ff47de318a7b1dc3b744f860e319d1239b12905e530d049d14db463',0x01000007),
+          }
           expected={}
-          artifacts=api('actions/runs/'+str(build)+'/artifacts')['artifacts']
-          for arch,cpu in [('arm64',0x0100000C), ('x64',0x01000007)]:
-              matches=[a for a in artifacts if a['name']=='OmiComic-mac-'+arch and not a['expired']]
-              assert len(matches)==1
-              a=matches[0]
-              assert re.fullmatch('sha256:[0-9a-f]{64}',a['digest'])
-              expected[arch]=(a['id'],a['digest'][7:],cpu)
+          for arch,(runid,jobid,head,workflow,artifactid,digest,cpu) in sources.items():
+              suite=api('actions/runs/'+str(runid))
+              assert suite['head_sha']==head and suite['path']==workflow and suite['status']=='completed'
+              job=api('actions/jobs/'+str(jobid))
+              assert job['run_id']==runid and job['head_sha']==head and job['conclusion']=='success'
+              assert any(s['name']=='Exercise packaged native reader' and s['conclusion']=='success' for s in job['steps'])
+              assert any(s['name']=='Run actions/upload-artifact@v4' and s['conclusion']=='success' for s in job['steps'])
+              assert re.fullmatch('[0-9a-f]{64}',digest)
+              expected[arch]=(artifactid,digest,cpu)
+              print('Native package tests confirmed:',arch,runid,jobid,flush=True)
           fixed_assets = {
               'OmiComic-1.2.23-android.apk': (880861076, '5ce5749769d64ba42563ed3bb030570e27e545939b6ecab2e8f616164db9e34d'),
               'OmiComic-1.2.23-source.zip': (880860728, 'a6c75933001a30eab92e8016b31003083b22ea60d6b14b969280d78597f6e6c9'),
@@ -84,10 +75,9 @@ jobs:
           for arch,(aid,digest,cpu) in expected.items():
               artifact=api('actions/artifacts/'+str(aid))
               assert (artifact['name'],artifact['digest']) == ('OmiComic-mac-'+arch,'sha256:'+digest)
-              assert artifact['workflow_run']['id']==build and artifact['workflow_run']['head_sha']==commit
+              assert artifact['workflow_run']['id']==sources[arch][0] and artifact['workflow_run']['head_sha']==sources[arch][2]
               archive=Path(arch+'.zip')
-              with archive.open('wb') as out:
-                  subprocess.run(['gh','api','repos/lorcinv/OmiComic/actions/artifacts/'+str(aid)+'/zip'],stdout=out,check=True)
+              subprocess.run(['curl','--silent','--show-error','--fail','--location','--retry','4','--retry-all-errors','--max-time','180','-H','@-','https://api.github.com/repos/lorcinv/OmiComic/actions/artifacts/'+str(aid)+'/zip','-o',str(archive)],input=('Authorization: Bearer '+os.environ['GH_TOKEN']+'\n').encode(),check=True)
               assert sha(archive)==digest
               name='OmiComic-1.2.23-mac-'+arch+'.zip'
               path=Path(name)
@@ -111,6 +101,8 @@ jobs:
                   with z.open(exe) as f:
                       assert struct.unpack('<II',f.read(8))==(0xfeedfacf,cpu)
               payload[name]=('sha256:'+sha(path),path.stat().st_size)
+              if arch=='arm64':
+                  assert payload[name][0]=='sha256:3983a6be300099a3b4853d2425b2afe8ee2d72edc6f47ebd978e1585f3614bec'
               print('Checked',name,*payload[name],flush=True)
           snapshot,items=current()
           assert snapshot['body']==initial['body']
