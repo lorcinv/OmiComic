@@ -46,3 +46,16 @@ it('moves a portrait window one body at a time without requesting evicted pages 
     previous=keep;
   }
 });
+
+it('does not let one large page collapse capacity for normal pages in a mixed book',()=>{
+  const MiB=1024*1024;
+  const states=[
+    {native:true,decodedBytes:36*MiB},
+    {native:true,decodedBytes:6*MiB},
+    {native:true,decodedBytes:6*MiB},
+    {native:true,decodedBytes:6*MiB},
+    {native:true,decodedBytes:6*MiB},
+    {native:true,decodedBytes:6*MiB},
+  ];
+  expect(nativeReaderBodyCapacity(100*MiB,states)).toBe(9);
+});

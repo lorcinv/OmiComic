@@ -1,13 +1,27 @@
 type DisplayPageSource = { url: string; width: number; height: number };
 type Source = HTMLImageElement | HTMLCanvasElement | DisplayPageSource;
-type Task = { id: number; source: Source; url: string; width: number; height: number; desktop: boolean; urgent: boolean; cancelled: boolean; parallelPixels: number; discard?: () => void; shortenDeadline?: () => void; finish: (bitmap: ImageBitmap) => void; failed?: (useImage?: boolean) => void };
-type Lane = { worker: Worker | null; task: Task | null; timer: number };
-const lanes: Lane[] = Array.from({ length: 2 }, () => ({ worker: null, task: null, timer: 0 }));
-let sequence = 0, resume = 0;
+type Task = { id: number; source: Source; url: string; width: number; height: number; desktop: boolean; urgent: boolean; priorityRank: number; allowOffscreenMotion: boolean; wideParallel: boolean; hintWidth: number; hintHeight: number; cancelled: boolean; parallelPixels: number; discard?: () => void; shortenDeadline?: () => void; finish: (bitmap: ImageBitmap) => void; failed?: (useImage?: boolean) => void };
+type Lane = { worker: Worker | null; task: Task | null; timer: number; cooldown: number };
+const lanes: Lane[] = Array.from({ length: 4 }, () => ({ worker: null, task: null, timer: 0, cooldown: 0 }));
+let sequence = 0;
 const queue: Task[] = [];
-// Count both original pixel buffers, independently of the reader's cache.
+// Count original pixel buffers, independently of the reader's cache.
 const PARALLEL_SOURCE_PIXELS = 48_000_000;
+const PANORAMA_PARALLEL_SOURCE_PIXELS = 72_000_000;
+const PANORAMA_FOUR_LANE_PIXELS = 96_000_000;
+const MAX_PANORAMA_LANES = 3;
+const MAX_DESKTOP_PANORAMA_LANES = 4;
 const WORKER_IDLE_MS = 15_000;
+function compareTasks(a: Task, b: Task) {
+  if (a.urgent !== b.urgent) return a.urgent ? -1 : 1;
+  return (a.priorityRank - b.priorityRank) || (a.id - b.id);
+}
+function sortQueue() { queue.sort(compareTasks); }
+function maxDesktopLanes(task: Task) {
+  if (!task.desktop || (!task.allowOffscreenMotion && !task.wideParallel) || typeof navigator === 'undefined') return 2;
+  const cores = navigator.hardwareConcurrency || 0;
+  return cores >= 8 ? MAX_DESKTOP_PANORAMA_LANES : cores >= 6 ? MAX_PANORAMA_LANES : 2;
+}
 export function warmDisplaySampling() {
   if (typeof Worker === 'undefined') return;
   for (const lane of lanes) {
@@ -28,19 +42,38 @@ export function queueDisplayRasterCommit(run: () => void, urgent = true) {
   if (later < 0) commits.push(commit);
   else commits.splice(later, 0, commit);
   if (!commitFrame) commitFrame = requestAnimationFrame(flushDisplayCommit);
-  return () => {
+  const remove = () => {
     const index = commits.indexOf(commit);
     if (index < 0) return false;
     commits.splice(index, 1);
     return true;
   };
+  return Object.assign(remove, {
+    prioritize(value: boolean) {
+      if (commit.urgent === value) return;
+      commit.urgent = value;
+      const index = commits.indexOf(commit);
+      if (index >= 0) {
+        commits.splice(index, 1);
+        const later = value ? commits.findIndex(item => !item.urgent) : -1;
+        if (later < 0) commits.push(commit);
+        else commits.splice(later, 0, commit);
+      }
+      if (value && !commitFrame) commitFrame = requestAnimationFrame(flushDisplayCommit);
+    },
+  });
 }
 
 function flushDisplayCommit() {
   commitFrame = 0;
   const commit = commits.shift();
-  try { commit?.run(); }
-  finally { if (commits.length) commitFrame = requestAnimationFrame(flushDisplayCommit); }
+  if (!commit) return;
+  try { commit.run(); }
+  finally {
+    if (commits.length) {
+      commitFrame = requestAnimationFrame(flushDisplayCommit);
+    }
+  }
 }
 
 // Decode image URLs in the worker even during long drags. Layout reads, canvas
@@ -68,6 +101,9 @@ export function holdDisplaySampling() {
   let held = true;
   return () => { if (!held) return; held = false; holds--; noteDisplaySamplingMotion(); };
 }
+export function holdDisplayInertia() {
+  return holdDisplaySampling();
+}
 export function afterDisplaySamplingMotion(run: () => void) {
   if (!displaySamplingMoving()) { run(); return () => {}; }
   resting.add(run);
@@ -84,14 +120,30 @@ export function displaySamplingSize(width: number, height: number, shownWidth: n
 }
 
 function next() {
-  if (resume) return;
   for (const lane of lanes) {
-    if (lane.task) continue;
-    const index = queue.findIndex(task => !displaySamplingMoving() || Boolean(task.url) && (task.urgent || !('url' in task.source)));
+    if (lane.task || lane.cooldown) continue;
+    const moving = displaySamplingMoving();
+    let activeCount = 0;
+    let activePixels = 0;
+    let hasSerial = false;
+    let minMaxLanes = MAX_DESKTOP_PANORAMA_LANES;
+    for (const other of lanes) {
+      if (!other.task) continue;
+      activeCount++;
+      if (!other.task.parallelPixels) hasSerial = true;
+      else activePixels += other.task.parallelPixels;
+      minMaxLanes = Math.min(minMaxLanes, maxDesktopLanes(other.task));
+    }
+    const index = queue.findIndex(task => {
+      if (moving && !(Boolean(task.url) && (task.urgent || task.allowOffscreenMotion || !('url' in task.source)))) return false;
+      if (activeCount === 0) return true;
+      if (hasSerial || !task.parallelPixels) return false;
+      const maxLanes = Math.min(minMaxLanes, maxDesktopLanes(task));
+      const maxPixels = maxLanes >= 4 ? PANORAMA_FOUR_LANE_PIXELS : maxLanes === 3 ? PANORAMA_PARALLEL_SOURCE_PIXELS : PARALLEL_SOURCE_PIXELS;
+      return activeCount < maxLanes && activePixels + task.parallelPixels <= maxPixels;
+    });
     const task = queue[index];
-    const running = lanes.find(other => other.task)?.task;
-    if (task && (!running || task.parallelPixels && running.parallelPixels
-      && task.parallelPixels + running.parallelPixels <= PARALLEL_SOURCE_PIXELS)) {
+    if (task) {
       queue.splice(index, 1);
       start(lane, task);
     } else if (lane.worker && !lane.timer) {
@@ -110,9 +162,10 @@ function start(lane: Lane, task: Task) {
     if (lane.task !== task) return;
     clearTimeout(lane.timer); lane.timer = 0; lane.task = null; task.shortenDeadline = undefined;
     // Let the completed page paint before another offscreen upload competes
-    // with the compositor. Long drags still prepare the approaching pages.
+    // with the compositor. Yield only this lane so idle lanes stay responsive.
     if (displaySamplingMoving()) {
-      if (!resume) resume = window.setTimeout(() => { resume = 0; next(); }, 16);
+      if (task.desktop && task.allowOffscreenMotion) next();
+      else if (!lane.cooldown) lane.cooldown = window.setTimeout(() => { lane.cooldown = 0; next(); }, 16);
     }
     else next();
   };
@@ -161,7 +214,15 @@ function start(lane: Lane, task: Task) {
     } catch { fail(); }
     return;
   }
-  if (task.url && (task.desktop || displaySamplingMoving() || task.source instanceof HTMLImageElement && (!task.source.complete || !task.source.naturalWidth))) { worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop:task.desktop }); return; }
+  if (task.url && (task.desktop || displaySamplingMoving() || task.source instanceof HTMLImageElement && (!task.source.complete || !task.source.naturalWidth))) {
+    const hw = task.hintWidth || (task.source instanceof HTMLImageElement ? task.source.naturalWidth : 0);
+    const hh = task.hintHeight || (task.source instanceof HTMLImageElement ? task.source.naturalHeight : 0);
+    const prescaleHint = task.desktop && hw >= task.width * 3 && hh >= task.height * 3
+      ? { hintWidth: hw, hintHeight: hh }
+      : undefined;
+    worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop: task.desktop, ...prescaleHint });
+    return;
+  }
   void (async () => {
     if (task.source instanceof HTMLImageElement) await task.source.decode();
     if (task.cancelled || lane.task !== task) { done(); return; }
@@ -175,16 +236,16 @@ function start(lane: Lane, task: Task) {
   })().catch(() => { if (lane.task === task) { try { if (!task.cancelled) task.failed?.(); } finally { done(); } } });
 }
 
-export function queueDisplaySampling(source: Source, width: number, height: number, finish: Task['finish'], urgent = true, failed?: Task['failed'], desktop = false, parallelPixels = 0, serial = false) {
+export function queueDisplaySampling(source: Source, width: number, height: number, finish: Task['finish'], urgent = true, failed?: Task['failed'], desktop = false, parallelPixels = 0, serial = false, allowOffscreenMotion = false, priorityRank = 0, wideParallel = false, hintWidth = 0, hintHeight = 0) {
   const url = 'url' in source ? source.url : source instanceof HTMLImageElement ? source.currentSrc || source.src : '';
   const task: Task = {
     id: ++sequence, source, url: /^(?:omicomic-image:|blob:|data:image\/|https?:)/i.test(url) ? url : '',
-    width, height, desktop, urgent, finish, failed, cancelled: false,
+    width, height, desktop, urgent, priorityRank, allowOffscreenMotion, wideParallel, hintWidth, hintHeight, finish, failed, cancelled: false,
     parallelPixels: desktop && !serial ? parallelPixels || (source instanceof HTMLImageElement ? source.naturalWidth * source.naturalHeight : source.width * source.height) || width * height : 0,
   };
-  // Pages on screen go ahead of pages prepared just outside it.
-  const later = urgent ? queue.findIndex(queued => !queued.urgent) : -1;
-  if (later >= 0) queue.splice(later, 0, task); else queue.push(task);
+  // Pages on screen go ahead of pages prepared just outside it, ordered by rank.
+  queue.push(task);
+  sortQueue();
   next();
   const cancel = () => {
     if (task.cancelled) return;
@@ -197,14 +258,26 @@ export function queueDisplaySampling(source: Source, width: number, height: numb
     lane?.worker?.postMessage({ cancel: task.id });
     if (index >= 0) next();
   };
-  return Object.assign(cancel, { prioritize(value: boolean) {
-    task.urgent = value;
-    if (value) task.shortenDeadline?.();
-    const index = queue.indexOf(task);
-    if (index < 0) return;
-    queue.splice(index, 1);
-    const later = value ? queue.findIndex(queued => !queued.urgent) : -1;
-    if (later < 0) queue.push(task); else queue.splice(later, 0, task);
-    next();
-  } });
+  return Object.assign(cancel, {
+    prioritize(value: boolean) {
+      task.urgent = value;
+      if (value) task.shortenDeadline?.();
+      if (!queue.includes(task)) return;
+      sortQueue();
+      next();
+    },
+    setRank(rank: number) {
+      if (task.priorityRank === rank) return;
+      task.priorityRank = rank;
+      if (!queue.includes(task)) return;
+      sortQueue();
+      next();
+    },
+    setAllowOffscreenMotion(value: boolean) {
+      const enabled = Boolean(value);
+      if (task.allowOffscreenMotion === enabled) return;
+      task.allowOffscreenMotion = enabled;
+      if (enabled && queue.includes(task)) next();
+    },
+  });
 }

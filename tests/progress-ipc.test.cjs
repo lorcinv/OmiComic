@@ -63,6 +63,127 @@ test('actual progress IPC validator accepts PDF, EPUB and MOBI and rejects unsup
   assert.equal(result.ok,true); assert.equal(saved.currentPageIndex,120); assert.equal(saved.sourceType,sourceType);
  }
  assert.equal((await handlers.get('数据:保存阅读进度')({}, {resourceKey:'x',sourcePath:'/file',sourceType:'unknown'})).ok,false);
+ const preservedResult=await handlers.get('数据:保存阅读进度')({}, {resourceKey:'folder:book',sourcePath:'/book',sourceType:'folder',currentPageIndex:12,totalPages:50,preservePageProgress:true});
+ assert.equal(preservedResult.ok,true);
+ assert.equal(saved.preservePageProgress,true);
+});
+
+test('Electron appDataService preservePageProgress preserves x/y progress while refreshing recent history', async t => {
+ const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'omi-bookmark-progress-'));
+ t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+ const source = path.join(__dirname, '../dist-electron/services/appDataService.js');
+ function load() {
+  const original = Module._load;
+  Module._load = function (id, ...args) {
+   if (id === 'electron') return { app: { getPath: () => dir } };
+   return original.call(this, id, ...args);
+  };
+  try {
+   delete require.cache[require.resolve(source)];
+   return require(source);
+  } finally {
+   Module._load = original;
+  }
+ }
+
+ let service = load();
+ await service.保存阅读进度({
+  resourceKey: 'folder:/comics/BookA',
+  sourcePath: '/comics/BookA',
+  sourceType: 'folder',
+  title: 'BookA',
+  currentPageIndex: 49,
+  currentPageId: 'page-50',
+  currentPageName: '050.png',
+  totalPages: 100,
+  percent: 50,
+  completed: false,
+  hasStartedReading: true,
+  firstReadAt: 1000,
+  updatedAt: 1000,
+ });
+ await service.保存阅读进度({
+  resourceKey: 'folder:/comics/BookOther',
+  sourcePath: '/comics/BookOther',
+  sourceType: 'folder',
+  title: 'BookOther',
+  currentPageIndex: 3,
+  totalPages: 20,
+  percent: 20,
+  completed: false,
+  hasStartedReading: true,
+  firstReadAt: 2000,
+  updatedAt: 2000,
+ });
+ await new Promise(resolve => setTimeout(resolve, 10));
+
+ // Case 1: Enter BookA from bookmark without turning page -> preserve page 50 / 50%, bump to front of recentOpened
+ const preserved = await service.保存阅读进度({
+  resourceKey: 'folder:/comics/BookA',
+  sourcePath: '/comics/BookA',
+  sourceType: 'folder',
+  title: 'BookA',
+  currentPageIndex: 11,
+  currentPageId: 'page-12',
+  currentPageName: '012.png',
+  totalPages: 100,
+  percent: 12,
+  completed: false,
+  hasStartedReading: true,
+  firstReadAt: 5000,
+  updatedAt: 5000,
+  preservePageProgress: true,
+ });
+ assert.equal('preservePageProgress' in preserved, false);
+ assert.equal(preserved.currentPageIndex, 49);
+ assert.equal(preserved.currentPageId, 'page-50');
+ assert.equal(preserved.percent, 50);
+
+ // Case 2: Enter unread BookC from bookmark without turning page -> recentOpened updated, readingProgress stays empty
+ await new Promise(resolve => setTimeout(resolve, 10));
+ const unread = await service.保存阅读进度({
+  resourceKey: 'folder:/comics/BookC',
+  sourcePath: '/comics/BookC',
+  sourceType: 'folder',
+  title: 'BookC',
+  currentPageIndex: 24,
+  totalPages: 60,
+  percent: 42,
+  completed: false,
+  hasStartedReading: true,
+  firstReadAt: 6000,
+  updatedAt: 6000,
+  preservePageProgress: true,
+ });
+ assert.equal(unread.currentPageIndex, 0);
+ assert.equal(unread.hasStartedReading, false);
+
+ service = load();
+ const reloaded = await service.读取应用数据();
+ assert.equal(reloaded.readingProgress['folder:/comics/BookA'].currentPageIndex, 49);
+ assert.equal('preservePageProgress' in reloaded.readingProgress['folder:/comics/BookA'], false);
+ assert.equal(reloaded.readingProgress['folder:/comics/BookC'], undefined);
+ assert.equal(reloaded.recentOpened[0].resourceKey, 'folder:/comics/BookC');
+ assert.equal(reloaded.recentOpened[1].resourceKey, 'folder:/comics/BookA');
+ assert.equal(reloaded.recentOpened[1].currentPageIndex, 49);
+
+ // Case 3: After turning a page (preservePageProgress absent), BookA updates normally
+ const turned = await service.保存阅读进度({
+  resourceKey: 'folder:/comics/BookA',
+  sourcePath: '/comics/BookA',
+  sourceType: 'folder',
+  title: 'BookA',
+  currentPageIndex: 12,
+  currentPageId: 'page-13',
+  totalPages: 100,
+  percent: 13,
+  completed: false,
+  hasStartedReading: true,
+  firstReadAt: 7000,
+  updatedAt: 7000,
+ });
+ assert.equal(turned.currentPageIndex, 12);
+ assert.equal((await service.读取应用数据()).readingProgress['folder:/comics/BookA'].currentPageIndex, 12);
 });
 
 test('PDF/EPUB/MOBI progress, favorites and tags survive real JSON persistence/reload',async t=>{

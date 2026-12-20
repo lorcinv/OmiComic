@@ -1,5 +1,7 @@
 import type { OmiComicAppData as StoredAppData, AppSettings } from '../services/appDataService';
 import { normalizeMobilePreviewWidth, normalizeDesktopPreviewWidth, normalizeGlobalAutoRead, normalizePanoramaPageStep } from './readerPreferences';
+import { normalizeDesktopShortcuts } from './desktopShortcuts';
+import { normalizeFolderCovers } from './folderCovers';
 type OmiComicAppData = Omit<StoredAppData, 'externalReadGrants'>;
 
 export const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
@@ -26,6 +28,8 @@ export function createDataBackup(data: OmiComicAppData, platform: string, appVer
   copy.settings.mobileReaderPreviews = copy.settings.mobileReaderPreviews !== false;
   copy.settings.mobilePreviewWidth = normalizeMobilePreviewWidth(copy.settings.mobilePreviewWidth);
   copy.settings.mobileHidePreviewOnRailClick = copy.settings.mobileHidePreviewOnRailClick === true;
+  copy.settings.mobileTitleMarquee = copy.settings.mobileTitleMarquee === true;
+  copy.settings.desktopShortcuts = normalizeDesktopShortcuts(copy.settings.desktopShortcuts);
   copy.settings.readerAutoRead = normalizeGlobalAutoRead(copy.settings.readerAutoRead, Object.values(copy.readingProgress));
   for (const mark of copy.bookmarks) delete mark.thumbnailUrl;
   return { format: 'OmiComic.Data', formatVersion: 1, platform: backupPlatform(platform), appVersion, exportedAt: now.toISOString(), data: copy };
@@ -44,6 +48,13 @@ export function parseDataBackup(raw: string): DataBackup {
     if (!object(root) || !text(root.path) || !root.path || !text(root.name) || !Number.isFinite(root.addedAt)) fail();
     root.lastOpenedAt ??= root.addedAt;
     if (!Number.isFinite(root.lastOpenedAt)) fail();
+  }
+  if (d.library.folderCovers !== undefined) {
+    if (!object(d.library.folderCovers)) fail();
+    for (const [k, v] of Object.entries(d.library.folderCovers)) {
+      if (!text(k) || !k || !text(v) || !v) fail();
+    }
+    d.library.folderCovers = normalizeFolderCovers(d.library.folderCovers);
   }
   if (d.settings.desktopPreviewWidth !== undefined) d.settings.desktopPreviewWidth = normalizeDesktopPreviewWidth(d.settings.desktopPreviewWidth);
   d.temporaryOpened ??= [];
@@ -83,6 +94,7 @@ export function parseDataBackup(raw: string): DataBackup {
   if (settings.colorTheme !== undefined && !['mist', 'nord', 'sand', 'night'].includes(String(settings.colorTheme))) fail();
   if (settings.confirmBeforeBatchDelete !== undefined && !object(settings.confirmBeforeBatchDelete)) fail();
   if (settings.sortMode === 'type') settings.sortMode = 'type-asc';
+  settings.desktopShortcuts = normalizeDesktopShortcuts(settings.desktopShortcuts);
   if (settings.readCompleteThreshold !== undefined) {
     const threshold = Number(settings.readCompleteThreshold);
     settings.readCompleteThreshold = [80, 85, 90, 95, 100].includes(threshold) ? threshold : 100;
@@ -177,6 +189,14 @@ export function remapBackup(backup: DataBackup, options: DataImportOptions, plat
   data.library.lastActiveRootPath = data.library.lastActiveRootPath ? mapPath(data.library.lastActiveRootPath) : data.library.roots[0]?.path;
   data.library.lastCurrentPath = data.library.lastCurrentPath ? mapPath(data.library.lastCurrentPath) : data.library.lastActiveRootPath;
   if (!samePlatform && !data.library.roots.some(root => root.path === data.library.lastActiveRootPath)) { data.library.lastActiveRootPath = data.library.roots[0]?.path; data.library.lastCurrentPath = data.library.lastActiveRootPath; }
+  if (data.library.folderCovers) {
+    const remapped: Record<string, string> = {};
+    for (const [folder, target] of Object.entries(data.library.folderCovers)) {
+      if (!samePlatform && !mappings.some(m => relative(folder, m.from) !== null)) continue;
+      remapped[mapPath(folder)] = mapPath(target);
+    }
+    data.library.folderCovers = normalizeFolderCovers(remapped);
+  }
   return data;
 }
 function union<T>(first: T[], second: T[], key: (value: T) => string): T[] { const entries = new Map<string, T>(); for (const value of [...first, ...second]) if (!entries.has(key(value))) entries.set(key(value), value); return [...entries.values()]; }
@@ -200,6 +220,7 @@ export function mergeBackup(local: OmiComicAppData, backup: DataBackup, options:
   settings.mobileReaderPreviews = settings.mobileReaderPreviews !== false;
   settings.mobilePreviewWidth = normalizeMobilePreviewWidth(settings.mobilePreviewWidth);
   settings.mobileHidePreviewOnRailClick = settings.mobileHidePreviewOnRailClick === true;
+  settings.mobileTitleMarquee = settings.mobileTitleMarquee === true;
   settings.readerAutoRead = normalizeGlobalAutoRead(settings.readerAutoRead, Object.values(local.readingProgress));
   if (replace) return { ...incoming, settings };
   const first = options.prefer === 'imported' ? incoming : local, second = first === incoming ? local : incoming;
@@ -212,7 +233,11 @@ export function mergeBackup(local: OmiComicAppData, backup: DataBackup, options:
   const removed = [...new Set([...first.removedRecentResourceKeys, ...second.removedRecentResourceKeys])];
   return {
     version: 1, settings,
-    library: { ...local.library, roots: union(local.library.roots, incoming.library.roots, root => normalized(root.path)) },
+    library: {
+      ...local.library,
+      roots: union(local.library.roots, incoming.library.roots, root => normalized(root.path)),
+      folderCovers: normalizeFolderCovers({ ...(second.library.folderCovers ?? {}), ...(first.library.folderCovers ?? {}) }),
+    },
     readingProgress: { ...second.readingProgress, ...first.readingProgress }, resourceMeta: { ...second.resourceMeta, ...first.resourceMeta },
     favorites: indexed(union(first.favorites, second.favorites, key)), bookmarks: indexed(union(first.bookmarks, second.bookmarks, markKey)),
     recentOpened: union(first.recentOpened, second.recentOpened, key).filter(item => !removed.includes(item.resourceKey)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, settings.recentOpenedLimit),

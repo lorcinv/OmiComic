@@ -11,12 +11,23 @@ export function androidNotify(method:string,args:unknown):void { notify?.(method
 /** The native port is transferred only to the trusted top-level origin. No JS interface is exposed to EPUB frames. */
 export function connectAndroid(): Promise<NativeCall> {
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error("Android 文件服务未连接，请重新打开应用。")), 15000);
-    window.addEventListener("message", function receive(event: MessageEvent) {
-      if (event.data !== "omi-native" || !event.ports[0]) return;
+    let settled = false;
+    const guardWindow = window as Window & { __omiNativePort?: MessagePort; __omiNativePortListener?: ((port: MessagePort) => void) | null };
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
       window.removeEventListener("message", receive);
+      guardWindow.__omiNativePortListener = null;
+      reject(new Error("Android 文件服务未连接，请重新打开应用。"));
+    }, 15000);
+
+    function attach(port: MessagePort) {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("message", receive);
+      guardWindow.__omiNativePortListener = null;
+      delete guardWindow.__omiNativePort;
       clearTimeout(timer);
-      const port = event.ports[0];
       let sequence = 0;
       const pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: number }>();
       port.onmessage = event => {
@@ -48,6 +59,18 @@ export function connectAndroid(): Promise<NativeCall> {
       new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-color-theme', 'data-follow-system-theme', 'data-day-color-theme'] });
       syncTheme();
       resolve(call);
-    });
+    }
+
+    function receive(event: MessageEvent) {
+      if (event.data !== "omi-native" || !event.ports[0]) return;
+      attach(event.ports[0]);
+    }
+
+    if (guardWindow.__omiNativePort) {
+      attach(guardWindow.__omiNativePort);
+      return;
+    }
+    guardWindow.__omiNativePortListener = attach;
+    window.addEventListener("message", receive);
   });
 }

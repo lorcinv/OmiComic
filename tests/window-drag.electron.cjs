@@ -14,7 +14,11 @@ test('detail top strip is a native caption while title and window buttons remain
   const executable=path.resolve(process.env.OMICOMIC_PACKAGED_EXE||'release/win-unpacked/OmiComic.exe');
   app=await _electron.launch({executablePath:executable,args:[],env});
   const page=await app.firstWindow();await page.emulateMedia({reducedMotion:'reduce'});
-  const handle=await app.evaluate(({BrowserWindow})=>{const b=BrowserWindow.getAllWindows()[0].getNativeWindowHandle();return b.length===8?b.readBigUInt64LE().toString():String(b.readUInt32LE());});
+  await expect(page.locator('.omi-home__library')).toBeVisible();
+  const handle=await app.evaluate(({BrowserWindow})=>{
+    const win=BrowserWindow.getAllWindows().find(w=>/\/index\.html(?:$|[?#])/.test(w.webContents.getURL()))||BrowserWindow.getAllWindows()[0];
+    const b=win.getNativeWindowHandle();return b.length===8?b.readBigUInt64LE().toString():String(b.readUInt32LE());
+  });
   async function hits(points){
     const dpr=await page.evaluate(()=>devicePixelRatio),file=path.join(root,'hit-points.json');
     await fs.writeFile(file,JSON.stringify({handle,points:points.map(p=>({...p,x:Math.round(p.x*dpr),y:Math.round(p.y*dpr)}))}));
@@ -23,8 +27,19 @@ test('detail top strip is a native caption while title and window buttons remain
   }
   await page.locator('.omi-home__library').click();
   await expect(page.locator('.library-controls')).toBeVisible();
-  const toolbar=await hits([{name:'library-blank',x:1100,y:22}]);
+  const sidebarBox=await page.locator('.library-sidebar').boundingBox();
+  const brandBox=await page.locator('.omi-page-brand').boundingBox();
+  const sidebarNav=await page.locator('.sidebar-primary-nav .sidebar-item').first().boundingBox();
+  const toolbar=await hits([
+    {name:'library-blank',x:1100,y:22},
+    {name:'sidebar-brand-blank',x:brandBox.x+brandBox.width-8,y:brandBox.y+brandBox.height/2},
+    {name:'sidebar-blank',x:sidebarBox.x+sidebarBox.width/2,y:sidebarBox.y+sidebarBox.height*0.65},
+    {name:'sidebar-nav',x:sidebarNav.x+sidebarNav.width/2,y:sidebarNav.y+sidebarNav.height/2},
+  ]);
   assert.equal(toolbar[0].result,2,'Existing library drag area must produce HTCAPTION');
+  assert.equal(toolbar[1].result,2,'Brand blank area must produce HTCAPTION');
+  assert.equal(toolbar[2].result,2,'Sidebar blank area must produce HTCAPTION');
+  assert.equal(toolbar[3].result,1,'Sidebar nav button must remain HTCLIENT');
   await page.locator('.resource-card').filter({hasText:'Book'}).getByRole('button',{name:'打开资源信息'}).click();
   const title=page.locator('#resource-detail-title');await expect(title).toHaveText('Book');
   const rect=await title.boundingBox(),close=await page.getByRole('button',{name:'关闭窗口',exact:true}).boundingBox();
@@ -32,7 +47,22 @@ test('detail top strip is a native caption while title and window buttons remain
   const expected=process.env.OMICOMIC_EXPECT_DETAIL_DRAG==='0'?1:2;
   assert.equal(detail[0].result,expected,`Detail blank area native hit test: ${JSON.stringify(detail)}`);
   assert.equal(detail[1].result,1,'Title must remain selectable HTCLIENT');assert.equal(detail[2].result,1,'Window controls must remain HTCLIENT');
-  const result={version:await app.evaluate(({app})=>app.getVersion()),executable,baseline:expected===1,toolbar,detail};
+  // Collapse detail header via downward wheel and test collapsed drag strip + compact header bar.
+  const detailPage=page.locator('.resource-detail-page');
+  await detailPage.dispatchEvent('wheel',{deltaY:160,bubbles:true,cancelable:true});
+  await expect(detailPage).toHaveClass(/is-header-collapsed/);
+  const compactBar=await page.locator('.resource-detail-compact-bar').boundingBox();
+  const compactCopy=await page.locator('.resource-detail-compact-copy').boundingBox();
+  const expandBtn=await page.locator('.resource-detail-compact-expand-button').boundingBox();
+  const collapsed=await hits([
+    {name:'detail-collapsed-top',x:500,y:22},
+    {name:'detail-collapsed-bar-blank',x:compactCopy.x+compactCopy.width-20,y:compactBar.y+compactBar.height/2},
+    {name:'detail-collapsed-expand',x:expandBtn.x+expandBtn.width/2,y:expandBtn.y+expandBtn.height/2},
+  ]);
+  assert.equal(collapsed[0].result,2,`Collapsed detail top strip must produce HTCAPTION: ${JSON.stringify(collapsed)}`);
+  assert.equal(collapsed[1].result,2,`Collapsed compact bar blank space must produce HTCAPTION: ${JSON.stringify(collapsed)}`);
+  assert.equal(collapsed[2].result,1,`Collapsed expand button must remain HTCLIENT: ${JSON.stringify(collapsed)}`);
+  const result={version:await app.evaluate(({app})=>app.getVersion()),executable,baseline:expected===1,toolbar,detail,collapsed};
   await fs.writeFile(`test-results/window-drag-${result.version}.json`,JSON.stringify(result,null,2));
   t.diagnostic(JSON.stringify(result));
 });

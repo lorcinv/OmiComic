@@ -1,7 +1,9 @@
+import { isDirectChildPath, normalizeFolderCovers } from "../shared/folderCovers";
+
 // Shared by desktop and Android. Paths use the platform's existing separator.
 type RecordItem = { sourcePath: string; resourceKey?: string; title?: string; thumbnailUrl?: string };
 export interface ResourceRecords {
-  library: { roots: { path: string; name: string }[]; lastActiveRootPath?: string; lastCurrentPath?: string };
+  library: { roots: { path: string; name: string }[]; lastActiveRootPath?: string; lastCurrentPath?: string; folderCovers?: Record<string, string> };
   readingProgress: Record<string, RecordItem>;
   resourceMeta: Record<string, RecordItem>;
   recentOpened: RecordItem[];
@@ -63,6 +65,20 @@ export function updateResourceRecords<T extends ResourceRecords>(data: T, oldPat
   for (const field of ["lastActiveRootPath", "lastCurrentPath"] as const) {
     const p = next.library[field];
     if (p && withinPath(p, oldPath)) next.library[field] = newPath ? mapPath(p) : next.library.roots[0]?.path;
+  }
+  if (next.library.folderCovers) {
+    const remapped: Record<string, string> = {};
+    for (const [folder, target] of Object.entries(next.library.folderCovers)) {
+      if (!newPath) {
+        if (withinPath(folder, oldPath) || withinPath(target, oldPath)) continue;
+        remapped[folder] = target;
+      } else {
+        const mappedFolder = mapPath(folder);
+        const mappedTarget = mapPath(target);
+        if (isDirectChildPath(mappedFolder, mappedTarget)) remapped[mappedFolder] = mappedTarget;
+      }
+    }
+    next.library.folderCovers = normalizeFolderCovers(remapped);
   }
   return next;
 }

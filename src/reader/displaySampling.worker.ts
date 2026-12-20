@@ -8,7 +8,18 @@ import { preferDesktopViewportDisplay } from './desktopDisplayPolicy';
 // preventing an earlier generic resize from baking moire into the result.
 const surface = new OffscreenCanvas(1, 1);
 const gl = surface.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false });
+type Uniforms = {
+  image: WebGLUniformLocation | null;
+  weights: WebGLUniformLocation | null;
+  sourceOrigin: WebGLUniformLocation | null;
+  sourceSize: WebGLUniformLocation | null;
+  outputSize: WebGLUniformLocation | null;
+  vertical: WebGLUniformLocation | null;
+};
 let program: WebGLProgram | null = null;
+let uniforms: Uniforms | null = null;
+let reusableFbo: WebGLFramebuffer | null = null;
+let fboVerified = false;
 function shader(type: number, source: string) {
   const result = gl!.createShader(type)!;
   gl!.shaderSource(result, source); gl!.compileShader(result);
@@ -16,7 +27,7 @@ function shader(type: number, source: string) {
   return result;
 }
 function pipeline() {
-  if (program) return program;
+  if (program && uniforms) return { program, uniforms };
   const vertex = shader(gl!.VERTEX_SHADER, `#version 300 es
   void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}`);
   const fragment = shader(gl!.FRAGMENT_SHADER, `#version 300 es
@@ -42,7 +53,16 @@ function pipeline() {
   gl!.attachShader(created, vertex); gl!.attachShader(created, fragment); gl!.linkProgram(created);
   gl!.deleteShader(vertex); gl!.deleteShader(fragment);
   if (!gl!.getProgramParameter(created, gl!.LINK_STATUS)) { gl!.deleteProgram(created); throw Error('Display sampling program failed'); }
-  return program = created;
+  program = created;
+  uniforms = {
+    image: gl!.getUniformLocation(created, 'image'),
+    weights: gl!.getUniformLocation(created, 'weights'),
+    sourceOrigin: gl!.getUniformLocation(created, 'sourceOrigin'),
+    sourceSize: gl!.getUniformLocation(created, 'sourceSize'),
+    outputSize: gl!.getUniformLocation(created, 'outputSize'),
+    vertical: gl!.getUniformLocation(created, 'vertical'),
+  };
+  return { program, uniforms };
 }
 function texture(width: number, height: number, image?: ImageBitmap) {
   const t = gl!.createTexture()!;
@@ -84,46 +104,57 @@ async function tiledResize(input: ImageBitmap, width: number, height: number, de
   const fits = input.width <= limit && input.height <= limit;
   const tileWidth = fits ? width : samplingTileSize(input.width, width, limit, 512), tileHeight = fits ? height : samplingTileSize(input.height, height, limit, 128);
   if (tileWidth < 1 || tileHeight < 1) throw Error('Display sampling kernel exceeds tile');
-  const output = new OffscreenCanvas(width, height), context = output.getContext('2d')!;
-  context.imageSmoothingEnabled = false;
-  const p = pipeline();
+  const { program: p, uniforms: u } = pipeline();
+  if (!reusableFbo) { reusableFbo = gl!.createFramebuffer(); fboVerified = false; }
+  const output = fits ? null : new OffscreenCanvas(width, height);
+  const context = output ? output.getContext('2d')! : null;
+  if (context) context.imageSmoothingEnabled = false;
   try {
     for (let top = 0; top < height; top += tileHeight) for (let left = 0; left < width; left += tileWidth) {
       const w = Math.min(tileWidth, width - left), h = Math.min(tileHeight, height - top);
       const x = samplingCrop(left, w, input.width, width), y = samplingCrop(top, h, input.height, height);
       const crop = x.first === 0 && y.first === 0 && x.length === input.width && y.length === input.height
         ? input : await createImageBitmap(input, x.first, y.first, x.length, y.length, { premultiplyAlpha: 'premultiply' });
-      let source: WebGLTexture | null = null, horizontal: WebGLTexture | null = null, xs: WebGLTexture | null = null, ys: WebGLTexture | null = null, frame: WebGLFramebuffer | null = null;
+      let source: WebGLTexture | null = null, horizontal: WebGLTexture | null = null, xs: WebGLTexture | null = null, ys: WebGLTexture | null = null;
       try {
         signal?.throwIfAborted();
-        surface.width = w; surface.height = h;
-        source = texture(crop.width, crop.height, crop); horizontal = texture(w, crop.height); frame = gl!.createFramebuffer();
+        if (surface.width !== w) surface.width = w;
+        if (surface.height !== h) surface.height = h;
+        source = texture(crop.width, crop.height, crop); horizontal = texture(w, crop.height);
         xs = weightTexture(input.width, width, left, w); ys = weightTexture(input.height, height, top, h);
-        gl!.useProgram(p); gl!.activeTexture(gl!.TEXTURE0); gl!.uniform1i(gl!.getUniformLocation(p, 'image'), 0);
-        gl!.uniform1i(gl!.getUniformLocation(p, 'weights'), 1);
-        gl!.uniform2f(gl!.getUniformLocation(p, 'sourceOrigin'), x.first, y.first);
-        gl!.bindFramebuffer(gl!.FRAMEBUFFER, frame);
+        gl!.useProgram(p); gl!.activeTexture(gl!.TEXTURE0); gl!.uniform1i(u.image, 0);
+        gl!.uniform1i(u.weights, 1);
+        gl!.uniform2f(u.sourceOrigin, x.first, y.first);
+        gl!.bindFramebuffer(gl!.FRAMEBUFFER, reusableFbo);
         gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, horizontal, 0);
-        if (gl!.checkFramebufferStatus(gl!.FRAMEBUFFER) !== gl!.FRAMEBUFFER_COMPLETE) throw Error('Display sampling surface unavailable');
+        if (!fboVerified) {
+          if (gl!.checkFramebufferStatus(gl!.FRAMEBUFFER) !== gl!.FRAMEBUFFER_COMPLETE) throw Error('Display sampling surface unavailable');
+          fboVerified = true;
+        }
         gl!.bindTexture(gl!.TEXTURE_2D, source); gl!.viewport(0, 0, w, crop.height);
         gl!.activeTexture(gl!.TEXTURE1); gl!.bindTexture(gl!.TEXTURE_2D, xs); gl!.activeTexture(gl!.TEXTURE0);
-        gl!.uniform2f(gl!.getUniformLocation(p, 'sourceSize'), crop.width, crop.height);
-        gl!.uniform2f(gl!.getUniformLocation(p, 'outputSize'), w, crop.height); gl!.uniform1i(gl!.getUniformLocation(p, 'vertical'), 0);
+        gl!.uniform2f(u.sourceSize, crop.width, crop.height);
+        gl!.uniform2f(u.outputSize, w, crop.height); gl!.uniform1i(u.vertical, 0);
         gl!.drawArrays(gl!.TRIANGLES, 0, 3);
         gl!.bindFramebuffer(gl!.FRAMEBUFFER, null); gl!.bindTexture(gl!.TEXTURE_2D, horizontal); gl!.viewport(0, 0, w, h);
         gl!.activeTexture(gl!.TEXTURE1); gl!.bindTexture(gl!.TEXTURE_2D, ys); gl!.activeTexture(gl!.TEXTURE0);
-        gl!.uniform2f(gl!.getUniformLocation(p, 'sourceSize'), w, crop.height);
-        gl!.uniform2f(gl!.getUniformLocation(p, 'outputSize'), w, h); gl!.uniform1i(gl!.getUniformLocation(p, 'vertical'), 1);
+        gl!.uniform2f(u.sourceSize, w, crop.height);
+        gl!.uniform2f(u.outputSize, w, h); gl!.uniform1i(u.vertical, 1);
         gl!.drawArrays(gl!.TRIANGLES, 0, 3);
-        if (gl!.isContextLost() || gl!.getError() !== gl!.NO_ERROR) throw Error('Display sampling graphics unavailable');
+        if (gl!.isContextLost()) throw Error('Display sampling graphics unavailable');
+        if (fits) return surface.transferToImageBitmap();
         const tile = surface.transferToImageBitmap();
-        try { context.drawImage(tile, left, top); } finally { tile.close(); }
+        try { context!.drawImage(tile, left, top); } finally { tile.close(); }
       } finally {
-        if (crop !== input) crop.close(); gl!.deleteTexture(source); gl!.deleteTexture(horizontal); gl!.deleteTexture(xs); gl!.deleteTexture(ys); gl!.deleteFramebuffer(frame);
+        if (crop !== input) crop.close();
+        gl!.deleteTexture(source); gl!.deleteTexture(horizontal); gl!.deleteTexture(xs); gl!.deleteTexture(ys);
       }
     }
-    return output.transferToImageBitmap();
-  } finally { output.width = output.height = 1; surface.width = surface.height = 1; }
+    return output!.transferToImageBitmap();
+  } finally {
+    if (output) output.width = output.height = 1;
+    if (gl?.isContextLost()) { program = null; uniforms = null; reusableFbo = null; fboVerified = false; }
+  }
 }
 
 // No-WebGL / very small target fallback: read bounded strips, retaining only
@@ -177,31 +208,51 @@ if (gl) { try { pipeline(); } catch { program = null; } }
 // Each lane owns just one request. Late cancels cannot accumulate or poison
 // the next decode, and fetch can abort before allocating the whole blob.
 let active: { id: number; controller: AbortController } | undefined;
-type SamplingRequest = { id: number; bitmap?: ImageBitmap; url?: string; width: number; height: number; desktop?: boolean; originalWidth?: number; originalHeight?: number };
+type SamplingRequest = { id: number; bitmap?: ImageBitmap; url?: string; width: number; height: number; desktop?: boolean; originalWidth?: number; originalHeight?: number; hintWidth?: number; hintHeight?: number };
 self.onmessage = async (event: MessageEvent<SamplingRequest | { cancel: number }>) => {
   if ('cancel' in event.data) {
     if (active?.id === event.data.cancel) active.controller.abort();
     return;
   }
-  const { id, url, width, height, desktop, originalWidth, originalHeight } = event.data;
+  const { id, url, width, height, desktop, originalWidth, originalHeight, hintWidth, hintHeight } = event.data;
   const controller = new AbortController(), { signal } = controller;
   active = { id, controller };
   let input = event.data.bitmap;
   let sampled: ImageBitmap | undefined;
   try {
     if (originalWidth && (!gl || gl.isContextLost())) throw Error('Use original image');
+    const srcW = originalWidth || hintWidth || 0;
+    const srcH = originalHeight || hintHeight || 0;
+    const prescaleWidth = desktop && srcW && srcH
+      && srcW >= width * 3 && srcH >= height * 3
+      ? Math.min(srcW, width * 2)
+      : 0;
     if (!input && url) {
       const response = await fetch(url, { signal }); signal.throwIfAborted();
       if (!response.ok) throw Error('Display source unavailable');
       const blob = await response.blob();
       signal.throwIfAborted();
       if (!desktop && preferNativeImageDisplay(0, 0, blob.size)) throw Error('Use native image display');
-      input = await createImageBitmap(blob, { premultiplyAlpha: 'premultiply' });
+      input = prescaleWidth
+        ? await createImageBitmap(blob, { resizeWidth: prescaleWidth, resizeQuality: 'high', premultiplyAlpha: 'premultiply' })
+        : await createImageBitmap(blob, { premultiplyAlpha: 'premultiply' });
+      if (!originalWidth && prescaleWidth && (input.width < width || input.height < height)) {
+        input.close();
+        input = undefined;
+        signal.throwIfAborted();
+        input = await createImageBitmap(blob, { premultiplyAlpha: 'premultiply' });
+      }
     }
     signal.throwIfAborted();
     if (!input || width < 1 || height < 1 || width * height > 4_000_000) throw Error('Invalid display size');
-    if (originalWidth && (originalWidth !== input.width || originalHeight !== input.height || !gl || gl.isContextLost())) throw Error('Use original image geometry');
-    if (desktop ? preferDesktopViewportDisplay(input.width,input.height) : preferNativeImageDisplay(input.width, input.height)) throw Error('Use native image display');
+    if (originalWidth) {
+      const expectedHeight = prescaleWidth ? Math.round(prescaleWidth * originalHeight! / originalWidth) : originalHeight!;
+      const geometryOk = prescaleWidth
+        ? Math.abs(input.width - prescaleWidth) <= 2 && Math.abs(input.height - expectedHeight) <= 3
+        : input.width === originalWidth && input.height === originalHeight;
+      if (!geometryOk || !gl || gl.isContextLost()) throw Error('Use original image geometry');
+    }
+    if (desktop ? preferDesktopViewportDisplay(originalWidth || hintWidth || input.width, originalHeight || hintHeight || input.height) : preferNativeImageDisplay(input.width, input.height)) throw Error('Use native image display');
     if (gl && !gl.isContextLost()) {
       try { sampled = await tiledResize(input, width, height, desktop, signal); }
       catch (error) {

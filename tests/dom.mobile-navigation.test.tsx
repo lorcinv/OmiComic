@@ -293,4 +293,71 @@ describe('mobile transition interruption and cover identity', () => {
     }, 'detail-back', undefined, origin);
     expect(captures[1].after).toEqual([]);
   });
+
+  it('keeps library topbar and primary bottom nav out of incoming detail capture and restores them only on detail-back', async () => {
+    const snapshots: Array<{ direction: string; beforeTop: string; beforeNav: string; afterTop: string; afterNav: string }> = [];
+    Object.defineProperty(document, 'startViewTransition', {
+      configurable: true,
+      value: (update: () => Promise<void>) => {
+        const snap = {
+          direction: document.documentElement.dataset.mobileNavigation ?? '',
+          beforeTop: document.querySelector<HTMLElement>('.mobile-library-bar')?.style.viewTransitionName ?? '',
+          beforeNav: document.querySelector<HTMLElement>('.sidebar-primary-nav')?.style.viewTransitionName ?? '',
+          afterTop: '',
+          afterNav: '',
+        };
+        const done = Promise.resolve().then(update).then(() => {
+          snap.afterTop = document.querySelector<HTMLElement>('.mobile-library-bar')?.style.viewTransitionName ?? '';
+          snap.afterNav = document.querySelector<HTMLElement>('.sidebar-primary-nav')?.style.viewTransitionName ?? '';
+          snapshots.push(snap);
+        });
+        return { updateCallbackDone: done, ready: done, finished: done, skipTransition() {} } as ViewTransition;
+      },
+    });
+
+    const makeLibrary = () => {
+      document.body.innerHTML = '<div class="page-panel is-visible"><header class="mobile-library-bar"></header><nav class="sidebar-primary-nav"></nav></div>';
+      document.body.firstElementChild!.append(cover('book-a-image', 'book-a', 100));
+    };
+
+    makeLibrary();
+    await mobileNavigate(details, 'detail', undefined, origin);
+    await mobileNavigate(makeLibrary, 'detail-back', undefined, origin);
+
+    expect(snapshots).toEqual([
+      { direction: 'detail', beforeTop: '', beforeNav: '', afterTop: '', afterNav: '' },
+      { direction: 'detail-back', beforeTop: '', beforeNav: '', afterTop: 'mobile-library-topbar', afterNav: 'mobile-primary-nav' },
+    ]);
+    expect(document.querySelector<HTMLElement>('.mobile-library-bar')!.style.viewTransitionName).toBe('');
+    expect(document.querySelector<HTMLElement>('.sidebar-primary-nav')!.style.viewTransitionName).toBe('');
+  });
+
+  it('commits native Android bookmark detail after one animation frame without waiting for animation completion', async () => {
+    native.available = true;
+    native.call.mockResolvedValue(undefined);
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { rafQueue.push(cb); return rafQueue.length; });
+    try {
+      const card = cover('bm-card', 'bm-1', 120, 20);
+      list(card);
+      const bookmarkOrigin: MobileNavigationOrigin = { left: 20, top: 120, width: 100, height: 150, selectionKey: 'bm-1', bookmark: true };
+      const nav = mobileNavigate(() => {
+        document.body.innerHTML = '<div class="page-panel is-visible"><section class="resource-detail-page" data-detail-kind="bookmark"><button class="resource-detail-thumbnail is-selected"><span class="resource-detail-thumbnail-image"><img id="bm-target" alt=""></span></button></section></div>';
+        vi.spyOn(document.querySelector('.resource-detail-page')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+        vi.spyOn(document.querySelector('.resource-detail-thumbnail-image')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(130, 380, 110, 145));
+        vi.spyOn(document.getElementById('bm-target')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(130, 380, 110, 145));
+      }, 'detail', undefined, bookmarkOrigin, mobileNavigationEpoch(), false);
+      await vi.waitFor(() => expect(rafQueue).toHaveLength(1));
+      rafQueue.shift()!(16);
+      await nav;
+      expect(rafQueue).toHaveLength(0);
+      expect(native.call.mock.calls.map(c => c[0])).toEqual(['beginScene', 'commitScene']);
+      expect(native.call).toHaveBeenLastCalledWith('commitScene', expect.objectContaining({
+        direction: 'detail',
+        bookmark: { from: bookmarkOrigin, to: { left: 130, top: 380, width: 110, height: 145 } },
+      }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

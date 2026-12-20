@@ -9,7 +9,7 @@ import android.widget.*;
 final class SceneTransition {
   private final FrameLayout root,content;
   private final Window window;
-  private ImageView snapshot;
+  private ImageView snapshot,bookmarkLayer;
   private Bitmap bitmap;
   private long id;
   private int generation;
@@ -109,6 +109,45 @@ final class SceneTransition {
     commit(request,direction,36,40);
   }
   void commit(long request,String direction,float x,float y){
+    commit(request,direction,x,y,null,1);
+  }
+  private static RectF cardRect(org.json.JSONObject data,float scale){
+    if(data==null)return new RectF();
+    float left=(float)data.optDouble("left",0)*scale,top=(float)data.optDouble("top",0)*scale;
+    return new RectF(left,top,left+(float)data.optDouble("width",0)*scale,top+(float)data.optDouble("height",0)*scale);
+  }
+  private boolean animateBookmark(long request,ImageView old,org.json.JSONObject route,float scale){
+    RectF from=cardRect(route.optJSONObject("from"),scale),to=cardRect(route.optJSONObject("to"),scale);
+    if(from.isEmpty()||to.isEmpty()||bitmap==null||!from.intersect(0,0,bitmap.getWidth(),bitmap.getHeight()))return false;
+    // Reuse the PixelCopy buffer. Only the card crop moves and it remains
+    // opaque until the destination WebView has been composited underneath.
+    ImageView card=new ImageView(root.getContext());
+    card.setScaleType(ImageView.ScaleType.MATRIX);
+    card.setImageBitmap(bitmap);
+    Matrix crop=new Matrix();crop.setTranslate(-from.left,-from.top);card.setImageMatrix(crop);
+    int w=Math.max(1,Math.round(from.width())),h=Math.max(1,Math.round(from.height()));
+    FrameLayout.LayoutParams layout=snapshotLayout();
+    layout.width=w;layout.height=h;
+    layout.leftMargin+=Math.round(from.left);layout.topMargin+=Math.round(from.top);
+    card.setPivotX(0);card.setPivotY(0);
+    final float cornerRadius=card.getResources().getDisplayMetrics().density*8f;
+    card.setOutlineProvider(new ViewOutlineProvider(){
+      @Override public void getOutline(View view,Outline outline){outline.setRoundRect(0,0,view.getWidth(),view.getHeight(),cornerRadius);}
+    });
+    card.setClipToOutline(true);
+    bookmarkLayer=card;
+    root.addView(card,layout);
+    android.view.animation.PathInterpolator ease=new android.view.animation.PathInterpolator(.2f,.6f,.3f,1);
+    content.setPivotX(content.getWidth()/2f);content.setPivotY(content.getHeight()/2f);
+    content.setScaleX(.982f);content.setScaleY(.982f);
+    content.animate().scaleX(1).scaleY(1).setInterpolator(ease).setDuration(190).start();
+    old.animate().alpha(0).setInterpolator(ease).setDuration(190).start();
+    card.animate().translationX(to.left-from.left).translationY(to.top-from.top)
+      .scaleX(to.width()/w).scaleY(to.height()/h).setInterpolator(ease).setDuration(210)
+      .withEndAction(()->{if(id==request&&bookmarkLayer==card)cancel();}).start();
+    return true;
+  }
+  void commit(long request,String direction,float x,float y,org.json.JSONObject bookmark,float scale){
     if(suspended||request!=id)return;
     // A failed PixelCopy still has to release the deferred bar policy.
     if(readerPending)revealReaderBars();
@@ -118,6 +157,7 @@ final class SceneTransition {
     if(direction.equals("reader-layout")){cancel();return;}
     ImageView old=snapshot;
     old.animate().cancel();
+    if(direction.equals("detail")&&bookmark!=null&&animateBookmark(request,old,bookmark,scale))return;
     long duration=readerPending&&direction.equals("forward")?READER_ENTER_MS:direction.equals("replace")?140:240;
     // Slide opaque scenes. Alpha on the WebView group creates a full-screen
     // intermediate render target and can stall the first composited frame.
@@ -174,6 +214,7 @@ final class SceneTransition {
     if(reveal!=null){android.animation.Animator running=reveal;reveal=null;running.removeAllListeners();running.cancel();}
     restoreRevealLayer();
     content.animate().cancel();content.setTranslationX(0);content.setAlpha(1);content.setScaleX(1);content.setScaleY(1);
+    if(bookmarkLayer!=null){bookmarkLayer.animate().cancel();root.removeView(bookmarkLayer);bookmarkLayer.setImageDrawable(null);bookmarkLayer=null;}
     if(snapshot!=null){snapshot.animate().cancel();root.removeView(snapshot);snapshot.setImageDrawable(null);snapshot=null;}
     readerPending=false;readerCapturing=false;readerKey=null;
     revealReaderBars();readerRevealed=false;

@@ -4,8 +4,8 @@ import { nativePreloadWindow } from '../src/reader/preloadWindow';
 import ReaderPage from '../src/pages/ReaderPage';
 import { installMock } from './mock';
 
-const native=vi.hoisted(()=>({notify:vi.fn(),prepare:vi.fn()}));
-vi.mock('../src/android/bridge',()=>({hasAndroidRenderer:()=>true,androidNotify:native.notify,androidCall:vi.fn(async()=>true)}));
+const native=vi.hoisted(()=>({notify:vi.fn(),prepare:vi.fn(),call:vi.fn(async()=>true)}));
+vi.mock('../src/android/bridge',()=>({hasAndroidRenderer:()=>true,androidNotify:native.notify,androidCall:native.call}));
 vi.mock('../src/android/readerRequests',()=>({prepareNativeReaderPage:(args:any,signal:AbortSignal)=>native.prepare(args(),signal),readerRequestCancelled:()=>false}));
 
 beforeEach(()=>{
@@ -19,6 +19,7 @@ beforeEach(()=>{
   vi.spyOn(HTMLElement.prototype,'clientHeight','get').mockReturnValue(700);
   vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockReturnValue(new DOMRect(0,0,1000,700));
   vi.spyOn(HTMLElement.prototype,'scrollTo').mockImplementation(function(this:HTMLElement,options:any){this.scrollLeft=options.left;});
+  native.call.mockImplementation(async()=>true);
   native.prepare.mockImplementation(async input=>({url:'native:'+input.sourcePath,native:true,width:400,height:700}));
 });
 afterEach(()=>{
@@ -205,6 +206,48 @@ it.each(['left-to-right','right-to-left'] as const)('acknowledges %s native pano
   expect(rtl?frame().nativePanorama.minDelta:frame().nativePanorama.maxDelta).toBeCloseTo(-delta);
 });
 
+it('prioritizes cold visible panorama pages as foreground ahead of trailing work during rapid scrolling',async()=>{
+  const finishes=new Map<number,()=>void>();
+  native.prepare.mockImplementation((input,signal:AbortSignal)=>{
+    const index=Number(/page(\d+)\.png$/.exec(input.sourcePath)![1]);
+    const result={url:'native:'+input.sourcePath,native:true,width:1000,height:700,decodedBytes:4*1024*1024};
+    if(index===40)return Promise.resolve(result);
+    return new Promise((resolve,reject)=>{
+      finishes.set(index,()=>resolve(result));
+      signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true});
+    });
+  });
+  const settings=await window.omicomic.updateSettings({readerDefaultPanorama:true,readerDefaultFlow:'horizontal',
+    readerPageMode:'single',doublePageDirection:'left-to-right',readerPreloadPages:8,readerImageLoadConcurrency:2});
+  const book=await window.omicomic.getResourcePages({path:'/comics/Book',type:'folder'});
+  if(!settings.ok||!book.ok)throw Error('fixture');
+  const resource={...book.data,readerInit:{settings:settings.data,progress:null}};
+  render(<ReaderPage resource={resource} initialPageIndex={40} isActive onBack={vi.fn()}
+    onSwitchResource={vi.fn()} onProgressSaved={vi.fn()} onBookmarksChanged={vi.fn()}/>);
+  const frame=()=>native.notify.mock.calls.filter(([name])=>name==='readerFrame').at(-1)?.[1];
+  await waitFor(()=>expect(frame()?.nativePanorama?.enabled).toBe(true));
+  await waitFor(()=>expect(finishes.has(41)).toBe(true));
+  const pendingBefore=native.prepare.mock.calls.map(([input,signal])=>({input,signal}));
+  const start=native.prepare.mock.calls.length;
+  for(const [syncSeq,deltaCssPx] of [[1,-4000],[2,-2000]]){
+    const {session,nativePanorama:{anchorKey}}=frame();
+    fireEvent(window,new CustomEvent('omi-native-panorama-sync',{detail:{
+      session,anchorKey,syncSeq,deltaCssPx,velocityCss:-8,settling:false,
+    }}));
+  }
+  await waitFor(()=>expect(native.prepare.mock.calls.slice(start).some(([input])=>
+    /page4[5-7]\.png$/.test(input.sourcePath)&&input.prefetch===false)).toBe(true));
+  const fresh=native.prepare.mock.calls.slice(start).map(([input])=>input);
+  expect(fresh[0].prefetch).toBe(false);
+  expect(fresh[0].sourcePath).toMatch(/page4[5-7]\.png$/);
+  expect(pendingBefore.some(({signal})=>signal.aborted)).toBe(true);
+  // Refill a lane while moving: the queued visible neighbour must retain its
+  // foreground promotion instead of restarting as an older trailing preload.
+  await act(async()=>{for(const index of [45,46,47])finishes.get(index)?.();});
+  await waitFor(()=>expect(native.prepare.mock.calls.slice(start).filter(([input])=>
+    /page4[5-7]\.png$/.test(input.sourcePath)&&!input.prefetch).length).toBeGreaterThanOrEqual(2));
+});
+
 it('defers cold Android rail reads until a pause or the final release coordinate',async()=>{
   const {stage}=await open('single');
   const rail=document.querySelector<HTMLElement>('.reader-progress-rail')!;
@@ -243,11 +286,11 @@ it('rebases the horizontal strip in the same commit when the numeric anchor stay
   const book=await window.omicomic.getResourcePages({path:'/comics/Book',type:'folder'});
   if(!settings.ok||!book.ok)throw Error('fixture');
   const resource={...book.data,readerInit:{settings:settings.data,progress:null}};
-  render(<ReaderPage resource={resource} initialPageIndex={20} isActive onBack={vi.fn()} onSwitchResource={vi.fn()}
+  render(<ReaderPage resource={resource} initialPageIndex={40} isActive onBack={vi.fn()} onSwitchResource={vi.fn()}
     onProgressSaved={vi.fn()} onBookmarksChanged={vi.fn()}/>);
   const frame=()=>native.notify.mock.calls.filter(([name])=>name==='readerFrame').at(-1)?.[1];
   await waitFor(()=>expect(frame()?.nativePanorama?.enabled).toBe(true));
-  await waitFor(()=>expect(document.querySelector('[data-native-image*="page20.png"]')).toBeTruthy());
+  await waitFor(()=>expect(document.querySelector('[data-native-image*="page40.png"]')).toBeTruthy());
   expect(native.prepare.mock.calls.some(([q])=>q.fitAxis==='height')).toBe(true);
   const spread=document.querySelector<HTMLElement>('.is-panorama-strip')!;
   const translate=()=>parseFloat(spread.style.getPropertyValue('--reader-panorama-translate'));
@@ -256,7 +299,7 @@ it('rebases the horizontal strip in the same commit when the numeric anchor stay
   fireEvent(window,new CustomEvent('omi-native-panorama-sync',{detail:{
     session,anchorKey,syncSeq:1,deltaCssPx:-1000,velocityCss:-4,settling:true,
   }}));
-  expect(document.querySelector('.reader-progress-rail')?.getAttribute('aria-valuenow')).toBe('22');
+  expect(document.querySelector('.reader-progress-rail')?.getAttribute('aria-valuenow')).toBe('42');
   expect(translate()).toBeCloseTo(before);
 });
 
@@ -295,6 +338,39 @@ it('starts preloading adjacent pages concurrently before a newly turned current 
   await waitFor(()=>expect(document.querySelector('[data-native-image*="page20.png"]')).toBeTruthy());
 });
 
+it('refills an Android panorama decode lane in microtasks without a throttle timer or animation frame',async()=>{
+  const pending=new Map<string,()=>void>();
+  native.prepare.mockImplementation(input=>{
+    const result={url:'native:'+input.sourcePath,native:true,width:400,height:700,decodedBytes:400*700*4,nativeCacheLimitBytes:100*1024*1024};
+    if(input.sourcePath.endsWith('/page0.png'))return Promise.resolve(result);
+    return new Promise(resolve=>pending.set(input.sourcePath,()=>resolve(result)));
+  });
+  const settings=await window.omicomic.updateSettings({readerDefaultPanorama:true,readerPreloadPages:12,
+    readerImageLoadConcurrency:2,readerMemoryCacheSizeMb:100,readerDefaultFlow:'vertical'});
+  const book=await window.omicomic.getResourcePages({path:'/comics/Book',type:'folder'});
+  if(!settings.ok||!book.ok)throw Error('fixture');
+  const view=render(<ReaderPage resource={{...book.data,readerInit:{settings:settings.data,progress:null}}}
+    initialPageIndex={0} isActive onBack={vi.fn()} onSwitchResource={vi.fn()}
+    onProgressSaved={vi.fn()} onBookmarksChanged={vi.fn()}/>);
+  await waitFor(()=>expect(pending.size).toBe(2));
+  const before=native.prepare.mock.calls.length;
+  const frozen=performance.now();
+  const clock=vi.spyOn(performance,'now').mockReturnValue(frozen);
+  const raf=vi.spyOn(window,'requestAnimationFrame').mockReturnValue(98765);
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+  try{
+    const [path,finish]=Array.from(pending.entries()).at(-1)!;
+    pending.delete(path);
+    await act(async()=>{finish();});
+    expect(performance.now()).toBe(frozen);
+    expect(native.prepare.mock.calls.length).toBe(before+1);
+    expect(pending.size).toBe(2);
+  }finally{
+    view.unmount();
+    vi.useRealTimers();raf.mockRestore();clock.mockRestore();
+  }
+});
+
 it('uses the latest nativeCacheLimitBytes instead of letting a stale low limit poison preload capacity',async()=>{
   const decodedBytes=13*1024*1024;
   native.prepare.mockImplementation(async input=>{
@@ -315,4 +391,112 @@ it('uses the latest nativeCacheLimitBytes instead of letting a stale low limit p
     expect(names.length).toBeGreaterThanOrEqual(6);
     expect(names.slice(0,6)).toEqual(['page20.png','page21.png','page19.png','page22.png','page18.png','page23.png']);
   });
+});
+
+it('does not yank panorama preload or seek back to a stale anchor when eviction occurs during active native motion',async()=>{
+  const decodedBytes=1080*1546*4;
+  native.prepare.mockImplementation(async input=>({
+    url:'native:'+input.sourcePath,native:true,width:1000,height:700,decodedBytes,nativeCacheLimitBytes:94*1024*1024,
+  }));
+  const settings=await window.omicomic.updateSettings({
+    readerDefaultPanorama:true,readerDefaultFlow:'horizontal',
+    readerPageMode:'single',doublePageDirection:'left-to-right',readerPreloadPages:4,
+  });
+  const book=await window.omicomic.getResourcePages({path:'/comics/Book',type:'folder'});
+  if(!settings.ok||!book.ok)throw Error('fixture');
+  const resource={...book.data,readerInit:{settings:settings.data,progress:null}};
+  render(<ReaderPage resource={resource} initialPageIndex={0} isActive onBack={vi.fn()} onSwitchResource={vi.fn()}
+    onProgressSaved={vi.fn()} onBookmarksChanged={vi.fn()}/>);
+  const frame=()=>native.notify.mock.calls.filter(([name])=>name==='readerFrame').at(-1)?.[1];
+  await waitFor(()=>expect(frame()?.nativePanorama?.enabled).toBe(true));
+  await waitFor(()=>expect(native.prepare.mock.calls.some(([arg])=>arg.sourcePath.endsWith('/page1.png'))).toBe(true));
+  const {session,nativePanorama:{anchorKey}}=frame();
+
+  fireEvent(window,new CustomEvent('omi-native-panorama-sync',{detail:{
+    session,anchorKey,syncSeq:1,deltaCssPx:-2100,velocityCss:-6,settling:false,
+  }}));
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,100));});
+  native.notify.mockClear();
+  native.prepare.mockClear();
+
+  fireEvent(window,new CustomEvent('omi-native-reader-evict',{detail:{
+    session,urls:['native:/comics/Book/page1.png'],
+  }}));
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,100));});
+
+  const seeks=native.notify.mock.calls.filter(([m])=>m==='readerSeek').map(([,d])=>d);
+  expect(seeks.some((d:any)=>Array.isArray(d?.focus)&&d.focus.some((k:string)=>k.includes('page0.png')))).toBe(false);
+  expect(native.prepare.mock.calls.some(([arg])=>arg.sourcePath.endsWith('/page0.png'))).toBe(false);
+});
+
+it('locks cross-axis bounds at 100% zoom and defers settling syncAck until after commit',async()=>{
+  native.prepare.mockImplementation(async input=>({
+    url:'native:'+input.sourcePath,native:true,width:1000,height:700,
+  }));
+  const settings=await window.omicomic.updateSettings({
+    readerDefaultPanorama:true,readerDefaultFlow:'horizontal',
+    readerPageMode:'single',doublePageDirection:'left-to-right',readerPreloadPages:4,
+  });
+  const book=await window.omicomic.getResourcePages({path:'/comics/Book',type:'folder'});
+  if(!settings.ok||!book.ok)throw Error('fixture');
+  const resource={...book.data,readerInit:{settings:settings.data,progress:null}};
+  render(<ReaderPage resource={resource} initialPageIndex={0} isActive onBack={vi.fn()} onSwitchResource={vi.fn()}
+    onProgressSaved={vi.fn()} onBookmarksChanged={vi.fn()}/>);
+  const frames=()=>native.notify.mock.calls.filter(([name])=>name==='readerFrame').map(([,data])=>data);
+  await waitFor(()=>expect(frames().at(-1)?.nativePanorama?.enabled).toBe(true));
+  const initial=frames().at(-1);
+  expect(initial.nativePanorama.minCross).toBe(0);
+  expect(initial.nativePanorama.maxCross).toBe(0);
+  expect(initial.nativePanorama.maxDelta).toBeCloseTo(0);
+  const {session,nativePanorama:{anchorKey}}=initial;
+  native.notify.mockClear();
+
+  fireEvent(window,new CustomEvent('omi-native-panorama-sync',{detail:{
+    session,anchorKey,syncSeq:1,deltaCssPx:-1000,velocityCss:0,settling:true,
+  }}));
+  await waitFor(()=>expect(frames().at(-1)?.nativePanorama?.syncAck).toBe(1));
+  const ackedFrames=frames().filter(f=>f?.nativePanorama?.syncAck===1);
+  expect(ackedFrames.length).toBeGreaterThan(0);
+  for(const acked of ackedFrames){
+    expect(acked.nativePanorama.minCross).toBe(0);
+    expect(acked.nativePanorama.maxCross).toBe(0);
+    expect(acked.nativePanorama.maxDelta).toBeCloseTo(1000);
+  }
+});
+
+it('enables A4 entry hold by default when toggling into panorama and preserves page 0 entry offset',async()=>{
+  localStorage.removeItem('omi.panorama.A4');
+  const dpr=window.devicePixelRatio||1;
+  const paintedH=600,paintedW=400;
+  native.prepare.mockImplementation(async input=>({
+    url:'native:'+input.sourcePath,native:true,width:800,height:1200,
+  }));
+  native.call.mockImplementation(async(method:string,args:any)=>{
+    if(method==='beginScene'&&args?.entrySession){
+      return {
+        viewportWidth:window.innerWidth*dpr,
+        viewportHeight:window.innerHeight*dpr,
+        pages:[{url:'native:/comics/Book/page0.png',left:0,top:40*dpr,width:Math.round(paintedW*dpr),height:paintedH*dpr}],
+      };
+    }
+    return true;
+  });
+  const settings=await window.omicomic.updateSettings({
+    readerDefaultPanorama:false,readerDefaultFlow:'vertical',
+    readerPageMode:'single',doublePageDirection:'left-to-right',readerPreloadPages:4,
+  });
+  const book=await window.omicomic.getResourcePages({path:'/comics/Book',type:'folder'});
+  if(!settings.ok||!book.ok)throw Error('fixture');
+  const resource={...book.data,readerInit:{settings:settings.data,progress:null}};
+  const view=render(<ReaderPage resource={resource} initialPageIndex={0} isActive onBack={vi.fn()}
+    onSwitchResource={vi.fn()} onProgressSaved={vi.fn()} onBookmarksChanged={vi.fn()}/>);
+  await waitFor(()=>expect(view.container.querySelector('[data-native-image*="page0.png"]')).toBeTruthy());
+  native.call.mockClear();
+  fireEvent.click(view.container.querySelector<HTMLButtonElement>('.mobile-reader-more')!);
+  const toggle=await waitFor(()=>document.querySelector<HTMLButtonElement>('.reader-panorama-toggle')!);
+  fireEvent.click(toggle);
+  await waitFor(()=>expect(native.call.mock.calls.some(([method,args]:any)=>method==='beginScene'&&typeof args?.entrySession==='number')).toBe(true));
+  await waitFor(()=>expect(view.container.querySelector('.is-panorama-strip')).toBeTruthy());
+  const firstFrame=view.container.querySelector<HTMLElement>('.is-panorama-strip [data-reader-page-index="0"]')!;
+  expect(parseFloat(firstFrame.style.height)).toBeCloseTo(paintedH);
 });

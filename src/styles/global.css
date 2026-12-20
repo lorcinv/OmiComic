@@ -324,6 +324,14 @@ html.is-reader-gradient-transition::view-transition-new(reader-content) {
 }
 
 .library-sidebar {
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+
+.library-sidebar .library-sidebar-collapse-button,
+.library-sidebar .sidebar-item,
+.library-sidebar .brand-home-button,
+.library-sidebar .omi-brand-icon {
   app-region: no-drag;
   -webkit-app-region: no-drag;
 }
@@ -338,6 +346,11 @@ html.is-reader-gradient-transition::view-transition-new(reader-content) {
   /* Keep every visible toolbar control interactive; only the surrounding blank area drags. */
   app-region: no-drag;
   -webkit-app-region: no-drag;
+}
+
+body:has(.glass-select-options.is-portal, .view-options-menu[open], .resource-detail-path-popover, .recent-context-menu, .bookshelf-target-context-layer) :is(.library-controls, .library-sidebar, .sidebar-brand, .resource-detail-window-drag, .resource-detail-compact-shell, .resource-detail-compact-bar, .resource-detail-compact-copy) {
+  app-region: no-drag !important;
+  -webkit-app-region: no-drag !important;
 }
 
 button,
@@ -2904,7 +2917,7 @@ a,
   inset: 0;
   content: "";
   background: color-mix(in srgb,var(--面板色) 30%,transparent);
-  animation: thumbnail-shimmer 1.3s ease-in-out infinite;
+  animation: thumbnail-shimmer 1.3s ease-in-out 180ms infinite;
   transform: translateX(-100%);
 }
 
@@ -4815,6 +4828,7 @@ a,
 .settings-window-content[data-active-category="library"] .settings-section[data-settings-category="library"],
 .settings-window-content[data-active-category="appearance"] .settings-section[data-settings-category="appearance"],
 .settings-window-content[data-active-category="progress"] .settings-section[data-settings-category="progress"],
+.settings-window-content[data-active-category="shortcuts"] .settings-section[data-settings-category="shortcuts"],
 .settings-window-content[data-active-category="safety"] .settings-section[data-settings-category="safety"],
 .settings-window-content[data-active-category="reader-default"] .settings-section[data-settings-category="reader-default"],
 .settings-window-content[data-active-category="reader"] .settings-section[data-settings-category="reader"],
@@ -4842,6 +4856,114 @@ a,
 .settings-window-content .settings-row input[type="number"] {
   min-width: 178px;
   background: color-mix(in srgb, var(--面板色) 78%, transparent);
+}
+
+.desktop-shortcuts-panel {
+  display: grid;
+  gap: 16px;
+}
+
+.desktop-shortcuts-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.desktop-shortcuts-header h3 {
+  margin: 0 0 4px;
+}
+
+.desktop-shortcuts-reset {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: calc(12px * var(--desktop-font-scale, 1));
+  white-space: nowrap;
+}
+
+.desktop-shortcuts-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--强调色) 10%, var(--控件背景));
+  color: var(--主文字);
+  font-size: calc(12px * var(--desktop-font-scale, 1));
+}
+
+.desktop-shortcuts-group {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--控件边框) 16%, transparent);
+}
+
+.desktop-shortcuts-group-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.desktop-shortcuts-group-title strong {
+  font-size: calc(13px * var(--desktop-font-scale, 1));
+  font-weight: 650;
+  color: var(--主文字);
+}
+
+.desktop-shortcuts-group-title span {
+  font-size: calc(11px * var(--desktop-font-scale, 1));
+  color: var(--次文字);
+}
+
+.desktop-shortcut-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.desktop-shortcut-key {
+  min-width: 126px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--控件边框) 24%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--面板色) 76%, transparent);
+  color: var(--主文字);
+  font-size: calc(12px * var(--desktop-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.desktop-shortcut-key.is-empty {
+  color: var(--次文字);
+}
+
+.desktop-shortcut-key.is-recording {
+  border-color: var(--强调色);
+  background: color-mix(in srgb, var(--强调色) 14%, var(--面板色));
+  color: var(--强调色);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--强调色) 18%, transparent);
+}
+
+.desktop-shortcut-clear {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--控件边框) 18%, transparent);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--次文字);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.desktop-shortcut-clear:hover {
+  background: var(--控件悬停);
+  color: var(--主文字);
 }
 
 .theme-options {
@@ -5769,7 +5891,7 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
 }
 
 .reader-page-spread.is-panorama-strip .reader-page-frame {
-  contain: layout paint style;
+  contain: layout style;
 }
 
 [data-omi-layout="desktop"] .reader-page-spread.is-panorama-strip .reader-effects {
@@ -5872,6 +5994,9 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
 
 .reader-filter-definitions { position: absolute; pointer-events: none; }
 .reader-effects { position: relative; display: flex; flex: 0 0 auto; align-items: center; justify-content: center; overflow: clip; }
+[data-omi-layout="desktop"] .reader-page-spread:is(.is-double-page, .is-panorama-strip) .reader-effects:not([data-viewport-ready="true"]) {
+  overflow: visible;
+}
 .reader-effects-original { display: flex; flex: 0 0 auto; align-items: center; justify-content: center; }
 .reader-effects.has-processed-image > .reader-effects-original { visibility: hidden; }
 .reader-effects > .reader-processed-image { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
@@ -5883,6 +6008,8 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
 .reader-effects[data-viewport-ready="true"] > :is(.reader-effects-original,.reader-processed-image,.reader-display-raster) { visibility:hidden; }
 .reader-effects[data-viewport-ready="true"] > .reader-viewport-raster { visibility:visible; }
 .reader-processing-status { position: absolute; bottom: 8px; left: 8px; max-width: calc(100% - 16px); padding: 4px 8px; border-radius: 8px; font-size: calc(11px * var(--desktop-font-scale, 1)); background: var(--面板色); color: var(--次文字); pointer-events: none; }
+.reader-turn-loading-pill { position: absolute; left: 50%; bottom: 68px; transform: translateX(-50%); z-index: 25; display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border: 1px solid var(--控件边框); border-radius: 999px; background: color-mix(in srgb, var(--面板色) 90%, transparent); backdrop-filter: blur(12px); color: var(--主文字); font-size: calc(12px * var(--desktop-font-scale, 1)); line-height: 1; white-space: nowrap; box-shadow: 0 6px 20px color-mix(in srgb, var(--阴影基色) 16%, transparent); pointer-events: none; }
+.reader-turn-loading-spinner { width: 12px; height: 12px; flex: 0 0 auto; border: 2px solid color-mix(in srgb, var(--次文字) 35%, transparent); border-top-color: var(--强调色); border-radius: 50%; animation: navigation-refresh-spin 700ms linear infinite; }
 .reader-extra-tools { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .reader-tool-panel.reader-zoom-panel { width: min(300px, calc(100vw - 16px)); }
 .reader-tool-panel.reader-rotate-panel button[aria-pressed="true"] { background: var(--强调色); border-color: var(--强调色); color: var(--强调文字); }
@@ -6673,9 +6800,10 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
   position: relative;
   flex: 0 0 auto;
   align-self: stretch;
-  aspect-ratio: 3 / 4;
-  width: clamp(190px, min(22vw, 36vh), 330px);
-  min-height: 290px;
+  aspect-ratio: auto;
+  width: clamp(204px, min(24vw, 38vh), 320px);
+  height: auto;
+  min-height: 0;
   max-height: none;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--控件边框) 24%, transparent);
@@ -6711,6 +6839,63 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
   padding: 1px 0 0;
 }
 
+.resource-detail-heading-row {
+  --detail-title-size: calc(clamp(19px, 1.45vw, 25px) * var(--desktop-font-scale, 1));
+  --detail-title-line-height: 1.18;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.resource-detail-heading-row h2 {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.resource-detail-favorite-button {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  margin-top: calc((var(--detail-title-size) * var(--detail-title-line-height) - 30px) / 2);
+  margin-bottom: min(0px, calc((var(--detail-title-size) * var(--detail-title-line-height) - 30px) / 2));
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--次文字);
+  cursor: pointer;
+  transition: color 140ms ease, transform 140ms ease;
+}
+
+.resource-detail-favorite-button svg {
+  width: 21px;
+  height: 21px;
+  fill: transparent;
+  stroke: currentColor;
+  stroke-width: 1.75;
+}
+
+.resource-detail-favorite-button:hover {
+  background: transparent;
+  color: var(--收藏色);
+  transform: scale(1.06);
+}
+
+.resource-detail-favorite-button.is-active {
+  color: var(--收藏色);
+}
+
+.resource-detail-favorite-button.is-active svg {
+  fill: currentColor;
+}
+
 .resource-detail-kicker {
   margin: 0 0 5px;
   color: var(--次文字);
@@ -6723,9 +6908,9 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
   margin: 0;
   overflow: hidden;
   color: var(--主文字);
-  font-size: calc(clamp(19px, 1.45vw, 25px) * var(--desktop-font-scale, 1));
+  font-size: var(--detail-title-size, calc(clamp(19px, 1.45vw, 25px) * var(--desktop-font-scale, 1)));
   font-weight: 650;
-  line-height: 1.18;
+  line-height: var(--detail-title-line-height, 1.18);
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -7243,7 +7428,7 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
   right: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
+  align-items: stretch;
   gap: 8px 10px;
   width: min(440px, calc(100vw - 80px));
   padding: 11px;
@@ -7262,8 +7447,10 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
 }
 
 .resource-detail-path-popover p {
+  align-self: stretch;
   min-width: 0;
-  max-height: 68px;
+  min-height: 100%;
+  max-height: 92px;
   margin: 0;
   padding: 8px 9px;
   overflow: auto;
@@ -7277,19 +7464,41 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
   user-select: text;
 }
 
-.resource-detail-path-popover button {
+.resource-detail-path-actions {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.resource-detail-path-actions button {
   height: 34px;
   min-width: 84px;
   padding: 0 12px;
-  border: 1px solid var(--控件边框);
   border-radius: 9px;
+  font-size: calc(12px * var(--desktop-font-scale, 1));
+  white-space: nowrap;
+}
+
+.resource-detail-path-open-button {
+  border: 1px solid color-mix(in srgb, var(--控件边框) 24%, transparent);
+  background: var(--控件背景);
+  color: var(--主文字);
+  font-weight: 600;
+}
+
+.resource-detail-path-open-button:hover {
+  background: var(--控件悬停);
+}
+
+.resource-detail-path-copy-button {
+  border: 1px solid var(--控件边框);
   background: var(--强调色);
   color: var(--强调文字);
-  font-size: calc(12px * var(--desktop-font-scale, 1));
   font-weight: 650;
 }
 
-.resource-detail-path-popover button:hover {
+.resource-detail-path-copy-button:hover {
   background: color-mix(in srgb, var(--强调色) 88%, var(--主文字));
 }
 
@@ -7654,16 +7863,18 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
 
   .resource-detail-hero {
     gap: 16px;
-    min-height: clamp(286px, calc((100vh - var(--window-controls-height)) * 0.667 - 92px), 360px);
+    min-height: clamp(260px, calc((100vh - var(--window-controls-height)) * 0.56 - 64px), 340px);
     padding-right: 6px;
     padding-left: 6px;
   }
 
   .resource-detail-cover {
-    width: 152px;
-    min-height: 204px;
+    width: clamp(190px, 27vw, 240px);
+    height: auto;
+    min-height: 0;
     max-height: none;
     aspect-ratio: auto;
+    align-self: stretch;
   }
 
   .resource-detail-reading-launch {
@@ -7746,8 +7957,12 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
   }
 
   .resource-detail-cover {
-    min-height: 219px;
+    width: clamp(176px, min(25vw, 38vh), 260px);
+    height: auto;
+    min-height: 0;
     max-height: none;
+    aspect-ratio: auto;
+    align-self: stretch;
   }
 
   .resource-detail-reading-launch {
@@ -7776,10 +7991,12 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
   }
 
   .resource-detail-cover {
-    width: 148px;
-    min-height: 198px;
+    width: clamp(168px, 28vw, 210px);
+    height: auto;
+    min-height: 0;
     max-height: none;
     aspect-ratio: auto;
+    align-self: stretch;
   }
 }
 
@@ -7895,3 +8112,85 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
 
 .empty-illustration .random-refresh-icon { width:32px; height:32px; }
 .is-mobile-library .empty-illustration .random-refresh-icon { width:44px; height:44px; }
+
+.app-error-boundary {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100vh;
+  padding: 56px 24px 32px;
+  background: var(--背景色);
+  color: var(--主文字);
+}
+
+.app-error-boundary-titlebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 136px;
+  height: var(--window-controls-height);
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.app-error-boundary-card {
+  width: min(440px, 100%);
+  padding: 28px 26px;
+  border: 1px solid var(--边框色);
+  border-radius: 16px;
+  background: var(--面板色);
+  box-shadow: var(--阴影);
+}
+
+.app-error-boundary-card h2 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.app-error-boundary-card p {
+  margin: 0;
+  color: var(--次文字);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.app-error-boundary-detail {
+  margin-top: 12px !important;
+  padding: 10px 12px;
+  border: 1px solid var(--边框色);
+  border-radius: 10px;
+  background: var(--深色面板);
+  color: var(--主文字) !important;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px !important;
+  word-break: break-word;
+}
+
+.app-error-boundary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.app-error-boundary-actions button {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.app-error-boundary-actions .primary-action {
+  background: var(--强调色);
+  color: var(--强调文字);
+}
+
+.app-error-boundary-actions .secondary-action {
+  border-color: var(--控件边框);
+  background: var(--控件背景);
+  color: var(--控件文字);
+}

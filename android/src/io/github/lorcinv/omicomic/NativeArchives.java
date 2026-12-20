@@ -315,6 +315,29 @@ final class NativeArchives implements Closeable {
     } catch(IOException error) { closeReader();throw friendly(error); }
     }
   }
+  /** Optional headers must never restart a sequential RAR/7z reader. */
+  ImageInput headerStream(SeekableSource source,String identity,String name,long limit)throws IOException{
+    String key=identity+"\n"+name;
+    byte[] cached;
+    synchronized(this){cached=pages.get(key);}
+    if(cached==null)cached=pageDisk.get(key);
+    if(cached!=null)return new ImageInput(new ByteArrayInputStream(cached),cached.length,limit,null);
+    PageEntry metadata;
+    synchronized(this){
+      if(zipIndex(source,identity)==null)return null;
+      if(!indexes.containsKey(identity))images(source,identity);
+      metadata=indexes.get(identity).get(name);
+    }
+    if(metadata!=null&&metadata.nestedArchive!=null){
+      SeekableSource nested=nestedSource(source,identity,metadata.nestedArchive);
+      try{
+        ImageInput input=headerStream(nested,childKey(identity,metadata.nestedArchive),metadata.childName,limit);
+        if(input!=null)return input.own(nested);
+        nested.close();return null;
+      }catch(IOException|RuntimeException error){nested.close();throw error;}
+    }
+    return stream(source,identity,name,limit);
+  }
   /** Independent stream lifetime: WebView can close it on page changes. */
   ImageInput stream(SeekableSource source,String identity,String name,long limit)throws IOException{
     ZipArchive zip;PageEntry metadata;

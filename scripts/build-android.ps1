@@ -58,9 +58,15 @@ $manifest = $manifest -replace 'android:versionCode="[^"]+"', ('android:versionC
 $sources = @(Get-ChildItem -LiteralPath 'android\src' -Recurse -Filter '*.java' | ForEach-Object FullName)
 $nativeJar = Join-Path $build 'native\classes.jar'
 $pngJar = Join-Path $build 'native\pngj.jar'
-Invoke-Checked (Join-Path $JavaHome 'bin\javac.exe') (@('--release','8','-encoding','UTF-8','-cp',($platform + ';' + $nativeJar + ';' + $pngJar),'-d',(Join-Path $build 'classes')) + $sources)
-Invoke-Checked (Join-Path $JavaHome 'bin\jar.exe') @('cf',(Join-Path $build 'classes.jar'),'-C',(Join-Path $build 'classes'),'.')
-Invoke-Checked (Join-Path $buildTools 'd8.bat') @('--release','--min-api','26','--lib',$platform,'--output',(Join-Path $build 'dex'),(Join-Path $build 'classes.jar'),$nativeJar,$pngJar)
+$buildRootFull = [IO.Path]::GetFullPath($build) + [IO.Path]::DirectorySeparatorChar
+$classesDir = [IO.Path]::GetFullPath((Join-Path $build 'classes'))
+$dexDir = [IO.Path]::GetFullPath((Join-Path $build 'dex'))
+if (!$classesDir.StartsWith($buildRootFull) -or !$dexDir.StartsWith($buildRootFull)) { throw 'Invalid compile output directory' }
+Get-ChildItem -LiteralPath $classesDir -Force | Remove-Item -Recurse -Force
+Get-ChildItem -LiteralPath $dexDir -Force | Remove-Item -Recurse -Force
+Invoke-Checked (Join-Path $JavaHome 'bin\javac.exe') (@('--release','8','-encoding','UTF-8','-cp',($platform + ';' + $nativeJar + ';' + $pngJar),'-d',$classesDir) + $sources)
+Invoke-Checked (Join-Path $JavaHome 'bin\jar.exe') @('cf',(Join-Path $build 'classes.jar'),'-C',$classesDir,'.')
+Invoke-Checked (Join-Path $buildTools 'd8.bat') @('--release','--min-api','26','--lib',$platform,'--output',$dexDir,(Join-Path $build 'classes.jar'),$nativeJar,$pngJar)
 $unsigned = Join-Path $build 'unsigned.apk'
 Invoke-Checked (Join-Path $buildTools 'aapt.exe') @('package','-f','-M',(Join-Path $build 'AndroidManifest.xml'),'-S',(Join-Path $build 'res'),'-A',(Join-Path $build 'assets'),'-I',$platform,'-F',$unsigned)
 Push-Location -LiteralPath (Join-Path $build 'dex')

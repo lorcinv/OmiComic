@@ -19,21 +19,21 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows 和 Android 最新版为 **1.2.23**，macOS 最新版为 **1.2.22**。
+Windows 和 Android 最新版为 **1.2.24**，macOS 最新版为 **1.2.23**。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Setup-1.2.23-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Portable-1.2.23-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.23 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-android.apk) |
-| macOS · Apple Silicon（M 系列，arm64） | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-x64.zip) |
+| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Setup-1.2.24-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Portable-1.2.24-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.24 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-android.apk) |
+| macOS · Apple Silicon（M 系列，arm64） | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-x64.zip) |
 
 - **Windows**：安装版运行 EXE 按提示安装；免安装版完整解压后运行 `OmiComic.exe`。
 - **Android**：安装 APK，可直接覆盖升级。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.23 更新亮点**　Windows 和 Android 阅读器新增画面旋转（支持角度拖动、快捷角度与翻页锁定旋转），资源库支持按已读进度升降序排列和三段式「阅读状态」筛选（覆盖外层文件夹），设置新增 80%–100% 已读判定比例；双端支持多选批量快速标签，修复桌面端多选点击和收藏排序错乱，打磨三段开关和显示选项排版细节。 [本次更新](docs/releases/v1.2.23.md) · [版本记录](docs/releases/README.md)
+> **1.2.24 更新亮点**　桌面端新增渲染异常自动恢复、自定义快捷键、详情页右上角收藏爱心、底部「加入书架」、「路径」浮层直达目录并修复窄屏封面比例、顶栏/侧栏拖拽以及单双页滚轮和键盘连翻失灵偏慢，双页开启 4 路并行预采样、正向翻页保活、大图 PNG Worker 直采（消除双重解码）、双倍预读窗口、冷连翻防抖和 180ms 轻量加载提示；Android 优化 Chromium 158+ 启动握手、禁止将合集文件夹直接加入书架、修复详情页预览滚动按压闪烁、收缩右下角悬浮按钮触控范围至圆形图标、补齐书签/收藏「打开路径」与详情页收藏/回顶按钮，并新增单行漫画名滚动开关；双端支持自定义目录封面、全景切换/进场/拖动体验优化和条漫拼缝对齐修复。 [本次更新](docs/releases/v1.2.24.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

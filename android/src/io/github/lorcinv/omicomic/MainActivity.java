@@ -28,6 +28,8 @@ public final class MainActivity extends Activity {
   private boolean webStopped;
   private String systemTheme = "mist";
   private WebMessagePort channel;
+  private final ReaderWorkQueue bookmarkRequests = new ReaderWorkQueue();
+  private final android.os.HandlerThread bridgeParser = new android.os.HandlerThread("OmiBridgeParser");
   private LocalLibrary library;
   private final ReaderWorkQueue catalogWork = new ReaderWorkQueue();
   private final ReaderWorkQueue work = new ReaderWorkQueue();
@@ -52,10 +54,13 @@ public final class MainActivity extends Activity {
   private int readerSafeLeft,readerSafeTop,readerSafeRight,readerSafeBottom;
   private Boolean requestedStatusHidden,requestedNavigationHidden;
   private boolean systemThemeApplied;
+  private int renderGoneReloadCount;
+  private long renderGoneWindowStart;
   private final ArrayDeque<Intent> externalFiles = new ArrayDeque<>();
 
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
+    bridgeParser.start();
     library = new LocalLibrary(this);
     FrameLayout frame = new FrameLayout(this);
     rootFrame = frame;
@@ -96,7 +101,10 @@ public final class MainActivity extends Activity {
         int left=0,top=0,right=0,bottom,status;
         int cutoutLeft=0,cutoutTop=0,cutoutRight=0,cutoutBottom=0;
         boolean expandedCanvas=readerActive;
-        boolean hideNavigation=hideNavigationBar();
+        // Gesture navigation is transparent. Keep the panorama canvas edge-to-edge,
+        // but reserve the actual button bar on three-button devices.
+        boolean hideNavigation=hideNavigationBar()||(readerPanorama&&Build.VERSION.SDK_INT>=30
+            &&insets.getInsetsIgnoringVisibility(WindowInsets.Type.tappableElement()).equals(android.graphics.Insets.NONE));
         if(Build.VERSION.SDK_INT>=30){
           android.graphics.Insets cutout=insets.getInsets(WindowInsets.Type.displayCutout());
           cutoutLeft=cutout.left;cutoutTop=cutout.top;cutoutRight=cutout.right;cutoutBottom=cutout.bottom;
@@ -182,6 +190,11 @@ public final class MainActivity extends Activity {
           @Override public void onMessage(WebMessagePort port,WebMessage msg){
             try {
               JSONObject input=new JSONObject(msg.getData());
+              runOnUiThread(()->{if(channel==ports[0])dispatch(input);});
+            }catch(Exception e){android.util.Log.e("OmiComic","Invalid message",e);}
+          }
+          private void dispatch(JSONObject input){
+            try {
               int id=input.getInt("id"); String method=input.getString("method");JSONObject args=input.optJSONObject("args");
               if(args==null)args=new JSONObject();
               if(method.equals("getAppVersion")){reply(id,getPackageManager().getPackageInfo(getPackageName(),0).versionName,null);return;}
@@ -200,11 +213,22 @@ public final class MainActivity extends Activity {
                 }
                 readerSurface.prepare(args,(value,error)->reply(id,value,error==null?null:explain(error),ReaderCancelledException.causedBy(error)?"READER_CANCELLED":null));return;}
               if(method.equals("readerStats")){reply(id,readerSurface.stats(),null);return;}
-              if(method.equals("beginScene")){sceneTransition.begin(args.optLong("request"),args.optBoolean("coverRoot"),()->reply(id,true,null));return;}
+              if(method.equals("beginScene")){
+                Object result=true;
+                if(args.has("entrySession")){
+                  JSONObject pose=new JSONObject();
+                  pose.put("viewportWidth",readerSurface.getWidth());
+                  pose.put("viewportHeight",readerSurface.getHeight());
+                  pose.put("pages",readerSurface.entryPages(args.optLong("entrySession")));
+                  result=pose.has("pages")?pose:null;
+                }
+                final Object captured=result;
+                sceneTransition.begin(args.optLong("request"),args.optBoolean("coverRoot"),()->reply(id,captured,null));return;
+              }
               if(method.equals("readerIntent")){sceneTransition.readerIntent(args.optString("key"));if(id!=0)reply(id,true,null);return;}
               if(method.equals("cancelReaderIntent")){if(args.optString("key").equals(epubViewportKey))resetEpubReaderViewport();sceneTransition.cancelReaderIntent(args.optString("key"));if(id!=0)reply(id,true,null);return;}
               if(method.equals("prepareEpubReaderViewport")){prepareEpubReaderViewport(args.optString("key"),id);return;}
-              if(method.equals("commitScene")){long request=args.optLong("request");String direction=args.optString("direction","forward");JSONObject origin=args.optJSONObject("origin");float scale=web.getWidth()/(float)args.optDouble("viewportWidth",web.getWidth());float x=origin==null?36:(float)origin.optDouble("x")*scale,y=origin==null?40:(float)origin.optDouble("y")*scale;web.postVisualStateCallback(request,new WebView.VisualStateCallback(){@Override public void onComplete(long ignored){readerSurface.afterFrameReady(()->FrameCommit.after(web,()->{sceneTransition.commit(request,direction,x,y);reply(id,true,null);}));}});return;}
+              if(method.equals("commitScene")){long request=args.optLong("request");String direction=args.optString("direction","forward");JSONObject origin=args.optJSONObject("origin");float scale=web.getWidth()/(float)args.optDouble("viewportWidth",web.getWidth());float x=origin==null?36:(float)origin.optDouble("x")*scale,y=origin==null?40:(float)origin.optDouble("y")*scale;JSONObject bookmark=args.optJSONObject("bookmark");web.postVisualStateCallback(request,new WebView.VisualStateCallback(){@Override public void onComplete(long ignored){readerSurface.afterFrameReady(()->FrameCommit.after(web,()->{sceneTransition.commit(request,direction,x,y,bookmark,scale);reply(id,true,null);}));}});return;}
               if(method.equals("cancelScene")){if(args.has("request"))sceneTransition.cancel(args.optLong("request"));else{resetEpubReaderViewport();sceneTransition.cancel();}if(id!=0)reply(id,true,null);return;}
               if(method.equals("waitScene")){sceneTransition.afterFinished(args.optLong("request"),()->reply(id,true,null));return;}
               if(method.equals("chooseFolder")||method.equals("chooseFile")){choose(id,method.equals("chooseFolder"));return;}
@@ -240,12 +264,27 @@ public final class MainActivity extends Activity {
               if(method.equals("setReaderVolumeKeys")){readerVolumeKeys=args.optBoolean("enabled");reply(id,readerVolumeKeys,null);return;}
               if(method.equals("cancelLibraryScan")){library.cancelCatalog();return;}
               final JSONObject params=args;final long catalogRequestEpoch=library.catalogGeneration();
-              int priority=method.equals("getThumbnail")||method.equals("getReadablePageCount")||method.equals("checkResourcePath")||method.equals("getBookmarkPagePreview")||(method.equals("openDocument")&&params.optString("purpose").equals("thumbnail"))?2:0;
-              (method.equals("scanLibrary")?catalogWork:method.equals("saveData")||method.equals("backupData")||method.equals("importDataBackup")||method.equals("restoreDataBackup")?persistence:method.equals("getResourcePages")?openings:method.equals("getThumbnail")?covers:method.equals("getPageImage")?pageRequests:work).execute(priority,()->{try{if(method.equals("scanLibrary")&&catalogRequestEpoch!=library.catalogGeneration())throw new InterruptedIOException("资源库扫描已取消。");reply(id,library.call(method,params),null);}catch(Exception e){reply(id,null,explain(e));}});
+              int priority=method.equals("getThumbnail")||method.equals("getReadablePageCount")||method.equals("checkResourcePath")||(method.equals("openDocument")&&params.optString("purpose").equals("thumbnail"))?2:0;
+              (method.equals("scanLibrary")?catalogWork:method.equals("saveData")||method.equals("backupData")||method.equals("importDataBackup")||method.equals("restoreDataBackup")?persistence:method.equals("getBookmarkPagePreview")?bookmarkRequests:(method.equals("getResourcePages")||method.equals("listDirectory"))?openings:method.equals("getThumbnail")?covers:method.equals("getPageImage")?pageRequests:work).execute(priority,()->{try{if(method.equals("scanLibrary")&&catalogRequestEpoch!=library.catalogGeneration())throw new InterruptedIOException("资源库扫描已取消。");reply(id,library.call(method,params),null);}catch(Exception e){reply(id,null,explain(e));}});
             }catch(Exception e){android.util.Log.e("OmiComic","Invalid request",e);}
           }
-        });
+        },new android.os.Handler(bridgeParser.getLooper()));
         web.postWebMessage(new WebMessage("omi-native",new WebMessagePort[]{ports[1]}),Uri.parse("https://omi.local"));
+      }
+      @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+        if (view != web) return false;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - renderGoneWindowStart > 30000) {
+          renderGoneWindowStart = now;
+          renderGoneReloadCount = 0;
+        }
+        android.util.Log.w("OmiComic", "WebView render process gone didCrash=" + (Build.VERSION.SDK_INT >= 26 && detail != null && detail.didCrash()));
+        if (renderGoneReloadCount < 2) {
+          renderGoneReloadCount++;
+          view.post(() -> { if (web != null) web.loadUrl("https://omi.local/index.html"); });
+          return true;
+        }
+        return false;
       }
     });
     web.post(this::applySystemBars);
@@ -269,7 +308,8 @@ public final class MainActivity extends Activity {
   private boolean hideStatusBar(){return fullscreen||readerChromeHidden||tabletLandscape();}
   // Panorama uses the whole canvas. Android can still reveal its navigation
   // bar transiently with an edge swipe, without leaving a permanent inset.
-  private boolean hideNavigationBar(){return fullscreen||readerPanorama;}
+  // Keep Back available without a preliminary system-bar reveal.
+  private boolean hideNavigationBar(){return fullscreen;}
   private void resetEpubReaderViewport(){
     epubViewportRequest++;epubViewportKey=null;
     if(epubViewportPrepared){epubViewportPrepared=false;rootFrame.requestApplyInsets();}
@@ -454,11 +494,11 @@ public final class MainActivity extends Activity {
     super.onStart();
     if(webStopped){resumeDrawGate.begin();web.onResume();webStopped=false;}
   }
-  @Override protected void onResume(){super.onResume();refreshSystemTheme();library.pauseCatalog(false);sceneTransition.resume();event("app-resume");event("resume");resumeDrawGate.readyWhenWebIsReady();}
+  @Override protected void onResume(){super.onResume();refreshSystemTheme();library.pauseCatalog(false);sceneTransition.resume();if(readerSurface!=null)readerSurface.onResume();event("app-resume");event("resume");resumeDrawGate.readyWhenWebIsReady();}
   @Override protected void onPause(){if(readerSurface!=null)readerSurface.cancelSwipe();resetEpubReaderViewport();library.pauseCatalog(true);readerVolumeKeys=false;capturedVolumeKeys.clear();sceneTransition.pause();launchReveal.finish();event("app-pause");event("pause");resumeDrawGate.pause();super.onPause();}
   // onPause can run while the launcher is still animating the app window.
   // Suspend WebView only once it is invisible, keeping that outgoing frame.
   @Override protected void onStop(){web.onPause();webStopped=true;super.onStop();}
-  @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(readerSurface!=null&&level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)readerSurface.trimMemory();}
-  @Override protected void onDestroy(){if(channel!=null){channel.close();channel=null;}launchReveal.finish();resumeDrawGate.cancel();sceneTransition.cancel();readerSurface.close();covers.getQueue().clear();covers.shutdownNow();pageRequests.getQueue().clear();pageRequests.shutdownNow();openings.getQueue().clear();openings.shutdownNow();persistence.shutdown();work.getQueue().clear();work.execute(library::close);work.shutdown();library.cancelCatalog();catalogWork.getQueue().clear();catalogWork.shutdownNow();web.destroy();super.onDestroy();}
+  @Override public void onTrimMemory(int level){super.onTrimMemory(level);if(readerSurface!=null)readerSurface.trimMemory(level);}
+  @Override protected void onDestroy(){if(channel!=null){channel.close();channel=null;}launchReveal.finish();resumeDrawGate.cancel();sceneTransition.cancel();bridgeParser.quitSafely();bookmarkRequests.shutdownNow();readerSurface.close();covers.getQueue().clear();covers.shutdownNow();pageRequests.getQueue().clear();pageRequests.shutdownNow();openings.getQueue().clear();openings.shutdownNow();persistence.shutdown();work.getQueue().clear();work.execute(library::close);work.shutdown();library.cancelCatalog();catalogWork.getQueue().clear();catalogWork.shutdownNow();web.destroy();super.onDestroy();}
 }

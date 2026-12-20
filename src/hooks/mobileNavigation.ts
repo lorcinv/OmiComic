@@ -3,7 +3,7 @@ import { androidCall, androidNotify, hasAndroidRenderer } from '../android/bridg
 import {cancelReaderOpening} from '../android/readerOpening';
 
 type Direction = 'forward' | 'back' | 'replace' | 'tab-next' | 'tab-prev' | 'folder' | 'detail' | 'detail-back' | 'home-expand' | 'home-collapse';
-export type MobileNavigationOrigin = {left:number;top:number;width:number;height:number;selectionKey?:string};
+export type MobileNavigationOrigin = {left:number;top:number;width:number;height:number;selectionKey?:string;bookmark?:boolean};
 let serial = 0;
 let active: ViewTransition | null = null;
 let activeCleanup: (()=>void) | null = null;
@@ -58,9 +58,26 @@ function findCover(origin?:MobileNavigationOrigin):HTMLElement|null {
     ||r.bottom<=Math.max(0,clip?.top??0)||r.top>=Math.min(innerHeight,clip?.bottom??innerHeight))return null;
   return cover.querySelector<HTMLElement>('img')??cover;
 }
+function isVisibleInContainer(node: HTMLElement, container?: Element | null): boolean {
+  const r = node.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return !container && getComputedStyle(node).display !== 'none';
+  const clip = container?.getBoundingClientRect();
+  const clipMeasured = Boolean(clip && (clip.width > 0 || clip.height > 0));
+  const left = Math.max(0, clipMeasured ? clip!.left : 0), top = Math.max(0, clipMeasured ? clip!.top : 0);
+  const right = Math.min(innerWidth, clipMeasured ? clip!.right : innerWidth), bottom = Math.min(innerHeight, clipMeasured ? clip!.bottom : innerHeight);
+  return r.right > left && r.left < right && r.bottom > top && r.top < bottom;
+}
 function detailCover():HTMLElement|null {
-  const cover=document.querySelector<HTMLElement>('.page-panel.is-visible .resource-detail-cover');
-  return cover?.querySelector<HTMLElement>('img')??cover;
+  const page=document.querySelector<HTMLElement>('.page-panel.is-visible .resource-detail-page');
+  const cover=page?.querySelector<HTMLElement>('.resource-detail-cover') ?? document.querySelector<HTMLElement>('.page-panel.is-visible .resource-detail-cover');
+  const selectedThumb=page?.querySelector<HTMLElement>('.resource-detail-thumbnail.is-selected .resource-detail-thumbnail-image');
+  if(page?.dataset.detailKind==='bookmark'){
+    if(selectedThumb && isVisibleInContainer(selectedThumb, page)) return selectedThumb.querySelector<HTMLElement>('img')??selectedThumb;
+    return null;
+  }
+  if(cover && isVisibleInContainer(cover, page)) return cover.querySelector<HTMLElement>('img')??cover;
+  if(selectedThumb && isVisibleInContainer(selectedThumb, page)) return selectedThumb.querySelector<HTMLElement>('img')??selectedThumb;
+  return null;
 }
 
 /** Capture the outgoing frame before committing navigation. A newer navigation
@@ -111,7 +128,10 @@ export async function mobileNavigate(update: () => void, direction: Direction = 
   // reveal can spend its animation time preparing the first composited frame.
   // Android's home reveal starts on RenderThread after that frame is committed.
   const nativeHomeScene=hasAndroidRenderer()&&radial&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const webLibraryScene=!nativeHomeScene&&Boolean(document.startViewTransition)&&!root.dataset.nativeReader&&['tab-next','tab-prev','folder','detail','detail-back','home-expand','home-collapse'].includes(direction);
+  // Keep the original card pixels alive across the virtual grid's placeholder
+  // replacement. A named WebView snapshot can lose its target in that commit.
+  const nativeBookmark=hasAndroidRenderer()&&direction==='detail'&&origin?.bookmark;
+  const webLibraryScene=!nativeBookmark&&!nativeHomeScene&&Boolean(document.startViewTransition)&&!root.dataset.nativeReader&&['tab-next','tab-prev','folder','detail','detail-back','home-expand','home-collapse'].includes(direction);
   // A previous native PixelCopy may still be pending. Invalidate its generation
   // before starting a web-only transition, so its late screenshot cannot cover
   // the new UI. A newer native beginScene performs this cleanup itself.
@@ -128,12 +148,20 @@ export async function mobileNavigate(update: () => void, direction: Direction = 
       committed=true;flushSync(update);await prepared?.(isCurrent);
       if(id!==serial)return;
       if(suspended||epoch!==motionEpoch){androidNotify('cancelScene',{});return;}
-      await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+      await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
       if(id!==serial)return;
+      let target=nativeBookmark?detailCover()?.getBoundingClientRect():undefined;
+      if(!nativeBookmark||(target?.width??0)<=0||(target?.height??0)<=0){
+        await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+        if(id!==serial)return;
+        if(nativeBookmark)target=detailCover()?.getBoundingClientRect();
+      }
       if(suspended||epoch!==motionEpoch||matchMedia('(prefers-reduced-motion: reduce)').matches)androidNotify('cancelScene',{});
       else {
         if(radial)setRadialOrigin();
-        await androidCall('commitScene',{request:id,direction,origin:homeOrigin,viewportWidth:innerWidth});
+        const bookmark=target&&target.width>0&&target.height>0
+          ?{from:origin,to:{left:target.left,top:target.top,width:target.width,height:target.height}}:undefined;
+        await androidCall('commitScene',{request:id,direction,origin:homeOrigin,viewportWidth:innerWidth,bookmark});
         if(waitForAnimation&&id===serial)await androidCall('waitScene',{request:id});
       }
     }catch{if(id===serial){
@@ -151,9 +179,15 @@ export async function mobileNavigate(update: () => void, direction: Direction = 
   root.dataset.mobileNavigation = direction;
   activeCleanup=restore;
   const detail=direction==='detail'||direction==='detail-back';
+  const primaryNav = direction.startsWith('tab-') || direction==='folder'
+    ? document.querySelector<HTMLElement>('.page-panel.is-visible .sidebar-primary-nav')
+    : null;
   let source:HTMLElement|null=null;
-  if(detail){source=direction==='detail'?findCover(origin):detailCover();name(source,'mobile-detail-cover');}
-  if(direction.startsWith('tab-')||direction==='folder')name(document.querySelector<HTMLElement>('.page-panel.is-visible .sidebar-primary-nav'),'mobile-primary-nav');
+  if(detail){
+    source=direction==='detail'?findCover(origin):detailCover();
+    name(source,'mobile-detail-cover');
+  }
+  if(direction.startsWith('tab-')||direction==='folder')name(primaryNav,'mobile-primary-nav');
   let committed = false;
   try {
     const transition = document.startViewTransition(async () => {
@@ -163,7 +197,13 @@ export async function mobileNavigate(update: () => void, direction: Direction = 
       flushSync(update);
       await prepared?.(isCurrent);
       if(id===serial&&radial)setRadialOrigin();
-      if(id===serial&&detail)name(direction==='detail'?detailCover():findCover(origin),'mobile-detail-cover');
+      if(id===serial&&detail){
+        name(direction==='detail'?detailCover():findCover(origin),'mobile-detail-cover');
+        if(direction==='detail-back'){
+          name(document.querySelector<HTMLElement>('.page-panel.is-visible .mobile-library-bar'),'mobile-library-topbar');
+          name(document.querySelector<HTMLElement>('.page-panel.is-visible .sidebar-primary-nav'),'mobile-primary-nav');
+        }
+      }
     });
     active = transition;
     // Rejection is expected when a rapid second navigation skips the capture.

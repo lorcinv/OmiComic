@@ -9,7 +9,7 @@ export function viewportRaster(image: Box, clip: Box, sourceWidth: number, sourc
   const density=Math.min(dpr,Math.sqrt(8_000_000/(width*height)));
   return {left,top,width,height,x:(left-image.left)*sourceWidth/image.width,y:(top-image.top)*sourceHeight/image.height,
     sourceWidth:width*sourceWidth/image.width,sourceHeight:height*sourceHeight/image.height,
-    pixelsWide:Math.max(1,Math.floor(width*density)),pixelsHigh:Math.max(1,Math.floor(height*density))};
+    pixelsWide:Math.max(1,Math.round(width*density)),pixelsHigh:Math.max(1,Math.round(height*density))};
 }
 
 export function desktopViewportRaster(image:Box,clip:Box,width:number,height:number,dpr:number){

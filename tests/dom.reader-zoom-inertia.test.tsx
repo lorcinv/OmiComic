@@ -2,6 +2,7 @@ import React,{useRef} from 'react';
 import {act,render} from '@testing-library/react';
 import {beforeEach,afterEach,expect,test,vi} from 'vitest';
 import useReaderZoom from '../src/hooks/useReaderZoom';
+import { advanceInertia, MAX_MOTION_SPEED, mouseDragGain, touchInertiaTime } from '../src/reader/motion';
 
 let zoom:ReturnType<typeof useReaderZoom>,clock=1000,sequence=0;
 let frames=new Map<number,FrameRequestCallback>();
@@ -27,6 +28,75 @@ function event(x:number,y:number,id=1,type='touch'){
 }
 function setup(panorama=false,vertical=false){const view=render(<Harness panorama={panorama} vertical={vertical}/>);act(()=>zoom.setScale(3));return view;}
 function drag(){act(()=>zoom.down(event(200,200)));for(let n=1;n<=5;n++){clock+=16;act(()=>zoom.move(event(200-n*12,200-n*10)));}}
+
+test('zoomed mouse moves reuse pointer-down bounds and update pan synchronously',()=>{
+  setup();
+  act(()=>zoom.down(event(200,200,1,'mouse')));
+  const bounds=vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+  expect(bounds).toHaveBeenCalled();bounds.mockClear();
+  for(let n=1;n<=6;n++){
+    clock+=8;act(()=>zoom.move(event(200-n*12,200-n*10,1,'mouse')));
+    expect(zoom.x).toBe(-n*12);expect(zoom.y).toBe(-n*10);
+  }
+  expect(bounds).not.toHaveBeenCalled();
+});
+
+test.each(['mouse','touch','pen'])('fast zoomed %s flings preserve their velocity limits',pointerType=>{
+  setup();act(()=>zoom.down(event(200,200,1,pointerType)));
+  for(let n=1;n<=5;n++){
+    clock+=4;act(()=>zoom.move(event(200-n*24,200-n*18,1,pointerType)));
+  }
+  const held={x:zoom.x,y:zoom.y};
+  act(()=>zoom.up(event(80,110,1,pointerType)));tick();
+  const dx=held.x-zoom.x,dy=held.y-zoom.y;
+  if(pointerType==='mouse'){
+    expect(Math.hypot(dx,dy)).toBeCloseTo(advanceInertia(MAX_MOTION_SPEED,16).distance,6);
+    expect(Math.hypot(dx,dy)).toBeGreaterThan(4*Math.SQRT2*16*2);
+    expect(dx/dy).toBeCloseTo(4/3,6);
+  }else{
+    const bounded=advanceInertia(4,16,touchInertiaTime(Math.hypot(4,4))).distance;
+    expect(dx).toBeCloseTo(bounded,6);expect(dy).toBeCloseTo(bounded,6);
+    expect(dx).toBeLessThan(4*16);expect(dy).toBeLessThan(4*16);
+  }
+});
+
+test('a moderate diagonal mouse fling gains speed without changing direction',()=>{
+  setup();act(()=>zoom.down(event(200,200,1,'mouse')));
+  for(let n=1;n<=5;n++){
+    clock+=8;act(()=>zoom.move(event(200-n*8,200-n*4,1,'mouse')));
+  }
+  const held={x:zoom.x,y:zoom.y};
+  act(()=>zoom.up(event(160,180,1,'mouse')));tick();
+  const dx=held.x-zoom.x,dy=held.y-zoom.y,speed=Math.hypot(1,.5);
+  expect(Math.hypot(dx,dy)).toBeCloseTo(advanceInertia(speed*mouseDragGain(speed),16).distance,6);
+  expect(Math.hypot(dx,dy)).toBeGreaterThan(advanceInertia(speed,16).distance);
+  expect(dx/dy).toBeCloseTo(2,6);
+});
+
+test('mouse fling samples coalesced movement and drops samples older than 120ms',()=>{
+  setup();act(()=>zoom.down(event(200,200,1,'mouse')));clock+=200;
+  const move=event(180,190,1,'mouse');
+  const coalesced=vi.fn(()=>[
+    {clientX:192,clientY:196,timeStamp:clock-4},
+    {clientX:180,clientY:190,timeStamp:clock},
+  ]);
+  move.nativeEvent={getCoalescedEvents:coalesced};
+  act(()=>zoom.move(move));const held={x:zoom.x,y:zoom.y};
+  act(()=>zoom.up(event(180,190,1,'mouse')));tick();
+  expect(coalesced).toHaveBeenCalledOnce();
+  expect(held.x-zoom.x).toBeGreaterThan(50);
+  expect((held.x-zoom.x)/(held.y-zoom.y)).toBeCloseTo(2,6);
+});
+
+test('mouse sampling falls back when the coalesced event list is empty',()=>{
+  setup();act(()=>zoom.down(event(200,200,1,'mouse')));
+  for(let n=1;n<=5;n++){
+    clock+=8;const move=event(200-n*8,200,1,'mouse');
+    move.nativeEvent={getCoalescedEvents:()=>[]};act(()=>zoom.move(move));
+  }
+  const held=zoom.x;act(()=>zoom.up(event(160,200,1,'mouse')));tick();
+  expect(zoom.x).toBeLessThan(held);expect(zoom.y).toBe(0);
+});
 
 test('Command-wheel zooms on Mac and preserves ordinary wheel navigation elsewhere',()=>{
   render(<Harness/>);

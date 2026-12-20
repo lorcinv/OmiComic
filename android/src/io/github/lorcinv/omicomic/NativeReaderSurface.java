@@ -4,10 +4,12 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.graphics.*;
 import android.os.SystemClock;
+import android.view.Choreographer;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
+import android.view.animation.PathInterpolator;
 import android.widget.Scroller;
 import org.json.*;
 import java.io.*;
@@ -20,6 +22,7 @@ final class NativeReaderSurface extends View {
   interface Reply {void complete(JSONObject value,Exception error);}
   private final LocalLibrary library;
   private final ReaderWorkQueue foreground=new ReaderWorkQueue(),prefetch=new ReaderWorkQueue(),details=new ReaderWorkQueue(),previewWork=new ReaderWorkQueue();
+  private final ExecutorService textureWarm=Executors.newSingleThreadExecutor(work->new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);work.run();},"Omi-texture-warm"));
   private final ReaderDecodeGate bodyDecodes=new ReaderDecodeGate();
   private int bodyDecodeLimit=2;
   private final Set<String> focusedKeys=new HashSet<>(),visibleKeys=new HashSet<>();
@@ -105,11 +108,117 @@ final class NativeReaderSurface extends View {
     PendingRaster request;int fullSample,refinementAttempts;boolean promoting,persistable;long retryAfter,persistedEpoch=-1;CompletableFuture<Raster> clearFuture;
     Raster(String url,Bitmap bitmap,int w,int h,int sample,int orientation){this.url=url;this.bitmap=bitmap;this.orientation=orientation;width=orientation>=5?h:w;height=orientation>=5?w:h;this.sample=sample;Matrix transform=orientationMatrix(orientation);RectF area=new RectF(0,0,w,h);transform.mapRect(area);transform.postTranslate(-area.left,-area.top);toOriginal=new Matrix();transform.invert(toOriginal);}
   }
-  private static final class Slot {Bitmap drawBitmap;String url,half="";RectF rect,clip;float alpha;boolean target;Raster raster;}
-  private static final class Frame {Frame panoramaUnderlay;boolean landed;PanoramaConfig panoramaConfig;SwipeConfig swipe;RectF clip;boolean panorama,restoring,scrubbing;float zoom=1;float rotation,pivotX,pivotY;List<Slot> slots=new ArrayList<>();List<RectF> expected=new ArrayList<>();}
+  private static final class Slot {Bitmap drawBitmap;String url,half="",workKey="";RectF rect,clip;float alpha;boolean target;Raster raster;}
+  private static final class Frame {Frame panoramaUnderlay;boolean landed,painted;PanoramaConfig panoramaConfig;ZoomPanConfig zoomPanConfig;SwipeConfig swipe;RectF clip;boolean panorama,restoring,scrubbing;float zoom=1;float rotation,pivotX,pivotY;List<Slot> slots=new ArrayList<>();List<RectF> expected=new ArrayList<>();}
   private static final class Tile {Bitmap bitmap;Rect source;}
-  private static final class TilePlan {Slot slot;int sample;float density;List<Rect> regions=new ArrayList<>();List<String> keys=new ArrayList<>();long bytes;}
+  private static final class TilePlan {Slot slot;int sample;float density;List<Rect> regions=new ArrayList<>();List<String> keys=new ArrayList<>();long bytes;List<Bitmap> boundBitmaps;String boundEffectsKey="";}
+  private final RectF tileDstRect=new RectF();
   private static final class TilePresentation {TilePlan current,previous;long started;}
+  private static final class MotionEstimator {
+    private static final int CAP=64;
+    private final float[] xs=new float[CAP],ys=new float[CAP];
+    private final long[] ts=new long[CAP];
+    private int head,count;
+    void clear(){head=0;count=0;}
+    private int at(int i){return (head-count+i+CAP)%CAP;}
+    void add(float x,float y,long time){
+      if(count>0){
+        int last=(head-1+CAP)%CAP;
+        if(time<ts[last])return;
+        if(time==ts[last]){xs[last]=x;ys[last]=y;return;}
+      }
+      xs[head]=x;ys[head]=y;ts[head]=time;
+      head=(head+1)%CAP;
+      if(count<CAP)count++;
+    }
+    void addEvent(MotionEvent e,int index){
+      if(index<0||index>=e.getPointerCount())return;
+      int history=e.getHistorySize();
+      for(int h=0;h<history;h++)add(e.getHistoricalX(index,h),e.getHistoricalY(index,h),e.getHistoricalEventTime(h));
+      add(e.getX(index),e.getY(index),e.getEventTime());
+    }
+    double velocity(boolean vertical,long releaseTime,float factor,double maxPxPerMs){
+      if(count<2)return 0;
+      int last=count-1;
+      long endTime=ts[at(last)];
+      long windowStart=endTime-80L;
+      int first=0;
+      for(int i=0;i<count;i++){if(ts[at(i)]>=windowStart){first=i;break;}}
+      int trimmedEnd=last,dir=0;
+      float runDist=0f,reversalThreshold=12f*Math.max(1f,factor);
+      float[] axis=vertical?ys:xs;
+      for(int i=last;i>first;i--){
+        float delta=axis[at(i)]-axis[at(i-1)];
+        if(Math.abs(delta)<0.5f)continue;
+        int stepDir=delta>0?1:-1;
+        if(dir!=0&&stepDir!=dir){
+          if(runDist>=reversalThreshold){first=i;break;}
+          trimmedEnd=i;runDist=0f;
+        }
+        dir=stepDir;
+        runDist+=Math.abs(delta);
+      }
+      long regWindowStart=endTime-80L;
+      int regFirst=first;
+      while(regFirst>0&&ts[at(regFirst-1)]>=regWindowStart){
+        float delta=axis[at(regFirst)]-axis[at(regFirst-1)];
+        if(dir!=0&&Math.abs(delta)>=0.5f&&(delta>0?1:-1)!=dir)break;
+        regFirst--;
+      }
+      int movingEnd=regFirst;
+      for(int i=regFirst+1;i<=trimmedEnd;i++){
+        if(Math.abs(axis[at(i)]-axis[at(i-1)])>=0.45f)movingEnd=i;
+      }
+      if(movingEnd<=regFirst){
+        long fallbackStart=endTime-120L;
+        while(regFirst>0&&ts[at(regFirst-1)]>=fallbackStart){
+          float delta=axis[at(regFirst)]-axis[at(regFirst-1)];
+          if(dir!=0&&Math.abs(delta)>=0.5f&&(delta>0?1:-1)!=dir)break;
+          regFirst--;
+        }
+        movingEnd=regFirst;
+        for(int i=regFirst+1;i<=trimmedEnd;i++){
+          if(Math.abs(axis[at(i)]-axis[at(i-1)])>=0.45f)movingEnd=i;
+        }
+      }
+      if(movingEnd<=regFirst)return 0;
+      long t0=ts[at(regFirst)],movingEndTime=ts[at(movingEnd)];
+      long pause=Math.max(0L,releaseTime-movingEndTime);
+      if(pause>=120L)return 0;
+      long effectivePause=Math.max(0L,pause-20L);
+      double attenuation=Math.pow(1.0-effectivePause/100.0,2.0);
+      double span=Math.max(1L,movingEndTime-t0);
+      double weight=0,timeSum=0,posSum=0;
+      for(int i=regFirst;i<=movingEnd;i++){
+        double dt=ts[at(i)]-t0,u=dt/span,w=0.2+0.8*u*u;
+        weight+=w;timeSum+=dt*w;posSum+=axis[at(i)]*w;
+      }
+      double meanTime=timeSum/weight,meanPos=posSum/weight;
+      double variance=0,covariance=0;
+      for(int i=regFirst;i<=movingEnd;i++){
+        double dt=ts[at(i)]-t0,u=dt/span,w=0.2+0.8*u*u,d=dt-meanTime;
+        variance+=w*d*d;covariance+=w*d*(axis[at(i)]-meanPos);
+      }
+      if(variance<0.01)return 0;
+      double v=(covariance/variance)*attenuation;
+      if(dir!=0&&v*dir<0)return 0;
+      return Math.max(-maxPxPerMs,Math.min(maxPxPerMs,v));
+    }
+  }
+  private static final class ZoomAnim {
+    final long id,startNanos,durationNanos;
+    final boolean restoring;
+    final Frame to;
+    final List<Slot> drawSlots=new ArrayList<>();
+    final float[] fromRects,toRects,fromClips,toClips;
+    float fromPivotX,fromPivotY,toPivotX,toPivotY;
+    ZoomAnim(long id,long startNanos,long durationNanos,boolean restoring,Frame to,int n){
+      this.id=id;this.startNanos=startNanos;this.durationNanos=durationNanos;
+      this.restoring=restoring;this.to=to;
+      fromRects=new float[n*4];toRects=new float[n*4];
+      fromClips=new float[n*4];toClips=new float[n*4];
+    }
+  }
   private static final class PendingRaster {
     String url="";
     boolean decoding;
@@ -142,6 +251,7 @@ final class NativeReaderSurface extends View {
     deviceBudget=Math.max(24L*1024*1024,Math.min((lowMemory?96L:768L)*1024*1024,safeBudget));
     budget=Math.min(192L*1024*1024,deviceBudget);
     foreground.setMaximumPoolSize(2);foreground.setCorePoolSize(2);
+    previewWork.setMaximumPoolSize(2);previewWork.setCorePoolSize(2);
     prefetch.setThreadFactory(work->new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);work.run();},"Omi-reader-prefetch"));
     previewWork.setThreadFactory(work->new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);work.run();},"Omi-reader-preview"));
     rasterWrites.setRemoveOnCancelPolicy(true);
@@ -153,6 +263,22 @@ final class NativeReaderSurface extends View {
   @Override public void invalidate(){super.invalidate();if(previewOverlay!=null&&!previews.isEmpty())previewOverlay.invalidate();}
   boolean isActive(){return active;}
   /** Navigation must reveal a submitted native frame, not just a ready WebView. */
+  JSONArray entryPages(long expectedSession){
+    Frame frame=current;
+    if(!active||session!=expectedSession||frame==null||!frame.painted||frame.panorama||frame.restoring
+        ||frame.scrubbing||frame.zoom!=1||frame.rotation!=0||pendingFrame!=null||queuedGeometry!=null
+        ||swipeBase!=null||zoomPanBase!=null||zoomAnim!=null||panoramaBase!=null)return null;
+    JSONArray pages=new JSONArray();
+    try{
+      for(Slot slot:frame.slots){
+        if(slot.alpha!=1||slot.clip!=null||!slot.half.isEmpty()||!displayReady(slot.raster)
+            ||!RectF.intersects(frame.clip,slot.rect))return null;
+        pages.put(new JSONObject().put("url",slot.url).put("left",slot.rect.left).put("top",slot.rect.top)
+          .put("width",slot.rect.width()).put("height",slot.rect.height()));
+      }
+    }catch(JSONException invalid){return null;}
+    return pages;
+  }
   void afterFrameReady(Runnable ready){
     final long expectedSession=session,deadline=SystemClock.uptimeMillis()+10000;
     new Runnable(){
@@ -170,7 +296,7 @@ final class NativeReaderSurface extends View {
   }
   void configure(JSONObject args){
     long next=args.optLong("session",session);
-    if(next!=session||!args.optBoolean("active")){resetSwipe();warmSwipeSides(null);frameLoads.clear();failedFrameLoads.clear();awaitingScrubCompletion=false;}
+    if(next!=session||!args.optBoolean("active")){resetSwipe();lastZoomAnimId=0;warmSwipeSides(null);frameLoads.clear();failedFrameLoads.clear();awaitingScrubCompletion=false;}
     if(next!=session){
       current=null;pendingFrame=null;queuedGeometry=null;frameSequence=0;frameVisibleKey="";completeTilePlans.clear();restoreTilePlans.clear();plannedDetails.clear();tilePresentations.clear();pendingAdjustments.clear();failedAdjustments.clear();lastQualityZoom=1;lastZoomTime=0;wasRestoring=false;restoreFadeStart=0;
       synchronized(cacheLock){
@@ -298,31 +424,45 @@ final class NativeReaderSurface extends View {
     synchronized(cacheLock){
       PendingRaster work=raster.request;
       if(work==null||raster.textureWarmRequested||NativeImageAdjustments.changed(effects)&&!adjacentUrls.contains(raster.url))return;
-      boolean rankedNear=work.generation>=0&&workingKeys.getOrDefault(work.key,Integer.MAX_VALUE)<nearRankLimit();
+      int nearLimit=panoramaBase!=null||current!=null&&current.panorama?Math.max(nearRankLimit(),24):nearRankLimit();
+      boolean rankedNear=work.generation>=0&&workingKeys.getOrDefault(work.key,Integer.MAX_VALUE)<nearLimit;
       near=validGeneration(work.generation)&&(adjacentUrls.contains(raster.url)||work.generation<0||focusedKeys.contains(work.key)||visibleKeys.contains(work.key)||pinned.contains(raster.url)||rankedNear||work.foreground&&focusedKeys.isEmpty());
       if(near)raster.textureWarmRequested=true;
     }
     if(near)raster.bitmap.prepareToDraw();
   }
+  private void prepareRasterTexture(Raster raster,String fitAxis){
+    if(!isPanoramaFit(fitAxis)){prepareRasterTexture(raster);return;}
+    try{textureWarm.execute(()->{
+      synchronized(cacheLock){if(stopped||raster.bitmap.isRecycled()||raster.request==null||!validGeneration(raster.request.generation))return;}
+      prepareRasterTexture(raster);
+    });}catch(RejectedExecutionException ignored){}
+  }
   private void warmFocusedPages(){
     List<Raster> ready=new ArrayList<>();
     synchronized(cacheLock){
       if(stopped||!active)return;
+      int nearLimit=panoramaBase!=null||current!=null&&current.panorama?Math.max(nearRankLimit(),24):nearRankLimit();
       for(Raster raster:cache.values()){
         if(raster.request==null)continue;
-        boolean rankedNear=raster.request.generation>=0&&workingKeys.getOrDefault(raster.request.key,Integer.MAX_VALUE)<nearRankLimit();
+        boolean rankedNear=raster.request.generation>=0&&workingKeys.getOrDefault(raster.request.key,Integer.MAX_VALUE)<nearLimit;
         boolean near=adjacentUrls.contains(raster.url)||focusedKeys.contains(raster.request.key)||visibleKeys.contains(raster.request.key)||rankedNear;
         if(near&&!raster.textureWarmRequested)ready.add(raster);
         else if(!near&&!pinned.contains(raster.url))raster.textureWarmRequested=false;
       }
     }
     if(ready.isEmpty())return;
-    prefetch.execute(5,()->{
+    Runnable job=()->{
       for(Raster raster:ready){
-        synchronized(cacheLock){if(stopped)return;if(!validGeneration(raster.request.generation))continue;}
+        synchronized(cacheLock){if(stopped)return;if(raster.request!=null&&!validGeneration(raster.request.generation))continue;}
         prepareRasterTexture(raster);
       }
-    });
+    };
+    if(panoramaBase!=null||current!=null&&current.panorama){
+      try{textureWarm.execute(job);}catch(RejectedExecutionException ignored){}
+    }else{
+      prefetch.execute(5,job);
+    }
   }
   private long requestSeek(long expected,long seek,String key)throws IOException{
     synchronized(cacheLock){checkGeneration(expected);if(seek>=0&&workingKeys.containsKey(key))return seekGeneration;checkSeek(seek);return seek;}
@@ -332,10 +472,10 @@ final class NativeReaderSurface extends View {
     AnimatedSource(String url,int width,int height,int bytes){super("Animated source");this.url=url;this.width=width;this.height=height;this.bytes=bytes;}
     JSONObject result()throws Exception{return new JSONObject().put("url",url).put("width",width).put("height",height).put("encodedBytes",bytes).put("decodedBytes",(long)width*height*4).put("native",false).put("animated",true);}
   }
-  private void prepared(Reply reply,Raster raster,long expected,long seek,String key,boolean speculative,int targetHeight){
+  private void prepared(Reply reply,Raster raster,long expected,long seek,String key,boolean speculative,int targetHeight,String fitAxis){
     try{requestSeek(expected,seek,key);if(speculative)synchronized(cacheLock){clearPrefetches++;}
       synchronized(cacheLock){rasterSizes.put(raster.url,(long)raster.bitmap.getAllocationByteCount());while(rasterSizes.size()>512)rasterSizes.remove(rasterSizes.keySet().iterator().next());}
-      prepareRasterTexture(raster);
+      prepareRasterTexture(raster,fitAxis);
       long bodyBudget;
       synchronized(cacheLock){
         bodyBudget=Math.max(0,budget-(6L<<20)-displayBytes-adjustedBytes);
@@ -415,7 +555,7 @@ final class NativeReaderSurface extends View {
           if(cause instanceof AnimatedSource){try{requestSeek(expected,expectedSeek,key);reply.complete(((AnimatedSource)cause).result(),null);}catch(Exception invalid){reply.complete(null,invalid);}}
           else reply.complete(null,readError);return;
         }
-        prepared(reply,raster,expected,expectedSeek,key,speculative,targetH);
+        prepared(reply,raster,expected,expectedSeek,key,speculative,targetH,args.optString("fitAxis"));
         });
       }catch(Exception error){reply.complete(null,error);}catch(OutOfMemoryError memory){reply.complete(null,new IOException("图片过大，请降低阅读图片缓存后重试。"));}
       finally{
@@ -539,10 +679,10 @@ final class NativeReaderSurface extends View {
         Raster raster=new Raster(url,pdf.bitmap,pdf.width,pdf.height,pdf.sample,1);raster.request=work;raster.fullSample=pdf.sample;
         // An exact-fit PDF base needs no mip pyramid for a 1:1 page drag.
         // pagePaint still filters downscaled spread slots in both draw paths.
-        if(!pdf.exactFit)pdf.bitmap.setHasMipMap(true);prepareRasterTexture(raster);
+        if(!pdf.exactFit)pdf.bitmap.setHasMipMap(true);prepareRasterTexture(raster,fitAxis);
         publishRaster(url,raster,work,0,SystemClock.uptimeMillis()-start);return work.future;
       }
-      ImageAnimation.Info info=library.readerAnimation(url);checkWork(work);
+      ImageAnimation.Info info=library.readerAnimation(url,true);checkWork(work);
       if(info!=null){
         AnimatedSource animation=new AnimatedSource(url,info.width,info.height,(int)Math.max(0,info.bytes));
         synchronized(cacheLock){animatedSources.put(url,animation);while(animatedSources.size()>512)animatedSources.remove(animatedSources.keySet().iterator().next());}
@@ -563,7 +703,7 @@ final class NativeReaderSurface extends View {
       int effectiveW=effectiveTargetWidth(displayWidth,displayHeight,targetW,contain,fitAxis);
       int sample=sampleFor(displayWidth,displayHeight,effectiveW,targetH,contain,fitAxis);
       Point target=bodyTarget(displayWidth,displayHeight,effectiveW,targetH,contain,fitAxis);
-      boolean exact=exactBody(displayWidth,displayHeight,sample,target);
+      boolean exact=exactBody(displayWidth,displayHeight,sample,target,fitAxis);
       byte[] filtered=!exact&&sample>1?library.readerRaster(url,sample):null;
       LocalLibrary.ReaderPreview thumbnail=!exact&&!clear&&filtered==null&&(long)bounds.outWidth*bounds.outHeight>16000000L?library.readerPreview(url):null;
       Bitmap bitmap=thumbnail==null?null:BitmapFactory.decodeByteArray(thumbnail.bytes,0,thumbnail.bytes.length);
@@ -579,8 +719,8 @@ final class NativeReaderSurface extends View {
         }else bitmap=decodeRaster(url,data,sample,filtered,()->checkWork(request),bounds.outWidth,bounds.outHeight,orientation);
       }
       if(!preview||!thumbnail.oriented)bitmap=orient(bitmap,orientation);
-      Raster raster=new Raster(url,bitmap,bounds.outWidth,bounds.outHeight,sample,orientation);bitmap.setHasMipMap(true);
-      raster.preview=preview;raster.request=work;raster.fullSample=fullSample;prepareRasterTexture(raster);
+      Raster raster=new Raster(url,bitmap,bounds.outWidth,bounds.outHeight,sample,orientation);bitmap.setHasMipMap(!skipPanoramaMipMap(bitmap,effectiveW,targetH,fitAxis));
+      raster.preview=preview;raster.request=work;raster.fullSample=fullSample;prepareRasterTexture(raster,fitAxis);
       raster.persistable=!exact&&fullSample>1&&data.length>8&&data[0]==(byte)137&&data[1]==80;
       if(filtered!=null&&!preview)raster.persistedEpoch=library.readerRasterEpoch();
       publishRaster(url,raster,work,readTime,SystemClock.uptimeMillis()-start);
@@ -595,6 +735,14 @@ final class NativeReaderSurface extends View {
   }
   private static final double BODY_SUPERSAMPLE=1.4;
   private static final double SAMPLE_SUPERSAMPLE=1.33;
+  private static boolean isPanoramaFit(String fitAxis){
+    return "width".equals(fitAxis)||"height".equals(fitAxis);
+  }
+  private static boolean skipPanoramaMipMap(Bitmap bitmap,int targetW,int targetH,String fitAxis){
+    if("width".equals(fitAxis))return bitmap.getWidth()<=Math.max(1,targetW)*1.25;
+    if("height".equals(fitAxis))return bitmap.getHeight()<=Math.max(1,targetH)*1.25;
+    return false;
+  }
   private long bodyAllocation(){return Math.min(48L*1024*1024,Math.max(4L*1024*1024,budget/2));}
   private long supersampleAllocation(){
     long usable=Math.max(4L*1024*1024,budget-(6L<<20));
@@ -612,7 +760,7 @@ final class NativeReaderSurface extends View {
     double baseFit=Math.min(1.0,fit);
     long minFitBytes=Math.max(1L,(long)Math.ceil(width*baseFit))*Math.max(1L,(long)Math.ceil(height*baseFit))*4L;
     long cap=Math.min(bodyAllocation(),Math.max(supersampleAllocation(),minFitBytes));
-    double scale=Math.min(1.0,fit*BODY_SUPERSAMPLE);
+    double scale=Math.min(1.0,fit*(isPanoramaFit(fitAxis)?1.0:BODY_SUPERSAMPLE));
     scale=Math.min(scale,Math.min(1.0,8192.0/Math.max(width,height)));
     scale=Math.min(scale,Math.sqrt(cap/(4.0*width*height)));
     int w=Math.max(1,(int)Math.round(width*scale)),h=Math.max(1,(int)Math.round(height*scale));
@@ -622,10 +770,11 @@ final class NativeReaderSurface extends View {
     return new Point(w,h);
   }
   // Never store viewport-specific pixels under a sample-only PNG disk key.
-  private boolean exactBody(int w,int h,int sample,Point target){
+  private boolean exactBody(int w,int h,int sample,Point target,String fitAxis){
     int sw=(w+sample-1)/sample,sh=(h+sample-1)/sample;
     if(sw<target.x||sh<target.y)return false;
     long nativeBytes=(long)sw*sh*4;
+    if(isPanoramaFit(fitAxis)&&nativeBytes>8L*1024*1024&&(long)sw*sh>1.65*(long)target.x*target.y)return true;
     if(nativeBytes<=supersampleAllocation()&&(long)sw*sh<=1.65*(long)target.x*target.y)return false;
     return ((long)w*h>16000000L||nativeBytes>supersampleAllocation())&&(long)sw*sh>1.25*(long)target.x*target.y;
   }
@@ -639,7 +788,7 @@ final class NativeReaderSurface extends View {
     double x=Math.max(1,targetW)/(double)width,y=Math.max(1,targetH)/(double)height;
     boolean byWidth="width".equals(fitAxis),byHeight="height".equals(fitAxis);
     double fit=Math.min(1,byWidth?x:byHeight?y:contain?Math.min(x,y):Math.max(x,y));
-    double supersample=Math.min(1.0,fit*SAMPLE_SUPERSAMPLE);
+    double supersample=Math.min(1.0,fit*((byWidth||byHeight)?1.0:SAMPLE_SUPERSAMPLE));
     double neededW=byHeight?0:Math.ceil(width*supersample);
     double neededH=byWidth?0:Math.ceil(height*supersample);
     int sample=1;long allocation=bodyAllocation();
@@ -655,12 +804,12 @@ final class NativeReaderSurface extends View {
     int dw=orientation>=5?h:w,dh=orientation>=5?w:h;
     int effectiveW=effectiveTargetWidth(dw,dh,targetW,contain,fitAxis);
     int sample=sampleFor(dw,dh,effectiveW,targetH,contain,fitAxis);
-    if(exactBody(dw,dh,sample,bodyTarget(dw,dh,effectiveW,targetH,contain,fitAxis)))return null;
+    if(exactBody(dw,dh,sample,bodyTarget(dw,dh,effectiveW,targetH,contain,fitAxis),fitAxis))return null;
     byte[] saved=library.readerRaster(url,sample);if(saved==null)return null;
     Bitmap bitmap=BitmapFactory.decodeByteArray(saved,0,saved.length);if(bitmap==null)return null;
-    checkWork(work);bitmap=orient(bitmap,orientation);bitmap.setHasMipMap(true);
+    checkWork(work);bitmap=orient(bitmap,orientation);bitmap.setHasMipMap(!skipPanoramaMipMap(bitmap,effectiveW,targetH,fitAxis));
     Raster raster=new Raster(url,bitmap,w,h,sample,orientation);raster.request=work;raster.fullSample=sample;
-    prepareRasterTexture(raster);
+    prepareRasterTexture(raster,fitAxis);
     raster.persistable=true;raster.persistedEpoch=library.readerRasterEpoch();
     synchronized(cacheLock){rasterDiskHits++;}return raster;
   }
@@ -674,10 +823,12 @@ final class NativeReaderSurface extends View {
       replaceLowerResolution(current,raster);
       replaceLowerResolution(pendingFrame,raster);
       replaceLowerResolution(swipeNeighbour,raster);
-      if(panoramaBase!=null)replaceLowerResolution(panoramaBase.panoramaConfig.strip,raster);
-      refreshPixels();
+      replaceLowerResolution(zoomPanBase,raster);
+      // Publish the raster and its adjusted drawing bitmap together.
+      if(panoramaBase!=null&&!panoramaBase.panoramaConfig.keyedBodies)replaceLowerResolution(panoramaBase.panoramaConfig.strip,raster);
+      refreshPixels(raster);
     });
-    if(work.seek>=0){
+    if(work.seek>=0&&!panoramaDragging&&!panoramaFlinging){
       // Optional previews cannot delay the clear body or retain evicted bitmaps.
       java.lang.ref.WeakReference<Raster> source=new java.lang.ref.WeakReference<>(raster);
       java.lang.ref.WeakReference<PendingRaster> request=new java.lang.ref.WeakReference<>(work);
@@ -915,38 +1066,162 @@ final class NativeReaderSurface extends View {
       JSONObject item=slots.getJSONObject(i);
       Slot slot=new Slot();
       slot.url=item.getString("url");
+      if(frame.panorama)slot.workKey=item.optString("workKey","");
       slot.rect=rasterRect(item.getJSONArray("rect"),factor);
       slot.clip=item.has("clip")?rasterRect(item.getJSONArray("clip"),factor):null;
       slot.half=item.optString("half","");
       slot.alpha=(float)item.optDouble("alpha",1);
       slot.target=item.optBoolean("target");
-      if(item.has("anchor")||i>0&&item.optBoolean("joinPrevious")){
+      if(!frame.panorama&&(item.has("anchor")||i>0&&item.optBoolean("joinPrevious"))){
         RectF previous=item.has("anchor")?rasterRect(item.getJSONArray("anchor"),factor):frame.slots.get(i-1).rect;
-        slot.rect.offsetTo(previous.right,slot.rect.top);
+        String joinAxis=item.optString("joinAxis","x");
+        if("y".equals(joinAxis))slot.rect.offsetTo(slot.rect.left,previous.bottom);
+        else slot.rect.offsetTo(previous.right,slot.rect.top);
         if(i<frame.expected.size())frame.expected.get(i).set(slot.rect);
       }
       frame.slots.add(slot);
     }
   }
 
+  private static int roundBoundMin(double raw){return raw<=0?(int)Math.ceil(raw):(int)Math.round(raw);}
+  private static int roundBoundMax(double raw){return raw>=0?(int)Math.floor(raw):(int)Math.round(raw);}
+  private static Slot closestSlot(List<Slot> slots,RectF clip,float offsetX,float offsetY){
+    if(slots.isEmpty())return null;
+    if(clip==null)return slots.get(0);
+    float cx=clip.centerX(),cy=clip.centerY(),best=Float.MAX_VALUE;
+    Slot chosen=slots.get(0);
+    for(Slot s:slots){
+      float d=(float)Math.hypot(s.rect.centerX()+offsetX-cx,s.rect.centerY()+offsetY-cy);
+      if(d<best){best=d;chosen=s;}
+    }
+    return chosen;
+  }
+  private static void joinPanoramaSlots(Frame frame,boolean vertical){
+    int count=frame.slots.size();
+    if(count<=1)return;
+    int anchor=0;
+    if(frame.clip!=null){
+      float cx=frame.clip.centerX(),cy=frame.clip.centerY(),best=Float.MAX_VALUE;
+      for(int i=0;i<count;i++){
+        Slot s=frame.slots.get(i);
+        float d=vertical?Math.abs(s.rect.centerY()-cy):Math.abs(s.rect.centerX()-cx);
+        if(d<best){best=d;anchor=i;}
+      }
+    }
+    for(int i=anchor+1;i<count;i++){
+      Slot prev=frame.slots.get(i-1),curr=frame.slots.get(i);
+      if(prev.clip!=null||curr.clip!=null)continue;
+      boolean updated=false;
+      if(vertical){
+        if(Math.abs(curr.rect.top-prev.rect.bottom)<=2.5f&&Math.abs(curr.rect.left-prev.rect.left)<=2.5f){
+          curr.rect.offsetTo(curr.rect.left,prev.rect.bottom);
+          updated=true;
+        }
+      }else{
+        if(Math.abs(curr.rect.left-prev.rect.right)<=2.5f&&Math.abs(curr.rect.top-prev.rect.top)<=2.5f){
+          curr.rect.offsetTo(prev.rect.right,curr.rect.top);
+          updated=true;
+        }else if(Math.abs(prev.rect.left-curr.rect.right)<=2.5f&&Math.abs(curr.rect.top-prev.rect.top)<=2.5f){
+          curr.rect.offsetTo(prev.rect.left-curr.rect.width(),curr.rect.top);
+          updated=true;
+        }
+      }
+      if(updated&&i<frame.expected.size())frame.expected.get(i).set(curr.rect);
+    }
+    for(int i=anchor-1;i>=0;i--){
+      Slot curr=frame.slots.get(i),next=frame.slots.get(i+1);
+      if(curr.clip!=null||next.clip!=null)continue;
+      boolean updated=false;
+      if(vertical){
+        if(Math.abs(curr.rect.bottom-next.rect.top)<=2.5f&&Math.abs(curr.rect.left-next.rect.left)<=2.5f){
+          curr.rect.offsetTo(curr.rect.left,next.rect.top-curr.rect.height());
+          updated=true;
+        }
+      }else{
+        if(Math.abs(curr.rect.right-next.rect.left)<=2.5f&&Math.abs(curr.rect.top-next.rect.top)<=2.5f){
+          curr.rect.offsetTo(next.rect.left-curr.rect.width(),curr.rect.top);
+          updated=true;
+        }else if(Math.abs(curr.rect.left-next.rect.right)<=2.5f&&Math.abs(curr.rect.top-next.rect.top)<=2.5f){
+          curr.rect.offsetTo(next.rect.right,curr.rect.top);
+          updated=true;
+        }
+      }
+      if(updated&&i<frame.expected.size())frame.expected.get(i).set(curr.rect);
+    }
+  }
+
   private static final class PanoramaConfig {
     final String anchorKey;
-    final boolean enabled,vertical,rtl;
+    final boolean enabled,vertical,rtl,keyedBodies;
     final float factor;
-    final int minDelta,maxDelta;
+    final int minDelta,maxDelta,minCross,maxCross;
     final RectF safeArea;
+    boolean coldInBand;
+    final boolean guardPose,allowColdScroll;
+    float frontMin=Float.NEGATIVE_INFINITY,frontMax=Float.POSITIVE_INFINITY;
+    final boolean preparedMotion;
+    float preparedBoundMin=Float.NEGATIVE_INFINITY,preparedBoundMax=Float.POSITIVE_INFINITY;
+    boolean preparedBoundsReady;
     final Frame strip=new Frame();
+    boolean hasCrossPan(){return minCross<maxCross;}
     PanoramaConfig(JSONObject data,float factor,RectF clip)throws JSONException{
       this.factor=factor;
       anchorKey=data.getString("anchorKey");
       enabled=data.optBoolean("enabled");
       vertical=data.optBoolean("vertical");
       rtl=data.optBoolean("rtl");
-      minDelta=Math.round((float)data.getDouble("minDelta")*factor);
-      maxDelta=Math.round((float)data.getDouble("maxDelta")*factor);
+      preparedMotion=data.optBoolean("preparedMotion");
+      double rawMin=data.getDouble("minDelta")*factor,rawMax=data.getDouble("maxDelta")*factor;
+      int lo=roundBoundMin(rawMin),hi=roundBoundMax(rawMax);
+      if(lo>hi)lo=hi=Math.round((float)((rawMin+rawMax)*0.5));
+      minDelta=lo;maxDelta=hi;
+      double rawMinCross=data.optDouble("minCross",0)*factor,rawMaxCross=data.optDouble("maxCross",0)*factor;
+      int loCross=roundBoundMin(rawMinCross),hiCross=roundBoundMax(rawMaxCross);
+      if(loCross>hiCross)loCross=hiCross=Math.round((float)((rawMinCross+rawMaxCross)*0.5));
+      minCross=loCross;maxCross=hiCross;
       safeArea=rect(data.getJSONArray("safeArea"),factor);
       strip.clip=clip;
+      strip.panorama=true;
+      keyedBodies=data.optBoolean("keyedBodies");
       readSlots(strip,data.getJSONArray("strip"),factor,97);
+      joinPanoramaSlots(strip,vertical);
+      guardPose=data.optBoolean("guardPose");
+      allowColdScroll=data.optBoolean("allowColdScroll");
+      if(guardPose){
+        boolean reverse=!vertical&&rtl;
+        float start=Float.POSITIVE_INFINITY,end=Float.NEGATIVE_INFINITY;
+        for(Slot slot:strip.slots){
+          RectF area=slot.clip==null?slot.rect:slot.clip;
+          start=Math.min(start,vertical?area.top:area.left);
+          end=Math.max(end,vertical?area.bottom:area.right);
+        }
+        if(data.optBoolean(reverse?"moreAfter":"moreBefore"))frontMax=Math.max(0,(vertical?clip.top:clip.left)-start);
+        if(data.optBoolean(reverse?"moreBefore":"moreAfter"))frontMin=Math.min(0,(vertical?clip.bottom:clip.right)-end);
+      }
+      JSONArray missing=data.optJSONArray("missingPages");
+      if(missing!=null)for(int i=0;i<missing.length()&&i<97;i++)strip.expected.add(rasterRect(missing.getJSONArray(i),factor));
+    }
+  }
+  private static final class ZoomPanConfig {
+    final String anchorKey;
+    final boolean enabled;
+    final float factor;
+    final int minDx,maxDx,minDy,maxDy;
+    SwipeConfig turn;
+    final RectF safeArea;
+    ZoomPanConfig(JSONObject data,float factor)throws JSONException{
+      this.factor=factor;
+      anchorKey=data.getString("anchorKey");
+      enabled=data.optBoolean("enabled");
+      double rawMinX=data.getDouble("minDx")*factor,rawMaxX=data.getDouble("maxDx")*factor;
+      int loX=roundBoundMin(rawMinX),hiX=roundBoundMax(rawMaxX);
+      if(loX>hiX)loX=hiX=Math.round((float)((rawMinX+rawMaxX)*0.5));
+      minDx=loX;maxDx=hiX;
+      double rawMinY=data.getDouble("minDy")*factor,rawMaxY=data.getDouble("maxDy")*factor;
+      int loY=roundBoundMin(rawMinY),hiY=roundBoundMax(rawMaxY);
+      if(loY>hiY)loY=hiY=Math.round((float)((rawMinY+rawMaxY)*0.5));
+      minDy=loY;maxDy=hiY;
+      safeArea=rect(data.getJSONArray("safeArea"),factor);
     }
   }
 
@@ -955,6 +1230,7 @@ final class NativeReaderSurface extends View {
     final int direction,token;
     final String key;
     final boolean pending;
+    double panX,panY,sourceY,minY,maxY;
     Side(JSONObject data,float factor,RectF clip)throws JSONException{
       direction=data.getInt("direction");
       token=data.optInt("token");
@@ -963,6 +1239,9 @@ final class NativeReaderSurface extends View {
       if(pending||"native".equals(data.optString("kind"))){
         frame=new Frame();
         frame.clip=clip;
+        frame.zoom=(float)data.optDouble("zoom",1);
+        panX=data.optDouble("panX",0);panY=data.optDouble("panY",0);
+        minY=data.optDouble("minY",0);maxY=data.optDouble("maxY",0);sourceY=data.optDouble("sourceY",0);
         readRotation(frame,data,factor);
         JSONArray slots=data.optJSONArray("slots");
         if(slots!=null)readSlots(frame,slots,factor);
@@ -1021,6 +1300,12 @@ final class NativeReaderSurface extends View {
   private final float density,slopPx;
   private final int maxFlingVelocity;
   private VelocityTracker velocity;
+  private final MotionEstimator motion=new MotionEstimator();
+  private final PathInterpolator zoomEasing=new PathInterpolator(0f,0f,0.2f,1f);
+  private ZoomAnim zoomAnim;
+  private long lastZoomAnimId;
+  private final RectF animDrawRect=new RectF(),animClipRect=new RectF();
+  private final Runnable finishZoomAnimAfterDraw=this::finishZoomAnim;
   private int activePointerId,swipeOffsetPx,destination;
   private float downX,downY,dragOriginPx,slopOffset,travel,releaseVelocity,lastMoveX,lastMoveDx;
   private Frame swipeBase;
@@ -1037,8 +1322,11 @@ final class NativeReaderSurface extends View {
   private Frame panoramaBase;
   // UI thread only. Keep the last drawable pose independent of mutable strip
   // bindings. Reuse slot storage and share the bitmaps, never copy their pixels.
+  private float panoramaShown;
+  private int blockedDirection;
+  private long lastIntentTime;
   private final Frame panoramaFallback=new Frame();
-  private void rememberPanoramaSlot(int index,Slot source,Bitmap bitmap,int dx,int dy){
+  private void rememberPanoramaSlot(int index,Slot source,Bitmap bitmap,float dx,float dy){
     if(index==panoramaFallback.slots.size())panoramaFallback.slots.add(new Slot());
     Slot saved=panoramaFallback.slots.get(index);
     if(saved.rect==null)saved.rect=new RectF();
@@ -1049,17 +1337,92 @@ final class NativeReaderSurface extends View {
       saved.clip.set(source.clip);saved.clip.offset(dx,dy);
     }
     saved.alpha=source.alpha;saved.drawBitmap=bitmap;
+    saved.url=source.url;saved.half=source.half;saved.workKey=source.workKey;saved.raster=source.raster;
   }
-  private boolean panoramaCandidate,panoramaDragging,panoramaFlinging,panoramaTickPosted;
-  private int panoramaOffsetPx,panoramaTotal,panoramaSent,panoramaBoundary;
-  private double panoramaPosition,panoramaSpeed,panoramaTau;
-  private float panoramaLastPos,panoramaLastDelta;
-  private long panoramaTime,lastSyncTime,syncSeq,lastRebasedAck,panoramaLastMove;
-  private final NavigableMap<Long,Integer> panoramaAcks=new TreeMap<>();
-  private final Runnable panoramaSettleTimeout=()->{
-    if(panoramaBase!=null&&!panoramaDragging&&!panoramaFlinging){
-      resetPanorama();
-      invalidate();
+  private boolean panoramaCandidate,panoramaDragging,panoramaFlinging,panoramaTickPosted,panoramaFramePosted;
+  private int panoramaOffsetPx,panoramaTotal,panoramaSent,panoramaBoundary,panoramaDragDir,panoramaLastBindOffset=Integer.MIN_VALUE;
+  private float panoramaReverseAccum;
+  private double panoramaPosition,panoramaSpeed,panoramaTau,panoramaCaughtSpeed,panoramaColdHoldMs;
+  private long panoramaCaughtTime;
+  private boolean panoramaFastGlide,panoramaGlided;
+  private final Paint placeholderPaint=new Paint();
+  private static double panoramaFlingTau(double speedCss){
+    double base=360+260*Math.min(1.0,speedCss/4.0);
+    double boost=speedCss<=4.0?0.0:720.0*Math.min(1.0,(speedCss-4.0)/8.0);
+    return base+boost;
+  }
+  private int panoramaCrossOffsetPx,panoramaCrossTotal,panoramaCrossSent;
+  private double panoramaCrossPos,panoramaCrossSpeed;
+  private float boundMin,boundMax;
+  private int panoramaBinds,panoramaSyncs,panoramaResyncRetries;
+  private boolean needsPanoramaBind(){
+    return panoramaLastBindOffset==Integer.MIN_VALUE||panoramaOffsetPx<=boundMin||panoramaOffsetPx>=boundMax;
+  }
+  private void postPanoramaTick(){
+    if(!panoramaTickPosted){panoramaTickPosted=true;post(panoramaTick);}
+  }
+  private float panoramaLastPos,panoramaLastDelta,panoramaLastCrossPos,panoramaLastCrossDelta;
+  private int flingFrames,flingMisses;
+  private double longestFrameMs;
+  private long panoramaVsyncNanos,panoramaPrevVsyncNanos,lastSyncTime,syncSeq,lastRebasedAck,panoramaLastMove,panoramaLastEventTime,panoramaLastTileCheck;
+  private final NavigableMap<Long,int[]> panoramaAcks=new TreeMap<>();
+  private final List<Slot> panoramaActiveSlots=new ArrayList<>();
+  private final Set<String> panoramaWantedUrls=new HashSet<>();
+  private final Slot motionTileScratch=new Slot();
+  private final Choreographer.FrameCallback panoramaFrameCallback=frameTimeNanos->{
+    panoramaFramePosted=false;
+    if(!panoramaFlinging)return;
+    panoramaVsyncNanos=frameTimeNanos;
+    invalidate();
+  };
+  private void schedulePanoramaFrame(){
+    if(isAttachedToWindow()&&!panoramaFramePosted){
+      panoramaFramePosted=true;
+      Choreographer.getInstance().postFrameCallback(panoramaFrameCallback);
+    }
+  }
+  private void cancelPanoramaFrame(){
+    if(panoramaFramePosted){
+      Choreographer.getInstance().removeFrameCallback(panoramaFrameCallback);
+      panoramaFramePosted=false;
+    }
+    panoramaVsyncNanos=0;
+    panoramaPrevVsyncNanos=0;
+  }
+  private void promotePanoramaFallback(){
+    if(panoramaBase==null)return;
+    if(panoramaFallback.slots.isEmpty()&&current!=null){
+      if(current.panorama)current.panoramaConfig=panoramaBase.panoramaConfig;
+      return;
+    }
+    Frame held=new Frame();
+    held.clip=panoramaBase.clip;
+    held.panorama=true;
+    held.panoramaConfig=panoramaBase.panoramaConfig;
+    held.zoom=panoramaBase.zoom;
+    held.landed=true;
+    for(Slot s:panoramaFallback.slots){
+      Slot copy=new Slot();
+      copy.url=s.url;copy.half=s.half;copy.alpha=s.alpha;
+      copy.raster=s.raster;copy.drawBitmap=s.drawBitmap;
+      copy.rect=s.rect==null?null:new RectF(s.rect);
+      copy.clip=s.clip==null?null:new RectF(s.clip);
+      held.slots.add(copy);
+    }
+    current=held;
+  }
+  private final Runnable panoramaSettleTimeout=new Runnable(){
+    @Override public void run(){
+      if(panoramaBase!=null&&!panoramaDragging&&!panoramaFlinging){
+        if(panoramaBase.panoramaConfig.guardPose){
+          // Request a fresh geometry acknowledgement, never replay a delta.
+          panoramaAcks.clear();
+          syncPanorama(true,true);
+          if(++panoramaResyncRetries<6)postDelayed(this,500);
+          else{promotePanoramaFallback();resetPanorama();}
+        }else{promotePanoramaFallback();resetPanorama();}
+        invalidate();
+      }
     }
   };
   private final Runnable finishPanoramaAfterDraw=()->{
@@ -1067,27 +1430,91 @@ final class NativeReaderSurface extends View {
   };
   private final Runnable panoramaTick=()->{
     panoramaTickPosted=false;
-    if(!panoramaFlinging)return;
-    bindPanoramaPixels();
+    if(!panoramaFlinging&&!panoramaDragging)return;
+    if(needsPanoramaBind()){bindPanoramaPixels();if(panoramaDragging)invalidate();}
+    if(panoramaBase!=null&&panoramaBase.zoom>1.001f){
+      PanoramaConfig config=panoramaBase.panoramaConfig;
+      float mdx=config.vertical?0f:(float)Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition));
+      float mdy=config.vertical?(float)Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition)):0f;
+      float cdx=config.vertical?(float)Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos)):0f;
+      float cdy=config.vertical?0f:(float)Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos));
+      refreshMotionTiles(panoramaBase,config.strip.slots,mdx+cdx,mdy+cdy,panoramaDragging,Math.hypot(panoramaSpeed,panoramaCrossSpeed),config.factor);
+    }
     syncPanorama(false);
+  };
+  private Frame zoomPanBase;
+  private boolean zoomPanCandidate,zoomPanDragging,zoomPanFlinging,zoomPanTickPosted,zoomPanFramePosted;
+  private int zoomPanOffsetX,zoomPanOffsetY,zoomPanTotalX,zoomPanTotalY,zoomPanSentX,zoomPanSentY;
+  private double zoomPanPosX,zoomPanPosY,zoomPanVx,zoomPanVy,zoomPanTau;
+  private float zoomPanLastX,zoomPanLastY,zoomPanLastDx,zoomPanLastDy;
+  private long zoomPanVsyncNanos,zoomPanPrevVsyncNanos,zoomPanLastSync,zoomPanSyncSeq,lastRebasedZoomPanAck,zoomPanLastMove,zoomPanLastTileCheck;
+  private final NavigableMap<Long,int[]> zoomPanAcks=new TreeMap<>();
+  private final Choreographer.FrameCallback zoomPanFrameCallback=frameTimeNanos->{
+    zoomPanFramePosted=false;
+    if(!zoomPanFlinging)return;
+    zoomPanVsyncNanos=frameTimeNanos;
+    invalidate();
+  };
+  private void scheduleZoomPanFrame(){
+    if(isAttachedToWindow()&&!zoomPanFramePosted){
+      zoomPanFramePosted=true;
+      Choreographer.getInstance().postFrameCallback(zoomPanFrameCallback);
+    }
+  }
+  private void cancelZoomPanFrame(){
+    if(zoomPanFramePosted){
+      Choreographer.getInstance().removeFrameCallback(zoomPanFrameCallback);
+      zoomPanFramePosted=false;
+    }
+    zoomPanVsyncNanos=0;
+    zoomPanPrevVsyncNanos=0;
+  }
+  private final Runnable zoomPanSettleTimeout=()->{
+    if(zoomPanBase!=null&&!zoomPanDragging&&!zoomPanFlinging){
+      resetZoomPan();
+      invalidate();
+    }
+  };
+  private final Runnable finishZoomPanAfterDraw=()->{
+    if(zoomPanFlinging)settleZoomPan();
+  };
+  private final Runnable zoomPanTick=()->{
+    zoomPanTickPosted=false;
+    if(!zoomPanFlinging&&!zoomPanDragging)return;
+    if(zoomPanBase!=null){
+      refreshMotionTiles(zoomPanBase,zoomPanBase.slots,(float)zoomPanPosX,(float)zoomPanPosY,zoomPanDragging,Math.hypot(zoomPanVx,zoomPanVy),zoomPanBase.zoomPanConfig.factor);
+    }
   };
 
   private boolean panoramaEnabled(Frame frame){
     return frame!=null&&frame.panorama&&frame.panoramaConfig!=null&&frame.panoramaConfig.enabled
-      &&frame.zoom<=1.001f&&!frame.restoring&&!frame.scrubbing;
+      &&!frame.restoring&&!frame.scrubbing;
   }
   boolean draggingPanorama(){return panoramaDragging;}
   private void resetPanorama(){
+    cancelPanoramaFrame();
     removeCallbacks(panoramaSettleTimeout);
-    if(panoramaCandidate||panoramaDragging)releaseTracker();
+    if(panoramaCandidate||panoramaDragging)motion.clear();
     removeCallbacks(finishPanoramaAfterDraw);
     removeCallbacks(panoramaTick);
     panoramaCandidate=panoramaDragging=panoramaFlinging=panoramaTickPosted=false;
+    panoramaLastBindOffset=Integer.MIN_VALUE;
     panoramaBase=null;
     panoramaFallback.slots.clear();
+    panoramaShown=0;
+    blockedDirection=0;
+    lastIntentTime=0;
+    panoramaResyncRetries=0;
+    panoramaActiveSlots.clear();
+    panoramaWantedUrls.clear();
     panoramaAcks.clear();
-    panoramaPosition=panoramaSpeed=0;
-    panoramaOffsetPx=panoramaTotal=panoramaSent=panoramaBoundary=0;
+    panoramaPosition=panoramaSpeed=panoramaCrossPos=panoramaCrossSpeed=0;
+    panoramaCaughtSpeed=0;panoramaCaughtTime=0;panoramaColdHoldMs=0;
+    panoramaFastGlide=false;panoramaGlided=false;
+    panoramaOffsetPx=panoramaTotal=panoramaSent=panoramaBoundary=panoramaCrossOffsetPx=panoramaCrossTotal=panoramaCrossSent=0;
+    panoramaLastCrossPos=panoramaLastCrossDelta=0;
+    panoramaDragDir=0;
+    panoramaReverseAccum=0f;
     lastRebasedAck=0;
   }
   private boolean beginPanorama(MotionEvent event,Frame frame){
@@ -1095,18 +1522,35 @@ final class NativeReaderSurface extends View {
     if(!config.safeArea.contains(event.getX(),event.getY()))return false;
     removeCallbacks(panoramaSettleTimeout);
     boolean caught=panoramaFlinging;
+    panoramaBinds=panoramaSyncs=0;
     if(caught){
+      cancelPanoramaFrame();
       removeCallbacks(finishPanoramaAfterDraw);
       panoramaFlinging=false;
-      panoramaPosition=panoramaOffsetPx;
+      panoramaCaughtSpeed=panoramaSpeed;
+      panoramaCaughtTime=event.getEventTime();
+      panoramaPosition=Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition));
+      panoramaCrossPos=config.hasCrossPan()?Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos)):0;
+    }else{
+      panoramaCaughtSpeed=0;
+      panoramaCaughtTime=0;
     }
-    velocity=VelocityTracker.obtain();
+    panoramaColdHoldMs=0;
+    panoramaFastGlide=false;
+    motion.clear();
+    motion.addEvent(event,0);
     trackPointer(event,0,0);
     panoramaLastPos=config.vertical?downY:downX;
+    panoramaLastCrossPos=config.vertical?downX:downY;
     panoramaLastDelta=0;
+    panoramaLastCrossDelta=0;
     panoramaLastMove=event.getEventTime();
+    panoramaLastEventTime=event.getEventTime();
     panoramaBoundary=0;
     panoramaSpeed=0;
+    panoramaCrossSpeed=0;
+    panoramaDragDir=0;
+    panoramaReverseAccum=0f;
     panoramaCandidate=!caught;
     panoramaDragging=caught;
     lastSyncTime=SystemClock.uptimeMillis();
@@ -1114,7 +1558,7 @@ final class NativeReaderSurface extends View {
   }
   private boolean cancelPanoramaCandidate(){
     panoramaCandidate=false;
-    releaseTracker();
+    motion.clear();
     // A tap or cross-axis gesture may have interrupted the final ACK wait.
     if(panoramaBase!=null)postDelayed(panoramaSettleTimeout,500);
     return false;
@@ -1124,40 +1568,118 @@ final class NativeReaderSurface extends View {
     if(event.getActionMasked()!=MotionEvent.ACTION_MOVE||event.getPointerCount()!=1||!panoramaEnabled(base)){
       return cancelPanoramaCandidate();
     }
-    velocity.addMovement(event);
-    boolean vertical=base.panoramaConfig.vertical;
+    motion.addEvent(event,0);
+    PanoramaConfig config=base.panoramaConfig;
+    boolean vertical=config.vertical;
     float x=Math.abs(event.getX()-downX),y=Math.abs(event.getY()-downY);
-    float axis=vertical?y:x,cross=vertical?x:y;
-    if(cross>=slopPx&&cross>axis)return cancelPanoramaCandidate();
-    if(axis<slopPx||axis<=cross)return false;
+    if(config.hasCrossPan()){
+      if(Math.hypot(x,y)<slopPx)return false;
+    }else{
+      float axis=vertical?y:x,cross=vertical?x:y;
+      if(cross>=Math.max(24f*density,slopPx*2.5f)&&cross>axis*1.8f)return cancelPanoramaCandidate();
+      if(axis<slopPx||axis<cross*0.6f)return false;
+    }
     if(panoramaBase==null){
       for(Slot slot:base.slots)if(slot.raster!=null&&slot.alpha>0&&RectF.intersects(slot.rect,base.clip))
         rememberPanoramaSlot(panoramaFallback.slots.size(),slot,slot.raster.bitmap,0,0);
+      if(config.preparedMotion&&config.preparedBoundsReady&&!config.coldInBand){
+        boundMin=config.preparedBoundMin;
+        boundMax=config.preparedBoundMax;
+        panoramaLastBindOffset=0;
+        panoramaActiveSlots.clear();
+        panoramaWantedUrls.clear();
+        float pad=(config.vertical?base.clip.height():base.clip.width())*1.5f;
+        float start=(config.vertical?base.clip.top:base.clip.left)-pad;
+        float end=(config.vertical?base.clip.bottom:base.clip.right)+pad;
+        for(Slot slot:config.strip.slots){
+          float lo=config.vertical?slot.rect.top:slot.rect.left;
+          float hi=config.vertical?slot.rect.bottom:slot.rect.right;
+          if(hi<=start||lo>=end)continue;
+          panoramaActiveSlots.add(slot);
+          if(!slot.url.isEmpty())panoramaWantedUrls.add(slot.url);
+        }
+      }
     }
     panoramaBase=base;
     pendingFrame=null;
     panoramaCandidate=false;
     panoramaDragging=true;
-    panoramaLastMove=event.getEventTime();
-    movePanorama(vertical?event.getY():event.getX());
+    movePanorama(vertical?event.getY():event.getX(),vertical?event.getX():event.getY(),event.getEventTime());
     return true;
   }
-  private void movePanorama(float pos){
+  private void movePanorama(float mainPos,float crossPos,long time){
     PanoramaConfig config=panoramaBase.panoramaConfig;
-    float delta=pos-panoramaLastPos;
-    if(Math.abs(delta)>=.5f)panoramaLastDelta=delta;
-    panoramaLastPos=pos;
-    velocity.computeCurrentVelocity(1000,maxFlingVelocity);
-    panoramaSpeed=(config.vertical?velocity.getYVelocity(activePointerId):velocity.getXVelocity(activePointerId))/1000d;
-    double overflow=panoramaPosition-panoramaOffsetPx;
-    if(overflow!=0&&delta*overflow<0)panoramaPosition=panoramaOffsetPx+delta;
+    float delta=mainPos-panoramaLastPos;
+    float crossDelta=config.hasCrossPan()?(crossPos-panoramaLastCrossPos):0f;
+    if(delta==0f&&crossDelta==0f)return;
+    panoramaLastPos=mainPos;
+    if(config.hasCrossPan())panoramaLastCrossPos=crossPos;
+    double clamped=Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition));
+    double overflow=panoramaPosition-clamped;
+    if(overflow!=0&&delta*overflow<0){
+      panoramaReverseAccum=0f;
+      panoramaDragDir=delta>0f?1:-1;
+    }else if(delta!=0f){
+      float revThreshold=Math.max(2f,config.factor*1.25f);
+      if(panoramaDragDir!=0&&delta*panoramaDragDir<0f){
+        panoramaReverseAccum+=delta;
+        if(Math.abs(panoramaReverseAccum)>=revThreshold){
+          delta=panoramaReverseAccum;
+          panoramaReverseAccum=0f;
+          panoramaDragDir=delta>0f?1:-1;
+        }else{
+          delta=0f;
+        }
+      }else{
+        if(panoramaReverseAccum!=0f){
+          float combined=panoramaReverseAccum+delta;
+          if(combined*panoramaDragDir>0f){
+            delta=combined;
+            panoramaReverseAccum=0f;
+          }else{
+            panoramaReverseAccum=combined;
+            delta=0f;
+          }
+        }
+        if(Math.abs(delta)>=0.45f)panoramaDragDir=delta>0f?1:-1;
+      }
+    }
+    if(delta==0f&&crossDelta==0f)return;
+    panoramaFastGlide=false;
+    if(panoramaCaughtSpeed!=0&&((delta!=0f&&delta*panoramaCaughtSpeed<0f)||time-panoramaCaughtTime>450L))panoramaCaughtSpeed=0;
+    panoramaLastEventTime=time;
+    if(Math.abs(delta)>=0.45f){
+      panoramaLastDelta=delta;
+      panoramaLastMove=time;
+    }
+    if(Math.abs(crossDelta)>=0.45f){
+      panoramaLastCrossDelta=crossDelta;
+      panoramaLastMove=time;
+    }
+    if(overflow!=0&&delta*overflow<0)panoramaPosition=clamped+delta;
     else panoramaPosition+=delta;
     panoramaOffsetPx=Math.max(config.minDelta,Math.min(config.maxDelta,(int)Math.round(panoramaPosition)));
     double pull=panoramaPosition-panoramaOffsetPx;
     int sign=!config.vertical&&config.rtl?-1:1;
     panoramaBoundary=Math.abs(pull)>=40*config.factor?(pull<0?sign:-sign):0;
-    bindPanoramaPixels();
+    if(config.hasCrossPan()){
+      panoramaCrossPos=Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos+crossDelta));
+      panoramaCrossOffsetPx=Math.max(config.minCross,Math.min(config.maxCross,(int)Math.round(panoramaCrossPos)));
+    }
+    // Prepared strips already own their first drawable snapshot. Defer
+    // cache bookkeeping and missing work until the normal motion tick.
     invalidate();
+    if(panoramaLastBindOffset==Integer.MIN_VALUE&&!config.preparedMotion){
+      bindPanoramaPixels();
+    }else if(needsPanoramaBind())postPanoramaTick();
+    if(config.guardPose)limitPanoramaTravel(config);
+    if(panoramaBase.zoom>1.001f){
+      long now=SystemClock.uptimeMillis();
+      if(now-panoramaLastTileCheck>=120&&Math.hypot(delta,crossDelta)<12*config.factor){
+        panoramaLastTileCheck=now;
+        postPanoramaTick();
+      }
+    }
     syncPanorama(false);
   }
   private boolean touchPanorama(MotionEvent event){
@@ -1169,55 +1691,206 @@ final class NativeReaderSurface extends View {
       return action!=MotionEvent.ACTION_POINTER_DOWN;
     }
     float pos=config.vertical?event.getY(index):event.getX(index);
+    float crossPos=config.vertical?event.getX(index):event.getY(index);
     if(action==MotionEvent.ACTION_MOVE){
-      velocity.addMovement(event);
-      panoramaLastMove=event.getEventTime();
-      movePanorama(pos);
+      motion.addEvent(event,index);
+      movePanorama(pos,crossPos,event.getEventTime());
     }else if(action==MotionEvent.ACTION_UP){
-      if((pos-panoramaLastPos)*panoramaLastDelta>0)movePanorama(pos);
-      velocity.computeCurrentVelocity(1000,maxFlingVelocity);
-      panoramaSpeed=(config.vertical?velocity.getYVelocity(activePointerId):velocity.getXVelocity(activePointerId))/1000d;
-      if(event.getEventTime()-panoramaLastMove>=120)panoramaSpeed=0;
-      double speed=Math.abs(panoramaSpeed/config.factor);
-      if(speed<=.015||panoramaSpeed<0&&panoramaOffsetPx<=config.minDelta||panoramaSpeed>0&&panoramaOffsetPx>=config.maxDelta){
+      float tailMain=pos-panoramaLastPos,tailCross=config.hasCrossPan()?(crossPos-panoramaLastCrossPos):0f;
+      if(tailMain*panoramaLastDelta+tailCross*panoramaLastCrossDelta>0)movePanorama(pos,crossPos,event.getEventTime());
+      double maxSpeed=(maxFlingVelocity/1000d)*1.5;
+      panoramaSpeed=motion.velocity(config.vertical,event.getEventTime(),config.factor,maxSpeed);
+      panoramaCrossSpeed=config.hasCrossPan()?motion.velocity(!config.vertical,event.getEventTime(),config.factor,maxSpeed):0;
+      if(event.getEventTime()-panoramaLastMove>=120){panoramaSpeed=0;panoramaCrossSpeed=0;}
+      if(panoramaCaughtSpeed!=0&&panoramaSpeed*panoramaCaughtSpeed>0
+          &&Math.abs(panoramaSpeed/config.factor)>=0.75
+          &&event.getEventTime()-panoramaCaughtTime<=420L){
+        double stackCap=(maxFlingVelocity/1000d)*2.5;
+        panoramaSpeed=Math.max(-stackCap,Math.min(stackCap,panoramaSpeed+panoramaCaughtSpeed*0.75));
+      }
+      panoramaCaughtSpeed=0;
+      panoramaCaughtTime=0;
+      panoramaColdHoldMs=0;
+      if((panoramaSpeed<0&&panoramaOffsetPx<=config.minDelta)||(panoramaSpeed>0&&panoramaOffsetPx>=config.maxDelta))panoramaSpeed=0;
+      if(!config.hasCrossPan()||(panoramaCrossSpeed<0&&panoramaCrossOffsetPx<=config.minCross)||(panoramaCrossSpeed>0&&panoramaCrossOffsetPx>=config.maxCross))panoramaCrossSpeed=0;
+      if(Math.abs(panoramaSpeed/config.factor)<0.08)panoramaSpeed=0;
+      if(Math.abs(panoramaCrossSpeed/config.factor)<0.08)panoramaCrossSpeed=0;
+      double speed=Math.hypot(panoramaSpeed,panoramaCrossSpeed)/config.factor;
+      if(speed<=0){
         settlePanorama();
       }else{
-        releaseTracker();
+        motion.clear();
         panoramaDragging=false;
         panoramaFlinging=true;
-        panoramaPosition=panoramaOffsetPx;
-        panoramaTau=240+160*Math.min(1,speed/4);
-        panoramaTime=SystemClock.uptimeMillis();
-        postInvalidateOnAnimation();
+        panoramaPosition=Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition));
+        panoramaCrossPos=config.hasCrossPan()?Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos)):0;
+        panoramaTau=panoramaFlingTau(speed);
+        panoramaFastGlide=speed>=4.5&&!config.hasCrossPan();
+        flingFrames=flingMisses=0;
+        longestFrameMs=0;
+        panoramaVsyncNanos=0;
+        panoramaPrevVsyncNanos=isAttachedToWindow()?System.nanoTime():SystemClock.elapsedRealtimeNanos();
+        if(swipeListener!=null){
+          double projected=panoramaSpeed*panoramaTau;
+          float viewport=config.vertical?getHeight():getWidth();
+          if(!panoramaHasRunway(config)||Math.abs(projected)>viewport*1.25f){
+            lastIntentTime=SystemClock.uptimeMillis();
+            try{
+              swipeListener.send("native-panorama-sync",new JSONObject().put("session",session)
+                .put("anchorKey",config.anchorKey).put("syncSeq",++syncSeq).put("deltaCssPx",0)
+                .put("velocityCss",panoramaSpeed/config.factor)
+                .put("motionOnly",true).put("intentCssPx",projected/config.factor));
+            }catch(JSONException invalid){android.util.Log.w("OmiComic","Panorama launch intent",invalid);}
+          }
+        }
+        schedulePanoramaFrame();
       }
     }
     return true;
   }
   private void settlePanorama(){
-    releaseTracker();
+    if(panoramaFlinging&&android.util.Log.isLoggable("OmiMotion",android.util.Log.DEBUG))
+      android.util.Log.d("OmiMotion","frames="+flingFrames+" maxIntervalMs="+longestFrameMs+" emptyDraws="+flingMisses+" binds="+panoramaBinds+" syncs="+panoramaSyncs);
+    cancelPanoramaFrame();
+    motion.clear();
     panoramaCandidate=panoramaDragging=panoramaFlinging=false;
+    panoramaLastBindOffset=Integer.MIN_VALUE;
     panoramaPosition=panoramaOffsetPx;
+    panoramaCrossPos=panoramaCrossOffsetPx;
     panoramaSpeed=0;
+    panoramaCrossSpeed=0;
+    panoramaFastGlide=false;
+    panoramaColdHoldMs=0;
+    panoramaResyncRetries=0;
     // A layout change can drop the final ACK. Bound the held pose.
     postDelayed(panoramaSettleTimeout,500);
     syncPanorama(true);
     invalidate();
   }
-  private void syncPanorama(boolean settling){
+  // A fully decoded native strip needs no new DOM geometry until the
+  // approaching edge runs low. Never count an undecoded slot across a gap.
+  private boolean panoramaHasRunway(PanoramaConfig config){
+    RectF clip=panoramaBase.clip;
+    float start=(config.vertical?clip.top:clip.left)-panoramaOffsetPx;
+    float end=(config.vertical?clip.bottom:clip.right)-panoramaOffsetPx;
+    float viewport=end-start;
+    float lead=panoramaFlinging
+      ?Math.max(viewport*2.5f,(float)Math.abs(panoramaSpeed)*900f)
+      :Math.max(viewport,(float)Math.abs(panoramaSpeed)*340f);
+    if(panoramaFlinging)lead=Math.min(lead,(float)(Math.abs(panoramaSpeed)*panoramaTau));
+    if(config.guardPose){
+      float margin=panoramaFlinging?viewport*1.25f:viewport*0.5f;
+      if(panoramaSpeed<0&&panoramaOffsetPx-lead<=config.frontMin+margin&&config.frontMin>config.minDelta)return false;
+      if(panoramaSpeed>0&&panoramaOffsetPx+lead>=config.frontMax-margin&&config.frontMax<config.maxDelta)return false;
+    }
+    if(panoramaSpeed<0)end+=lead;else start-=lead;
+    List<Slot> slots=config.strip.slots;
+    if(slots.isEmpty())return false;
+    RectF first=slots.get(0).rect,last=slots.get(slots.size()-1).rect;
+    boolean reverse=config.vertical?first.top>last.top:first.left>last.left;
+    for(int n=0;n<slots.size();n++){
+      Slot slot=slots.get(reverse?slots.size()-1-n:n);
+      if(slot.drawBitmap==null||slot.alpha<=0)continue;
+      RectF r=slot.clip!=null?slot.clip:slot.rect;
+      float low=config.vertical?Math.max(r.top,slot.rect.top):Math.max(r.left,slot.rect.left);
+      float high=config.vertical?Math.min(r.bottom,slot.rect.bottom):Math.min(r.right,slot.rect.right);
+      if(low>start+1)return false;
+      start=Math.max(start,high);
+      if(start>=end)return true;
+    }
+    return false;
+  }
+  private void syncPanorama(boolean settling){syncPanorama(settling,false);}
+  private void syncPanorama(boolean settling,boolean resync){
     if(swipeListener==null||panoramaBase==null)return;
     PanoramaConfig config=panoramaBase.panoramaConfig;
     long now=SystemClock.uptimeMillis();
     int total=panoramaTotal+panoramaOffsetPx,delta=total-panoramaSent;
-    if(!settling&&(delta==0||now-lastSyncTime<80&&Math.abs(delta)<(config.vertical?getHeight():getWidth())/3f))return;
+    int crossTotal=panoramaCrossTotal+panoramaCrossOffsetPx,crossDelta=crossTotal-panoramaCrossSent;
+    float viewport=config.vertical?getHeight():getWidth();
+    boolean hasRunway=panoramaHasRunway(config);
+    boolean needsUrgentSync=!hasRunway||config.coldInBand;
+    long minInterval=needsUrgentSync?32:(panoramaFlinging?120:140);
+    float minDeltaPx=needsUrgentSync?viewport*0.25f:(panoramaFlinging?viewport*1.25f:viewport/3f);
+    if(!settling&&((delta==0&&(!config.guardPose||crossDelta==0))
+        ||now-lastSyncTime<minInterval&&Math.max(Math.abs(delta),config.guardPose?Math.abs(crossDelta):0)<minDeltaPx))return;
+    if(panoramaDragging)panoramaSpeed=motion.velocity(config.vertical,panoramaLastEventTime,config.factor,maxFlingVelocity/1000d);
+    // Keep the JS motion watchdog alive and always deliver the final delta.
+    if(!settling&&(!config.guardPose||crossDelta==0)&&hasRunway){
+      if(now-lastSyncTime>=450){
+        // A watchdog pulse must not move DOM nodes or acknowledge any travel.
+        lastSyncTime=now;
+        try{
+          swipeListener.send("native-panorama-sync",new JSONObject().put("session",session)
+            .put("anchorKey",config.anchorKey).put("syncSeq",++syncSeq).put("deltaCssPx",0).put("crossDeltaCssPx",0).put("motionOnly",true));
+        }catch(JSONException invalid){android.util.Log.w("OmiComic","Panorama pulse",invalid);}
+      }
+      return;
+    }
+    panoramaSyncs++;
     try{
       long seq=++syncSeq;
-      panoramaAcks.put(seq,total);
+      panoramaAcks.put(seq,new int[]{total,crossTotal});
       panoramaSent=total;
+      panoramaCrossSent=crossTotal;
       lastSyncTime=now;
       swipeListener.send("native-panorama-sync",new JSONObject().put("session",session).put("anchorKey",config.anchorKey)
-        .put("syncSeq",seq).put("deltaCssPx",delta/(double)config.factor).put("velocityCss",panoramaSpeed/config.factor)
+        .put("syncSeq",seq).put("deltaCssPx",delta/(double)config.factor)
+        .put("crossDeltaCssPx",crossDelta/(double)config.factor)
+        .put("velocityCss",panoramaSpeed/config.factor)
+        .put("resync",resync?Boolean.TRUE:null)
         .put("settling",settling).put("boundaryDirection",settling?panoramaBoundary:0));
     }catch(JSONException invalid){android.util.Log.w("OmiComic","Panorama sync",invalid);}
+  }
+  private static boolean samePanoramaStrip(PanoramaConfig next,PanoramaConfig old){
+    if(next==null||old==null||next.minDelta!=old.minDelta||next.maxDelta!=old.maxDelta
+        ||next.minCross!=old.minCross||next.maxCross!=old.maxCross
+        ||!next.strip.expected.equals(old.strip.expected)||next.strip.slots.size()!=old.strip.slots.size()||!sameRects(next.safeArea,old.safeArea))return false;
+    for(int i=0;i<next.strip.slots.size();i++){
+      Slot ns=next.strip.slots.get(i),os=old.strip.slots.get(i);
+      if(!ns.workKey.equals(os.workKey)||!viewKey(ns).equals(viewKey(os))||ns.alpha!=os.alpha
+          ||Math.abs(ns.rect.left-os.rect.left)>0.5f||Math.abs(ns.rect.top-os.rect.top)>0.5f
+          ||Math.abs(ns.rect.width()-os.rect.width())>0.5f||Math.abs(ns.rect.height()-os.rect.height())>0.5f)return false;
+    }
+    return true;
+  }
+  private boolean tryFastRebasePanorama(Frame next){
+    PanoramaConfig config=next.panoramaConfig;
+    if(config==null||next.clip==null||panoramaWantedUrls.isEmpty())return false;
+    RectF clip=next.clip;
+    float pad=config.vertical?clip.height()*1.5f:clip.width()*1.5f;
+    float start=(config.vertical?clip.top-pad:clip.left-pad)-panoramaOffsetPx;
+    float end=(config.vertical?clip.bottom+pad:clip.right+pad)-panoramaOffsetPx;
+    float nextBoundMin=Float.NEGATIVE_INFINITY,nextBoundMax=Float.POSITIVE_INFINITY;
+    for(int i=0;i<config.strip.slots.size();i++){
+      Slot slot=config.strip.slots.get(i);
+      float lo=config.vertical?slot.rect.top:slot.rect.left;
+      float hi=config.vertical?slot.rect.bottom:slot.rect.right;
+      float enter=start+panoramaOffsetPx-hi,leave=end+panoramaOffsetPx-lo;
+      if(hi<=start||lo>=end){
+        if(hi<=start)nextBoundMax=Math.min(nextBoundMax,enter);
+        else nextBoundMin=Math.max(nextBoundMin,leave);
+        slot.raster=null;slot.drawBitmap=null;
+        continue;
+      }
+      if(slot.raster==null||slot.drawBitmap==null||!panoramaWantedUrls.contains(slot.url))return false;
+      nextBoundMin=Math.max(nextBoundMin,enter);
+      nextBoundMax=Math.min(nextBoundMax,leave);
+    }
+    config.coldInBand=false;
+    if(config.preparedMotion){
+      panoramaActiveSlots.clear();
+      for(Slot slot:config.strip.slots)if(slot.drawBitmap!=null)panoramaActiveSlots.add(slot);
+    }
+    panoramaBase=next;
+    boundMin=nextBoundMin;
+    boundMax=nextBoundMax;
+    panoramaLastBindOffset=panoramaOffsetPx;
+    return true;
+  }
+  private static String panoramaSlotKey(Slot slot){
+    if(slot.workKey!=null&&!slot.workKey.isEmpty())return slot.half.isEmpty()?"k:"+slot.workKey:"k:"+slot.workKey+"\n"+slot.half;
+    return slot.url.isEmpty()?null:viewKey(slot);
   }
   private boolean rebasePanorama(Frame next,long ack){
     PanoramaConfig config=next.panoramaConfig,old=panoramaBase.panoramaConfig;
@@ -1226,39 +1899,511 @@ final class NativeReaderSurface extends View {
       return false;
     }
     if(ack<lastRebasedAck||ack>syncSeq)return true;
-    Integer total=panoramaAcks.get(ack);
+    if(old.guardPose&&ack!=lastRebasedAck&&!panoramaAcks.containsKey(ack))return true;
+    boolean finalGuard=old.guardPose&&!panoramaDragging&&!panoramaFlinging;
+    if(finalGuard&&(panoramaAcks.isEmpty()||ack!=panoramaAcks.lastKey()))return true;
+    if((panoramaDragging||panoramaFlinging)&&ack==lastRebasedAck&&old.frontMin==config.frontMin&&old.frontMax==config.frontMax&&Math.abs(next.zoom-panoramaBase.zoom)<=0.001f&&sameRects(next.clip,panoramaBase.clip)&&samePanoramaStrip(config,old))return true;
+    float actualShift=Float.NaN,actualCrossShift=Float.NaN;
+    Map<String,Slot> oldByKey=new HashMap<>();
+    if(old!=null){
+      for(Slot s:old.strip.slots){String k=panoramaSlotKey(s);if(k!=null)oldByKey.put(k,s);}
+      if(config!=null){
+        Map<String,Slot> nextByKey=new HashMap<>();
+        for(Slot s:config.strip.slots){String k=panoramaSlotKey(s);if(k!=null)nextByKey.put(k,s);}
+        float clipCx=panoramaBase.clip!=null?panoramaBase.clip.centerX():getWidth()/2f;
+        float clipCy=panoramaBase.clip!=null?panoramaBase.clip.centerY():getHeight()/2f;
+        float bestVisibleDist=Float.MAX_VALUE,bestDist=Float.MAX_VALUE;
+        float visibleShift=Float.NaN,fallbackShift=Float.NaN;
+        float visibleCrossShift=Float.NaN,fallbackCrossShift=Float.NaN;
+        int dx=old.vertical?panoramaCrossOffsetPx:panoramaOffsetPx,dy=old.vertical?panoramaOffsetPx:panoramaCrossOffsetPx;
+        for(Slot s:old.strip.slots){
+          String k=panoramaSlotKey(s);
+          Slot ns=k==null?null:nextByKey.get(k);
+          if(ns==null)continue;
+          // Match the web geometry correction: keep the same point within
+          // the page under the viewport centre when a late header resizes it.
+          RectF before=s.clip!=null?s.clip:s.rect,after=ns.clip!=null?ns.clip:ns.rect;
+          float point=old.vertical?clipCy-dy:clipCx-dx;
+          float start=old.vertical?before.top:before.left;
+          float length=old.vertical?before.height():before.width();
+          float fraction=Math.max(0,Math.min(1,(point-start)/Math.max(1,length)));
+          float dist=Math.abs(point-(start+length*fraction));
+          float shift=(old.vertical?after.top:after.left)-start
+            +fraction*((old.vertical?after.height():after.width())-length);
+          float crossShift=old.vertical?(after.centerX()-before.centerX()):(after.centerY()-before.centerY());
+          swipeDrawRect.set(s.rect);
+          swipeDrawRect.offset(dx,dy);
+          if(s.drawBitmap!=null&&(panoramaBase.clip==null||RectF.intersects(swipeDrawRect,panoramaBase.clip))){
+            if(dist<bestVisibleDist){bestVisibleDist=dist;visibleShift=shift;visibleCrossShift=crossShift;}
+          }
+          if(dist<bestDist){bestDist=dist;fallbackShift=shift;fallbackCrossShift=crossShift;}
+        }
+        actualShift=!Float.isNaN(visibleShift)?visibleShift:fallbackShift;
+        actualCrossShift=!Float.isNaN(visibleCrossShift)?visibleCrossShift:fallbackCrossShift;
+      }
+    }
+    if(finalGuard&&!config.allowColdScroll){
+      float posTol=Math.max(3f,config.factor*1.5f);
+      // A shared off-screen page alone cannot validate the landing.
+      if(Math.abs(panoramaShown-panoramaOffsetPx)<0.5f)for(Slot shown:panoramaFallback.slots){
+        if(!RectF.intersects(shown.clip==null?shown.rect:shown.clip,next.clip))continue;
+        boolean matched=false;
+        for(Slot candidate:config.strip.slots){
+          String shownKey=panoramaSlotKey(shown),candidateKey=panoramaSlotKey(candidate);
+          boolean sameKey=shownKey!=null&&candidateKey!=null?shownKey.equals(candidateKey):viewKey(shown).equals(viewKey(candidate));
+          if(sameKey&&nearRects(shown.rect,candidate.rect,posTol)
+              &&(shown.clip==null?candidate.clip==null:candidate.clip!=null&&nearRects(shown.clip,candidate.clip,posTol))){
+            matched=true;break;
+          }
+        }
+        if(!matched)return true;
+      }
+      if(Float.isNaN(actualShift)||Math.abs(actualShift-panoramaOffsetPx)>posTol
+          ||Math.abs(actualCrossShift-panoramaCrossOffsetPx)>posTol)return true;
+      List<Slot> visibleGuardSlots=new ArrayList<>();
+      List<Raster> visibleGuardBodies=new ArrayList<>();
+      synchronized(cacheLock){
+        for(Slot slot:config.strip.slots)if(RectF.intersects(slot.clip==null?slot.rect:slot.clip,next.clip)){
+          Raster body=null;
+          if(config.keyedBodies&&slot.url.isEmpty()&&!slot.workKey.isEmpty()){
+            for(Map.Entry<String,String> entry:pageKeys.entrySet()){
+              if(!slot.workKey.equals(entry.getValue()))continue;
+              Raster candidate=cachedBody(entry.getKey());
+              if(displayReady(candidate)&&(candidate.request==null
+                  ||(candidate.request.generation==generation&&!candidate.request.cancelled&&slot.workKey.equals(candidate.request.key)))){
+                body=candidate;
+                break;
+              }
+            }
+          }else{
+            body=cachedBody(slot.url);
+          }
+          if(!displayReady(body))return true;
+          visibleGuardSlots.add(slot);
+          visibleGuardBodies.add(body);
+        }
+      }
+      boolean adjustEnabled=NativeImageAdjustments.changed(effects);
+      for(int i=0;i<visibleGuardSlots.size();i++){
+        Slot slot=visibleGuardSlots.get(i);
+        Raster body=visibleGuardBodies.get(i);
+        Bitmap pixels=adjustEnabled?adjust(rasterAdjustmentKey(body),body.bitmap):body.bitmap;
+        if(pixels==null)return true;
+        slot.raster=body;
+        slot.drawBitmap=pixels;
+      }
+      if(safePanoramaShift(config,next.clip,0,0)!=0||!coversExpected(config.strip,next.expected))return true;
+    }
+    int[] total=panoramaAcks.get(ack);
+    if(!Float.isNaN(actualShift)||total!=null){
+      int applied=!Float.isNaN(actualShift)?Math.round(actualShift):(total[0]-panoramaTotal);
+      double appliedD=!Float.isNaN(actualShift)?actualShift:applied;
+      int expectedApplied=total!=null?(total[0]-panoramaTotal):0;
+      int discrepancy=applied-expectedApplied;
+      panoramaTotal+=applied;
+      if(discrepancy!=0){
+        panoramaSent+=discrepancy;
+        Map<Long,int[]> pendingMap=total!=null?panoramaAcks.tailMap(ack,false):panoramaAcks;
+        for(Map.Entry<Long,int[]> entry:pendingMap.entrySet())entry.getValue()[0]+=discrepancy;
+      }
+      panoramaPosition=Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition-appliedD));
+      panoramaOffsetPx=Math.max(config.minDelta,Math.min(config.maxDelta,(int)Math.round(panoramaPosition)));
+      panoramaShown-=appliedD;
+    }
+    if(!Float.isNaN(actualCrossShift)||total!=null){
+      int crossApplied=!Float.isNaN(actualCrossShift)?Math.round(actualCrossShift):(total[1]-panoramaCrossTotal);
+      double crossAppliedD=!Float.isNaN(actualCrossShift)?actualCrossShift:crossApplied;
+      int crossExpected=total!=null?(total[1]-panoramaCrossTotal):0;
+      int crossDiscrepancy=crossApplied-crossExpected;
+      panoramaCrossTotal+=crossApplied;
+      if(crossDiscrepancy!=0){
+        panoramaCrossSent+=crossDiscrepancy;
+        Map<Long,int[]> pendingMap=total!=null?panoramaAcks.tailMap(ack,false):panoramaAcks;
+        for(Map.Entry<Long,int[]> entry:pendingMap.entrySet())entry.getValue()[1]+=crossDiscrepancy;
+      }
+      if(config.hasCrossPan()){
+        panoramaCrossPos=Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos-crossAppliedD));
+        panoramaCrossOffsetPx=Math.max(config.minCross,Math.min(config.maxCross,(int)Math.round(panoramaCrossPos)));
+      }else{
+        panoramaCrossOffsetPx=0;
+        panoramaCrossPos=0;
+      }
+    }
     if(total!=null){
-      int applied=total-panoramaTotal;
-      panoramaTotal=total;
-      panoramaOffsetPx-=applied;
-      panoramaPosition-=applied;
       panoramaAcks.headMap(ack,true).clear();
       lastRebasedAck=ack;
     }
     if(!panoramaDragging&&!panoramaFlinging&&panoramaAcks.isEmpty()){
-      // If a neighbour is still missing, retain the last translated position
-      // instead of revealing the old pre-drag frame behind it.
+      // Preserve the last complete pose across the final ACK while bodies load.
       Frame held=new Frame();
-      held.clip=next.clip;held.panorama=true;held.panoramaConfig=config;
+      held.clip=next.clip;held.panorama=true;held.panoramaConfig=config;held.zoom=next.zoom;held.landed=true;
       for(Slot slot:config.strip.slots)if(RectF.intersects(slot.rect,next.clip)){
         synchronized(cacheLock){slot.raster=cachedBody(slot.url);}
-        if(slot.raster!=null)held.slots.add(slot);
+        String k=panoramaSlotKey(slot);
+        Slot os=k==null?null:oldByKey.get(k);
+        if(slot.raster==null&&os!=null)slot.raster=os.raster;
+        if(slot.raster!=null&&displayReady(slot.raster)){
+          slot.drawBitmap=NativeImageAdjustments.changed(effects)?adjust(rasterAdjustmentKey(slot.raster),slot.raster.bitmap):slot.raster.bitmap;
+          held.slots.add(slot);
+        }else if(os!=null&&os.drawBitmap!=null){
+          slot.drawBitmap=os.drawBitmap;
+          held.slots.add(slot);
+        }
       }
-      bindPanoramaUnderlay(held);
-      if(!held.slots.isEmpty()||held.panoramaUnderlay!=null)current=held;
+      if(!panoramaFallback.slots.isEmpty()&&(!coversExpected(held,next.expected)
+          ||safePanoramaShift(config,next.clip,0,0)!=0)){
+        held.slots.clear();
+        held.slots.addAll(panoramaFallback.slots);
+      }else bindPanoramaUnderlay(held);
+      if(config.allowColdScroll||!held.slots.isEmpty()||held.panoramaUnderlay!=null)current=held;
       boolean observing=panoramaCandidate;
       panoramaCandidate=false;
       resetPanorama();
       panoramaCandidate=observing;
       return false;
     }
+    for(Slot ns:config.strip.slots){
+      if(ns.raster==null){
+        String k=panoramaSlotKey(ns);
+        Slot os=k==null?null:oldByKey.get(k);
+        if(os!=null&&os.raster!=null){ns.raster=os.raster;ns.drawBitmap=os.drawBitmap;}
+      }
+    }
+    if((panoramaDragging||panoramaFlinging)&&tryFastRebasePanorama(next)){
+      if(panoramaFlinging)schedulePanoramaFrame();
+      else invalidate();
+      return true;
+    }
     panoramaBase=next;
+    panoramaLastBindOffset=Integer.MIN_VALUE;
+    bindPanoramaPixels();
+    if(panoramaFlinging)schedulePanoramaFrame();
+    else invalidate();
+    return true;
+  }
+  private boolean zoomPanEnabled(Frame frame){
+    return frame!=null&&!frame.panorama&&frame.zoom>1.001f&&!frame.restoring&&!frame.scrubbing
+      &&frame.zoomPanConfig!=null&&frame.zoomPanConfig.enabled&&!frame.slots.isEmpty();
+  }
+  boolean draggingZoomPan(){return zoomPanDragging;}
+  private void resetZoomPan(){
+    cancelZoomPanFrame();
+    removeCallbacks(zoomPanSettleTimeout);
+    if(zoomPanCandidate||zoomPanDragging)motion.clear();
+    removeCallbacks(finishZoomPanAfterDraw);
+    removeCallbacks(zoomPanTick);
+    zoomPanCandidate=zoomPanDragging=zoomPanFlinging=zoomPanTickPosted=false;
+    zoomPanBase=null;
+    zoomPanAcks.clear();
+    zoomPanPosX=zoomPanPosY=zoomPanVx=zoomPanVy=0;
+    zoomPanOffsetX=zoomPanOffsetY=zoomPanTotalX=zoomPanTotalY=zoomPanSentX=zoomPanSentY=0;
+    zoomPanLastDx=zoomPanLastDy=0;
+    lastRebasedZoomPanAck=0;
+  }
+  private boolean beginZoomPan(MotionEvent event,Frame frame){
+    ZoomPanConfig config=frame.zoomPanConfig;
+    if(!config.safeArea.contains(event.getX(),event.getY()))return false;
+    removeCallbacks(zoomPanSettleTimeout);
+    boolean caught=zoomPanFlinging;
+    if(caught){
+      cancelZoomPanFrame();
+      removeCallbacks(finishZoomPanAfterDraw);
+      zoomPanFlinging=false;
+      zoomPanPosX=zoomPanOffsetX;
+      zoomPanPosY=zoomPanOffsetY;
+    }
+    motion.clear();
+    motion.addEvent(event,0);
+    trackPointer(event,0,0);
+    zoomPanLastX=downX;zoomPanLastY=downY;
+    zoomPanLastDx=zoomPanLastDy=0;
+    zoomPanLastMove=event.getEventTime();
+    zoomPanVx=zoomPanVy=0;
+    // WebView needs DOWN to own a subsequent outward swipe. Decide on MOVE.
+    zoomPanCandidate=true;
+    zoomPanDragging=false;
+    if(caught)syncZoomPan(true);
+    zoomPanLastSync=SystemClock.uptimeMillis();
+    return false;
+  }
+  private boolean cancelZoomPanCandidate(){
+    zoomPanCandidate=false;
+    motion.clear();
+    if(zoomPanBase!=null)postDelayed(zoomPanSettleTimeout,500);
+    return false;
+  }
+  private void bindZoomPanPixels(Frame frame){
+    if(frame==null)return;
+    boolean missing=false;
+    for(Slot slot:frame.slots)if(slot.raster==null){missing=true;break;}
+    if(missing){
+      synchronized(cacheLock){
+        for(Slot slot:frame.slots)if(slot.raster==null)slot.raster=cachedBody(slot.url);
+      }
+    }
+    for(Slot slot:frame.slots){
+      if(slot.raster==null)continue;
+      if(slot.drawBitmap==null)slot.drawBitmap=NativeImageAdjustments.changed(effects)?adjust(rasterAdjustmentKey(slot.raster),slot.raster.bitmap):slot.raster.bitmap;
+      if(!NativeImageAdjustments.changed(effects)||slot.drawBitmap!=null){
+        TilePresentation shown=tilePresentations.get(viewKey(slot));
+        if(shown!=null&&shown.current!=null&&shown.current.boundBitmaps==null)tilesReady(shown.current,false);
+      }
+    }
+  }
+  private void refreshMotionTiles(Frame base,List<Slot> slots,float dx,float dy,boolean dragging,double speed,float factor){
+    if(base==null||base.zoom<=1.001f||base.restoring||base.clip==null)return;
+    boolean allowPlan=dragging||speed/Math.max(0.5f,factor)<0.35;
+    if(!allowPlan)return;
+    List<Slot> visibleMoved=new ArrayList<>();
+    List<TilePresentation> visibleShown=new ArrayList<>();
+    for(int i=0;i<slots.size();i++){
+      Slot src=slots.get(i);
+      if(src.raster==null||src.raster.sample<=1)continue;
+      Slot moved=new Slot();
+      moved.url=src.url;moved.half=src.half;moved.alpha=src.alpha;moved.raster=src.raster;
+      moved.rect=new RectF(src.rect);moved.rect.offset(dx,dy);
+      if(src.clip!=null){moved.clip=new RectF(src.clip);moved.clip.offset(dx,dy);}
+      if(!RectF.intersects(moved.rect,base.clip)||(moved.clip!=null&&!RectF.intersects(moved.clip,base.clip)))continue;
+      if(fitsBody(moved,src.raster))continue;
+      String vk=viewKey(src);
+      TilePresentation shown=tilePresentations.get(vk);
+      if(shown==null){shown=new TilePresentation();tilePresentations.put(vk,shown);}
+      visibleMoved.add(moved);
+      visibleShown.add(shown);
+    }
+    if(visibleMoved.isEmpty())return;
+    RectF detailClip=frameDetailClip(base);
+    long alloc=tileBudget()/Math.max(1,visibleMoved.size());
+    List<TilePlan> plans=new ArrayList<>(visibleMoved.size());
+    Set<String> wanted=new HashSet<>();
+    for(int i=0;i<visibleMoved.size();i++){
+      Slot moved=visibleMoved.get(i);
+      TilePresentation shown=visibleShown.get(i);
+      TilePlan plan=tilePlan(moved,detailClip,alloc);
+      plans.add(plan);
+      if(plan!=null)wanted.addAll(plan.keys);
+      if(shown.current!=null)wanted.addAll(shown.current.keys);
+      TilePlan ahead=plannedDetails.get(viewKey(moved));
+      if(ahead!=null)wanted.addAll(ahead.keys);
+    }
+    synchronized(cacheLock){
+      wanted.addAll(pendingDetailKeys);
+      if(!visibleTiles.equals(wanted)){visibleTiles.clear();visibleTiles.addAll(wanted);trim();}
+    }
+    boolean dirty=false;
+    for(int i=0;i<visibleMoved.size();i++){
+      Slot moved=visibleMoved.get(i);
+      TilePresentation shown=visibleShown.get(i);
+      TilePlan plan=plans.get(i);
+      if(!sameTiles(shown.current,plan)&&tilesReady(plan,true)&&(plan==null||coversDetail(plan,moved,detailClip))){
+        shown.previous=null;shown.current=plan;shown.started=0;dirty=true;
+      }else if(shown.current!=null&&shown.current.boundBitmaps==null&&tilesReady(shown.current,false)){
+        dirty=true;
+      }
+    }
+    if(dirty)invalidate();
+  }
+  private void refreshMotionTilesNow(){
+    if(zoomPanBase!=null){
+      refreshMotionTiles(zoomPanBase,zoomPanBase.slots,(float)zoomPanPosX,(float)zoomPanPosY,zoomPanDragging||!zoomPanFlinging,Math.hypot(zoomPanVx,zoomPanVy),zoomPanBase.zoomPanConfig.factor);
+    }else if(panoramaBase!=null&&panoramaBase.zoom>1.001f){
+      PanoramaConfig config=panoramaBase.panoramaConfig;
+      float mdx=config.vertical?0f:(float)Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition));
+      float mdy=config.vertical?(float)Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition)):0f;
+      float cdx=config.vertical?(float)Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos)):0f;
+      float cdy=config.vertical?0f:(float)Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos));
+      refreshMotionTiles(panoramaBase,config.strip.slots,mdx+cdx,mdy+cdy,panoramaDragging||!panoramaFlinging,Math.hypot(panoramaSpeed,panoramaCrossSpeed),config.factor);
+    }
+  }
+  private boolean interceptZoomPan(MotionEvent event){
+    Frame base=zoomPanBase!=null?zoomPanBase:current;
+    if(event.getActionMasked()!=MotionEvent.ACTION_MOVE||event.getPointerCount()!=1||!zoomPanEnabled(base)){
+      return cancelZoomPanCandidate();
+    }
+    motion.addEvent(event,0);
+    float dx=event.getX()-downX,dy=event.getY()-downY;
+    if(Math.hypot(dx,dy)<slopPx)return false;
+    ZoomPanConfig config=base.zoomPanConfig;
+    // Only a fresh outward gesture at the physical edge can change pages.
+    int remainMin=config.minDx-zoomPanOffsetX,remainMax=config.maxDx-zoomPanOffsetX;
+    if(Math.abs(dx)>Math.abs(dy)*1.5f&&((dx<0&&remainMin>=-1)||(dx>0&&remainMax<=1))){
+      Side side=config.turn==null?null:config.turn.side(dx);
+      if(side==null||side.frame==null||side.pending)return cancelZoomPanCandidate();
+      if(Math.abs(dx)<18*config.factor)return false;
+      if(!bindSwipePixels(side.frame))return cancelZoomPanCandidate();
+      // Freeze the caught pose once. Subsequent WebView ACKs must never
+      // translate either half of a page turn in progress.
+      double y=Math.max(side.minY,Math.min(side.maxY,side.sourceY+zoomPanOffsetY/(double)config.factor));
+      translateSlots(side.frame,0,(float)((y-side.panY)*config.factor));
+      side.panY=y;
+      translateSlots(base,zoomPanOffsetX,zoomPanOffsetY);
+      resetZoomPan();
+      swipeBase=current=base;
+      pendingFrame=null;
+      base.swipe=config.turn;
+      bindSwipePixels(base);
+      velocity=VelocityTracker.obtain();
+      velocity.addMovement(event);
+      swipeDragging=true;
+      slopOffset=Math.signum(dx)*18*config.factor;
+      moveTo(event.getX());
+      return true;
+    }
+    zoomPanBase=base;
+    pendingFrame=null;
+    zoomPanCandidate=false;
+    zoomPanDragging=true;
+    bindZoomPanPixels(zoomPanBase);
+    moveZoomPan(event.getX(),event.getY(),event.getEventTime());
+    return true;
+  }
+  private static void translateSlots(Frame frame,float x,float y){
+    if(x==0&&y==0)return;
+    for(Slot slot:frame.slots){
+      slot.rect.offset(x,y);
+      if(slot.clip!=null)slot.clip.offset(x,y);
+    }
+  }
+  private void moveZoomPan(float x,float y,long time){
+    ZoomPanConfig config=zoomPanBase.zoomPanConfig;
+    float dx=x-zoomPanLastX,dy=y-zoomPanLastY;
+    if(dx==0f&&dy==0f)return;
+    zoomPanLastX=x;zoomPanLastY=y;
+    if(Math.hypot(dx,dy)>=0.45f){
+      zoomPanLastDx=dx;zoomPanLastDy=dy;
+      zoomPanLastMove=time;
+    }
+    zoomPanPosX=Math.max(config.minDx,Math.min(config.maxDx,zoomPanPosX+dx));
+    zoomPanPosY=Math.max(config.minDy,Math.min(config.maxDy,zoomPanPosY+dy));
+    zoomPanOffsetX=Math.max(config.minDx,Math.min(config.maxDx,(int)Math.round(zoomPanPosX)));
+    zoomPanOffsetY=Math.max(config.minDy,Math.min(config.maxDy,(int)Math.round(zoomPanPosY)));
+    invalidate();
+    long now=SystemClock.uptimeMillis();
+    if(now-zoomPanLastTileCheck>=120){
+      zoomPanLastTileCheck=now;
+      if(!zoomPanTickPosted&&Math.hypot(dx,dy)<12*config.factor){zoomPanTickPosted=true;post(zoomPanTick);}
+    }
+  }
+  private boolean touchZoomPan(MotionEvent event){
+    int action=event.getActionMasked(),index=event.findPointerIndex(activePointerId);
+    if(action==MotionEvent.ACTION_POINTER_DOWN||action==MotionEvent.ACTION_CANCEL||index<0){
+      settleZoomPan();
+      return action!=MotionEvent.ACTION_POINTER_DOWN;
+    }
+    if(action==MotionEvent.ACTION_MOVE){
+      motion.addEvent(event,index);
+      moveZoomPan(event.getX(index),event.getY(index),event.getEventTime());
+    }else if(action==MotionEvent.ACTION_UP){
+      float upDx=event.getX(index)-zoomPanLastX,upDy=event.getY(index)-zoomPanLastY;
+      if(upDx*zoomPanLastDx+upDy*zoomPanLastDy>0)moveZoomPan(event.getX(index),event.getY(index),event.getEventTime());
+      ZoomPanConfig config=zoomPanBase.zoomPanConfig;
+      double maxSpeed=maxFlingVelocity/1000d;
+      zoomPanVx=motion.velocity(false,event.getEventTime(),config.factor,maxSpeed);
+      zoomPanVy=motion.velocity(true,event.getEventTime(),config.factor,maxSpeed);
+      if(event.getEventTime()-zoomPanLastMove>=120){zoomPanVx=0;zoomPanVy=0;}
+      boolean canX=(zoomPanVx<0&&zoomPanOffsetX>config.minDx)||(zoomPanVx>0&&zoomPanOffsetX<config.maxDx);
+      boolean canY=(zoomPanVy<0&&zoomPanOffsetY>config.minDy)||(zoomPanVy>0&&zoomPanOffsetY<config.maxDy);
+      if(!canX||Math.abs(zoomPanVx/config.factor)<0.08)zoomPanVx=0;
+      if(!canY||Math.abs(zoomPanVy/config.factor)<0.08)zoomPanVy=0;
+      double speed=Math.hypot(zoomPanVx,zoomPanVy)/config.factor;
+      if(speed<=0){
+        settleZoomPan();
+      }else{
+        motion.clear();
+        zoomPanDragging=false;
+        zoomPanFlinging=true;
+        zoomPanPosX=zoomPanOffsetX;
+        zoomPanPosY=zoomPanOffsetY;
+        zoomPanTau=240+160*Math.min(1,speed/4);
+        zoomPanVsyncNanos=0;
+        zoomPanPrevVsyncNanos=isAttachedToWindow()?System.nanoTime():SystemClock.elapsedRealtimeNanos();
+        scheduleZoomPanFrame();
+      }
+    }
+    return true;
+  }
+  private void settleZoomPan(){
+    cancelZoomPanFrame();
+    motion.clear();
+    zoomPanCandidate=zoomPanDragging=zoomPanFlinging=false;
+    zoomPanPosX=zoomPanOffsetX;zoomPanPosY=zoomPanOffsetY;
+    zoomPanVx=zoomPanVy=0;
+    postDelayed(zoomPanSettleTimeout,500);
+    syncZoomPan(true);
+    invalidate();
+  }
+  private void syncZoomPan(boolean settling){
+    if(!settling||swipeListener==null||zoomPanBase==null)return;
+    ZoomPanConfig config=zoomPanBase.zoomPanConfig;
+    long now=SystemClock.uptimeMillis();
+    int totalX=zoomPanTotalX+zoomPanOffsetX,totalY=zoomPanTotalY+zoomPanOffsetY;
+    int dx=totalX-zoomPanSentX,dy=totalY-zoomPanSentY;
+    try{
+      long seq=++zoomPanSyncSeq;
+      zoomPanAcks.put(seq,new int[]{totalX,totalY});
+      zoomPanSentX=totalX;zoomPanSentY=totalY;
+      zoomPanLastSync=now;
+      swipeListener.send("native-zoom-pan-sync",new JSONObject().put("session",session).put("anchorKey",config.anchorKey)
+        .put("syncSeq",seq).put("dxCssPx",dx/(double)config.factor).put("dyCssPx",dy/(double)config.factor).put("settling",true));
+    }catch(JSONException invalid){android.util.Log.w("OmiComic","Zoom pan sync",invalid);}
+  }
+  private boolean rebaseZoomPan(Frame next,long ack){
+    ZoomPanConfig config=next.zoomPanConfig,old=zoomPanBase.zoomPanConfig;
+    if(!zoomPanEnabled(next)||old==null||!old.anchorKey.equals(config.anchorKey)){
+      resetZoomPan();
+      return false;
+    }
+    if(ack<lastRebasedZoomPanAck||ack>zoomPanSyncSeq)return true;
+    float shiftX=0,shiftY=0;
+    boolean matched=false;
+    Map<String,Slot> oldByKey=new HashMap<>();
+    for(Slot s:zoomPanBase.slots)oldByKey.put(viewKey(s),s);
+    for(Slot ns:next.slots){
+      Slot os=oldByKey.get(viewKey(ns));
+      if(os!=null){shiftX=ns.rect.left-os.rect.left;shiftY=ns.rect.top-os.rect.top;matched=true;break;}
+    }
+    int[] ackTotal=zoomPanAcks.get(ack);
+    int appliedX=matched?Math.round(shiftX):(ackTotal!=null?ackTotal[0]-zoomPanTotalX:0);
+    int appliedY=matched?Math.round(shiftY):(ackTotal!=null?ackTotal[1]-zoomPanTotalY:0);
+    if(matched||ackTotal!=null){
+      int expectedX=ackTotal!=null?(ackTotal[0]-zoomPanTotalX):0;
+      int expectedY=ackTotal!=null?(ackTotal[1]-zoomPanTotalY):0;
+      int discrepancyX=appliedX-expectedX,discrepancyY=appliedY-expectedY;
+      zoomPanTotalX+=appliedX;zoomPanTotalY+=appliedY;
+      if(discrepancyX!=0||discrepancyY!=0){
+        zoomPanSentX+=discrepancyX;zoomPanSentY+=discrepancyY;
+        Map<Long,int[]> pendingMap=ackTotal!=null?zoomPanAcks.tailMap(ack,false):zoomPanAcks;
+        for(int[] entry:pendingMap.values()){entry[0]+=discrepancyX;entry[1]+=discrepancyY;}
+      }
+      zoomPanOffsetX=Math.max(config.minDx,Math.min(config.maxDx,zoomPanOffsetX-appliedX));
+      zoomPanOffsetY=Math.max(config.minDy,Math.min(config.maxDy,zoomPanOffsetY-appliedY));
+      zoomPanPosX=Math.max(config.minDx,Math.min(config.maxDx,zoomPanPosX-(matched?shiftX:appliedX)));
+      zoomPanPosY=Math.max(config.minDy,Math.min(config.maxDy,zoomPanPosY-(matched?shiftY:appliedY)));
+    }
+    if(ackTotal!=null){
+      zoomPanAcks.headMap(ack,true).clear();
+      lastRebasedZoomPanAck=ack;
+    }
     synchronized(cacheLock){
       pinned.clear();
-      for(Slot slot:config.strip.slots)if(RectF.intersects(slot.rect,next.clip))pinned.add(slot.url);
-      refreshBodyPriorities();
+      if(current!=null)for(Slot slot:current.slots)pinned.add(slot.url);
+      for(Slot ns:next.slots){
+        Slot os=oldByKey.get(viewKey(ns));
+        ns.raster=cachedBody(ns.url);
+        pinned.add(ns.url);
+        if(ns.raster==null&&os!=null)ns.raster=os.raster;
+        if(ns.raster!=null)ns.drawBitmap=os!=null&&os.raster==ns.raster?os.drawBitmap:null;
+      }
     }
-    bindPanoramaPixels();
+    bindZoomPanPixels(next);
+    if(!zoomPanCandidate&&!zoomPanDragging&&!zoomPanFlinging&&zoomPanAcks.isEmpty()){
+      Frame settled=next;
+      resetZoomPan();
+      pendingFrame=settled;
+      commitFrame();
+      return true;
+    }
+    zoomPanBase=next;
     invalidate();
     return true;
   }
@@ -1267,68 +2412,337 @@ final class NativeReaderSurface extends View {
   private void bindPanoramaPixels(){
     PanoramaConfig config=panoramaBase.panoramaConfig;
     RectF clip=panoramaBase.clip;
-    float start=(config.vertical?clip.top-clip.height():clip.left-clip.width())-panoramaOffsetPx;
-    float end=(config.vertical?clip.bottom+clip.height():clip.right+clip.width())-panoramaOffsetPx;
+    float step=config.vertical?clip.height():clip.width();
+    float pad=step*1.5f;
+    double dir=panoramaSpeed!=0?panoramaSpeed:panoramaLastDelta;
+    float warmBefore=dir>0?step*2.5f:step,warmAfter=dir<0?step*2.5f:step;
+    float start=(config.vertical?clip.top-pad:clip.left-pad)-panoramaOffsetPx;
+    float end=(config.vertical?clip.bottom+pad:clip.right+pad)-panoramaOffsetPx;
+    float warmStart=start-warmBefore,warmEnd=end+warmAfter;
+    panoramaBinds++;
+    panoramaLastBindOffset=panoramaOffsetPx;
+    // Compute the exact interval in which the same slots intersect the
+    // prefetch band. No per-frame allocations or lock until an edge crosses.
+    boundMin=Float.NEGATIVE_INFINITY;
+    boundMax=Float.POSITIVE_INFINITY;
+    panoramaActiveSlots.clear();
+    List<Slot> unbound=null,warmExtra=null;
     for(Slot slot:config.strip.slots){
-      if((config.vertical?slot.rect.bottom:slot.rect.right)<=start||(config.vertical?slot.rect.top:slot.rect.left)>=end){
+      float lo=config.vertical?slot.rect.top:slot.rect.left;
+      float hi=config.vertical?slot.rect.bottom:slot.rect.right;
+      float enter=start+panoramaOffsetPx-hi,leave=end+panoramaOffsetPx-lo;
+      if(hi<=start||lo>=end){
+        if(hi<=start)boundMax=Math.min(boundMax,enter);
+        else boundMin=Math.max(boundMin,leave);
         slot.raster=null;slot.drawBitmap=null;
+        if(hi>warmStart&&lo<warmEnd){if(warmExtra==null)warmExtra=new ArrayList<>();warmExtra.add(slot);}
         continue;
       }
-      if(slot.raster==null){
-        boolean visible;
-        synchronized(cacheLock){
-          slot.raster=cachedBody(slot.url);
-          visible=pinned.contains(slot.url);
-          if(slot.raster==null)slot.drawBitmap=null;
-        }
-        if(slot.raster==null){
-          if(visible&&slot.drawBitmap==null)reloadBody(slot,panoramaBase);
-          continue;
+      boundMin=Math.max(boundMin,enter);
+      boundMax=Math.min(boundMax,leave);
+      panoramaActiveSlots.add(slot);
+      if(slot.raster==null){if(unbound==null)unbound=new ArrayList<>();unbound.add(slot);}
+    }
+    // Advance the decode window from native coordinates, even while the
+    // WebView has not yet returned the next strip.
+    panoramaWantedUrls.clear();
+    if(config.keyedBodies&&unbound!=null)synchronized(cacheLock){
+      for(Slot slot:unbound)if(slot.url.isEmpty()&&!slot.workKey.isEmpty()){
+        for(Map.Entry<String,String> entry:pageKeys.entrySet()){
+          if(!slot.workKey.equals(entry.getValue()))continue;
+          Raster body=cachedBody(entry.getKey());
+          if(displayReady(body)&&(body.request==null
+              ||(body.request.generation==generation&&!body.request.cancelled&&slot.workKey.equals(body.request.key)))){
+            slot.url=entry.getKey();
+            break;
+          }
         }
       }
-      slot.drawBitmap=NativeImageAdjustments.changed(effects)?adjust(rasterAdjustmentKey(slot.raster),slot.raster.bitmap):slot.raster.bitmap;
     }
+    for(Slot slot:panoramaActiveSlots)if(!slot.url.isEmpty())panoramaWantedUrls.add(slot.url);
+    List<Slot> reload=null;
+    List<Raster> warm=null;
+    Set<String> onScreenKeys=new HashSet<>(),aheadKeys=new HashSet<>();
+    if(config.keyedBodies&&!config.strip.slots.isEmpty()){
+      float visibleStart=(config.vertical?clip.top:clip.left)-panoramaOffsetPx;
+      float visibleEnd=(config.vertical?clip.bottom:clip.right)-panoramaOffsetPx;
+      float crossStart=(config.vertical?clip.left:clip.top)-panoramaCrossOffsetPx;
+      float crossEnd=(config.vertical?clip.right:clip.bottom)-panoramaCrossOffsetPx;
+      List<Slot> slots=config.strip.slots;
+      RectF first=slots.get(0).rect,last=slots.get(slots.size()-1).rect;
+      boolean reverse=config.vertical?first.top>last.top:first.left>last.left;
+      if(dir>0)reverse=!reverse;
+      for(int n=0;n<slots.size();n++){
+        Slot slot=slots.get(reverse?slots.size()-1-n:n);
+        RectF area=slot.clip==null?slot.rect:slot.clip;
+        float lo=config.vertical?Math.max(area.top,slot.rect.top):Math.max(area.left,slot.rect.left);
+        float hi=config.vertical?Math.min(area.bottom,slot.rect.bottom):Math.min(area.right,slot.rect.right);
+        float enter=visibleStart+panoramaOffsetPx-hi,leave=visibleEnd+panoramaOffsetPx-lo;
+        if(hi<=visibleStart)boundMax=Math.min(boundMax,enter);
+        else if(lo>=visibleEnd)boundMin=Math.max(boundMin,leave);
+        else{boundMin=Math.max(boundMin,enter);boundMax=Math.min(boundMax,leave);}
+        if(slot.workKey.isEmpty())continue;
+        float crossLo=config.vertical?Math.max(area.left,slot.rect.left):Math.max(area.top,slot.rect.top);
+        float crossHi=config.vertical?Math.min(area.right,slot.rect.right):Math.min(area.bottom,slot.rect.bottom);
+        if(crossHi<=crossStart||crossLo>=crossEnd)continue;
+        if(hi>visibleStart&&lo<visibleEnd)onScreenKeys.add(slot.workKey);
+        else if(aheadKeys.size()<3&&(dir<0?lo>=visibleEnd:dir>0&&hi<=visibleStart))aheadKeys.add(slot.workKey);
+      }
+      aheadKeys.addAll(onScreenKeys);
+    }
+    boolean prioritiesChanged=false;
+    synchronized(cacheLock){
+      if(config.keyedBodies&&(!onScreenKeys.isEmpty()||!aheadKeys.isEmpty())
+          &&(!visibleKeys.equals(onScreenKeys)||!focusedKeys.equals(aheadKeys))){
+        visibleKeys.clear();visibleKeys.addAll(onScreenKeys);
+        focusedKeys.clear();focusedKeys.addAll(aheadKeys);
+        refreshBodyPriorities();
+        prioritiesChanged=true;
+      }
+      if(!pinned.equals(panoramaWantedUrls)){
+        pinned.clear();
+        pinned.addAll(panoramaWantedUrls);
+        if(!pending.isEmpty())refreshBodyPriorities();
+      }
+      if(unbound!=null)for(Slot slot:unbound){
+        if(slot.url.isEmpty())continue;
+        slot.raster=cachedBody(slot.url);
+        if(slot.raster==null){if(reload==null)reload=new ArrayList<>();reload.add(slot);}
+      }
+      if(warmExtra!=null)for(Slot slot:warmExtra){
+        Raster r=slot.url.isEmpty()?null:cachedBody(slot.url);
+        if(r==null&&config.keyedBodies&&!slot.workKey.isEmpty()){
+          for(Map.Entry<String,String> entry:pageKeys.entrySet()){
+            if(!slot.workKey.equals(entry.getValue()))continue;
+            Raster candidate=cachedBody(entry.getKey());
+            if(displayReady(candidate)&&(candidate.request==null
+                ||(candidate.request.generation==generation&&!candidate.request.cancelled&&slot.workKey.equals(candidate.request.key)))){
+              r=candidate;
+              break;
+            }
+          }
+        }
+        if(r!=null&&!r.textureWarmRequested){r.textureWarmRequested=true;if(warm==null)warm=new ArrayList<>();warm.add(r);}
+      }
+    }
+    if(prioritiesChanged){foreground.reprioritize();prefetch.reprioritize();}
+    if(reload!=null)for(Slot slot:reload)reloadBody(slot,panoramaBase);
+    config.coldInBand=false;
+    for(int i=0;i<panoramaActiveSlots.size();i++){
+      Slot slot=panoramaActiveSlots.get(i);
+      if(slot.raster==null){config.coldInBand=true;slot.drawBitmap=null;continue;}
+      if(!slot.raster.textureWarmRequested){
+        slot.raster.textureWarmRequested=true;
+        if(warm==null)warm=new ArrayList<>();
+        warm.add(slot.raster);
+      }
+      slot.drawBitmap=NativeImageAdjustments.changed(effects)?adjust(rasterAdjustmentKey(slot.raster),slot.raster.bitmap):slot.raster.bitmap;
+      if(slot.drawBitmap==null)config.coldInBand=true;
+      if(panoramaBase.zoom>1.001f){
+        TilePresentation shown=tilePresentations.get(viewKey(slot));
+        if(shown!=null&&shown.current!=null&&shown.current.boundBitmaps==null)tilesReady(shown.current,false);
+      }
+    }
+    if(warm!=null){
+      final List<Raster> pendingWarm=warm;
+      try{
+        textureWarm.execute(()->{
+          for(Raster r:pendingWarm){
+            boolean ok;
+            synchronized(cacheLock){ok=!stopped&&!r.bitmap.isRecycled()&&(r.request==null||validGeneration(r.request.generation));}
+            if(!ok)return;
+            r.bitmap.prepareToDraw();
+          }
+        });
+      }catch(RejectedExecutionException ignored){}
+    }
+  }
+  // Only constrain presentation. Input, decode priorities and ACKs keep their
+  // logical coordinates. A missing body forbids the interval of translations
+  // where it would enter the clip. Real gutters and absent tiles impose no limit.
+  private float safePanoramaShift(PanoramaConfig config,RectF clip,float requested,float cross){
+    boolean vertical=config.vertical,blocked=false;
+    float low=Float.NEGATIVE_INFINITY,high=Float.POSITIVE_INFINITY;
+    int count=config.strip.slots.size();
+    for(int i=0;i<count+config.strip.expected.size();i++){
+      RectF area;
+      if(i<count){
+        Slot slot=config.strip.slots.get(i);
+        if(slot.drawBitmap!=null||slot.alpha<=0)continue;
+        area=slot.rect;
+        if(slot.clip!=null){
+          swipeClipRect.set(area);
+          if(!swipeClipRect.intersect(slot.clip))continue;
+          area=swipeClipRect;
+        }
+      }else area=config.strip.expected.get(i-count);
+      if(vertical?(area.right+cross<=clip.left||area.left+cross>=clip.right)
+                 :(area.bottom+cross<=clip.top||area.top+cross>=clip.bottom))continue;
+      float before=vertical?clip.top-area.bottom:clip.left-area.right;
+      float after=vertical?clip.bottom-area.top:clip.right-area.left;
+      if(requested>before&&requested<after)blocked=true;
+      if(panoramaShown<=before+0.5f)high=Math.min(high,before);
+      else if(panoramaShown>=after-0.5f)low=Math.max(low,after);
+      else if(requested>before&&requested<after)return Float.NaN;
+    }
+    if(config.guardPose){
+      low=Math.max(low,config.frontMin);
+      high=Math.min(high,config.frontMax);
+    }else if(!blocked)return requested;
+    return low<=high?Math.max(low,Math.min(high,requested)):Float.NaN;
+  }
+  // Consume only drawable travel. Never accumulate hidden distance while
+  // waiting for a body, or a reverse MOVE would first repay that distance.
+  private boolean limitPanoramaTravel(PanoramaConfig config){
+    float requested=(float)Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition));
+    float safe=(config.allowColdScroll||panoramaFastGlide||panoramaGlided)
+      ?Math.max(config.frontMin,Math.min(config.frontMax,requested))
+      :(config.coldInBand||!config.strip.expected.isEmpty()||needsPanoramaBind()
+        ?safePanoramaShift(config,panoramaBase.clip,requested,panoramaCrossOffsetPx)
+        :Math.max(config.frontMin,Math.min(config.frontMax,requested)));
+    if(Float.isNaN(safe))safe=panoramaShown;
+    if(safe!=requested){
+      int direction=requested>safe?1:-1;
+      float blockedDist=requested-safe;
+      float intentPx=panoramaFlinging
+        ?direction*Math.max(Math.abs(blockedDist),(float)Math.abs(panoramaSpeed*panoramaTau))
+        :blockedDist;
+      long now=SystemClock.uptimeMillis();
+      if(swipeListener!=null&&(direction!=blockedDirection||now-lastIntentTime>=64)){
+        lastIntentTime=now;
+        blockedDirection=direction;
+        try{
+          swipeListener.send("native-panorama-sync",new JSONObject().put("session",session)
+            .put("anchorKey",config.anchorKey).put("syncSeq",++syncSeq).put("deltaCssPx",0)
+            .put("motionOnly",true).put("intentCssPx",intentPx/config.factor));
+        }catch(JSONException invalid){android.util.Log.w("OmiComic","Panorama intent",invalid);}
+      }
+      panoramaPosition=safe;
+      panoramaOffsetPx=Math.round(safe);
+      panoramaBoundary=0;
+      return true;
+    }else blockedDirection=0;
+    return false;
   }
   private void drawPanorama(Canvas canvas){
     PanoramaConfig config=panoramaBase.panoramaConfig;
-    if(panoramaFlinging){
-      long now=SystemClock.uptimeMillis();
-      double decay=Math.exp(-(now-panoramaTime)/panoramaTau);
-      panoramaTime=now;
-      panoramaPosition+=panoramaSpeed*panoramaTau*(1-decay);
-      panoramaSpeed*=decay;
+    // A decode or ACK may invalidate between pulses. Never integrate that
+    // interval twice. Detached canvases have no Choreographer traversal.
+    long pulse=isAttachedToWindow()?panoramaVsyncNanos:SystemClock.elapsedRealtimeNanos();
+    if(panoramaFlinging&&pulse<=panoramaPrevVsyncNanos)schedulePanoramaFrame();
+    if(panoramaFlinging&&pulse>panoramaPrevVsyncNanos){
+      panoramaVsyncNanos=0;
+      double interval=(pulse-panoramaPrevVsyncNanos)/1_000_000.0;
+      panoramaPrevVsyncNanos=pulse;
+      longestFrameMs=Math.max(longestFrameMs,interval);
+      flingFrames++;
+      double dtMs=Math.min(120.0,interval);
+      double prevSpeed=panoramaSpeed;
+      if(dtMs>0){
+        double currentSpeedCss=Math.hypot(panoramaSpeed,panoramaCrossSpeed)/config.factor;
+        double effectiveTau=panoramaTau;
+        if(currentSpeedCss<0.45){
+          double u=Math.max(0.0,currentSpeedCss/0.45);
+          effectiveTau=Math.min(panoramaTau,180.0+(panoramaTau-180.0)*u*u);
+        }
+        double decay=Math.exp(-dtMs/effectiveTau);
+        panoramaPosition=Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition+panoramaSpeed*effectiveTau*(1-decay)));
+        panoramaSpeed*=decay;
+        if(config.hasCrossPan()){
+          panoramaCrossPos=Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos+panoramaCrossSpeed*effectiveTau*(1-decay)));
+          panoramaCrossSpeed*=decay;
+          if(panoramaCrossPos<=config.minCross||panoramaCrossPos>=config.maxCross)panoramaCrossSpeed=0;
+        }
+      }
       panoramaOffsetPx=Math.max(config.minDelta,Math.min(config.maxDelta,(int)Math.round(panoramaPosition)));
-      if(Math.abs(panoramaSpeed/config.factor)<.015||panoramaPosition<=config.minDelta||panoramaPosition>=config.maxDelta){
+      panoramaCrossOffsetPx=config.hasCrossPan()?Math.max(config.minCross,Math.min(config.maxCross,(int)Math.round(panoramaCrossPos))):0;
+      boolean blocked=config.guardPose&&limitPanoramaTravel(config);
+      if(blocked&&panoramaColdHoldMs<1200.0){
+        panoramaColdHoldMs+=dtMs;
+        panoramaSpeed=prevSpeed*Math.exp(-dtMs/2500.0);
+      }else if(!blocked){
+        panoramaColdHoldMs=0;
+      }
+      if(panoramaFastGlide&&Math.abs(panoramaSpeed)/config.factor<1.5)panoramaFastGlide=false;
+      boolean mainPinned=(panoramaPosition<=config.minDelta&&panoramaSpeed<=0)||(panoramaPosition>=config.maxDelta&&panoramaSpeed>=0);
+      boolean crossPinned=!config.hasCrossPan()||(panoramaCrossPos<=config.minCross&&panoramaCrossSpeed<=0)||(panoramaCrossPos>=config.maxCross&&panoramaCrossSpeed>=0);
+      double activeSpeed=Math.hypot(mainPinned?0:panoramaSpeed,crossPinned?0:panoramaCrossSpeed)/config.factor;
+      if(activeSpeed<0.045||(mainPinned&&crossPinned)){
         post(finishPanoramaAfterDraw);
       }else{
-        if(!panoramaTickPosted){panoramaTickPosted=true;post(panoramaTick);}
-        postInvalidateOnAnimation();
+        postPanoramaTick();
+        schedulePanoramaFrame();
       }
     }
-    int dx=config.vertical?0:panoramaOffsetPx,dy=config.vertical?panoramaOffsetPx:0;
+    float mainShift=panoramaOffsetPx;
+    float crossShift=config.hasCrossPan()?panoramaCrossOffsetPx:0f;
+    boolean allowPlaceholder=config.allowColdScroll||panoramaFastGlide||panoramaGlided;
+    // A hot bound band needs no second slot traversal.
+    if(allowPlaceholder){
+      if(config.guardPose)mainShift=Math.max(config.frontMin,Math.min(config.frontMax,mainShift));
+    }else if(config.coldInBand||!config.strip.expected.isEmpty()||needsPanoramaBind()){
+      mainShift=safePanoramaShift(config,panoramaBase.clip,mainShift,crossShift);
+    }
+    float fdx=config.vertical?crossShift:mainShift;
+    float fdy=config.vertical?mainShift:crossShift;
+    boolean zoomed=panoramaBase.zoom>1.001f;
     canvas.save();
     canvas.clipRect(panoramaBase.clip);
-    int drawn=0;
-    for(int i=0;i<config.strip.slots.size();i++){
+    canvas.save();
+    canvas.translate(fdx,fdy);
+    int drawn=0,drawnBitmaps=0;
+    boolean sawPlaceholder=false;
+    int slotCount=Float.isNaN(mainShift)?0:config.strip.slots.size();
+    for(int i=0;i<slotCount;i++){
       Slot slot=config.strip.slots.get(i);
-      if(slot.drawBitmap==null)continue;
       swipeDrawRect.set(slot.rect);
-      swipeDrawRect.offset(dx,dy);
+      swipeDrawRect.offset(fdx,fdy);
       if(slot.alpha<=0||!RectF.intersects(swipeDrawRect,panoramaBase.clip))continue;
       if(slot.clip!=null){
         swipeClipRect.set(slot.clip);
-        swipeClipRect.offset(dx,dy);
+        swipeClipRect.offset(fdx,fdy);
         if(!RectF.intersects(swipeClipRect,panoramaBase.clip)||!RectF.intersects(swipeClipRect,swipeDrawRect))continue;
         canvas.save();
-        canvas.clipRect(swipeClipRect);
+        canvas.clipRect(slot.clip);
       }
+      if(slot.drawBitmap==null){
+        if(allowPlaceholder){
+          int r=Color.red(background),g=Color.green(background),b=Color.blue(background);
+          int lum=(r*299+g*587+b*114)/1000;
+          placeholderPaint.setColor(lum>128?0x10000000:0x12FFFFFF);
+          float inset=Math.max(1f,config.factor*2f);
+          if(slot.rect.width()>inset*2&&slot.rect.height()>inset*2){
+            canvas.drawRect(slot.rect.left+inset,slot.rect.top+inset,slot.rect.right-inset,slot.rect.bottom-inset,placeholderPaint);
+          }else{
+            canvas.drawRect(slot.rect,placeholderPaint);
+          }
+          sawPlaceholder=true;
+          panoramaGlided=true;
+          drawn++;
+        }
+        if(slot.clip!=null)canvas.restore();
+        continue;
+      }
+      if(slot.raster!=null&&slot.drawBitmap==slot.raster.bitmap)slot.raster.textureWarmRequested=true;
       pagePaint.setAlpha(Math.round(slot.alpha*255));
-      canvas.drawBitmap(slot.drawBitmap,null,swipeDrawRect,pagePaint);
+      canvas.drawBitmap(slot.drawBitmap,null,slot.rect,pagePaint);
+      if(zoomed&&slot.raster!=null){
+        TilePresentation shown=tilePresentations.get(viewKey(slot));
+        if(shown!=null&&shown.current!=null)drawBoundTiles(canvas,shown.current,slot,slot.rect);
+      }
       if(slot.clip!=null)canvas.restore();
-      rememberPanoramaSlot(drawn++,slot,slot.drawBitmap,dx,dy);
+      rememberPanoramaSlot(drawnBitmaps++,slot,slot.drawBitmap,fdx,fdy);
+      drawn++;
     }
-    if(drawn==0)drawSwipeGroup(canvas,panoramaFallback,0);
-    else while(panoramaFallback.slots.size()>drawn)panoramaFallback.slots.remove(panoramaFallback.slots.size()-1);
+    canvas.restore();
+    if(drawn==0){if(panoramaFlinging)flingMisses++;drawSwipeGroup(canvas,panoramaFallback,0);}
+    else{
+      panoramaShown=mainShift;
+      if(drawnBitmaps>0){
+        while(panoramaFallback.slots.size()>drawnBitmaps)panoramaFallback.slots.remove(panoramaFallback.slots.size()-1);
+        if(!sawPlaceholder&&!panoramaFastGlide)panoramaGlided=false;
+      }
+    }
     canvas.restore();
     drawnFrames++;
   }
@@ -1359,10 +2773,13 @@ final class NativeReaderSurface extends View {
   }
   void cancelSwipe(){
     if(panoramaDragging||panoramaFlinging){panoramaBoundary=0;settlePanorama();return;}
-    if(swipeBase!=null||velocity!=null)resetSwipe();
+    if(zoomPanDragging||zoomPanFlinging){settleZoomPan();return;}
+    if(swipeBase!=null||velocity!=null||panoramaCandidate||zoomPanCandidate||zoomAnim!=null)resetSwipe();
   }
   private void resetSwipe(){
+    cancelZoomAnim();
     resetPanorama();
+    resetZoomPan();
     releaseTracker();
     stopSettle();
     clearCommit();
@@ -1372,8 +2789,8 @@ final class NativeReaderSurface extends View {
   @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){
     super.onSizeChanged(w,h,oldW,oldH);
     resetSwipe();
-    if(current!=null){current.swipe=null;current.panoramaConfig=null;}
-    if(pendingFrame!=null){pendingFrame.swipe=null;pendingFrame.panoramaConfig=null;}
+    if(current!=null){current.swipe=null;current.panoramaConfig=null;current.zoomPanConfig=null;}
+    if(pendingFrame!=null){pendingFrame.swipe=null;pendingFrame.panoramaConfig=null;pendingFrame.zoomPanConfig=null;}
     queuedGeometry=null;
   }
   private void trackPointer(MotionEvent e,int index,float origin){
@@ -1383,8 +2800,7 @@ final class NativeReaderSurface extends View {
     downY=e.getY(index);
     dragOriginPx=travel=origin;
     slopOffset=0;
-    velocity.clear();
-    velocity.addMovement(e);
+    if(velocity!=null){velocity.clear();velocity.addMovement(e);}
   }
   // A same-page ACK can still be waiting for one evicted bitmap. Its
   // incoming geometry must not take the chained controls away from the user.
@@ -1392,15 +2808,18 @@ final class NativeReaderSurface extends View {
     return pendingFrame!=null&&(current==null||current.swipe==null||!current.swipe.chained
       ||pendingFrame.swipe==null||!current.swipe.pageKey.equals(pendingFrame.swipe.pageKey));
   }
-  boolean trackingSwipe(){return velocity!=null;}
+  boolean trackingSwipe(){return velocity!=null||panoramaCandidate||panoramaDragging||zoomPanCandidate||zoomPanDragging;}
   boolean onInterceptSwipeTouch(MotionEvent e){
     int action=e.getActionMasked();
     if(action==MotionEvent.ACTION_DOWN){
+      if(zoomAnim!=null)finishZoomAnim();
       boolean settling=swipeBase!=null&&!swipeDragging;
       releaseTracker();
-      panoramaCandidate=false;
+      panoramaCandidate=false;zoomPanCandidate=false;
       Frame panorama=panoramaBase!=null?panoramaBase:current;
       if(active&&panoramaEnabled(panorama))return beginPanorama(e,panorama);
+      Frame zp=zoomPanBase!=null?zoomPanBase:current;
+      if(active&&swipeBase==null&&zoomPanEnabled(zp))return beginZoomPan(e,zp);
       if(settling&&destination!=0&&landing!=null&&Math.abs(destination-swipeOffsetPx)<=getWidth()*.18f
           &&swipeBase.swipe!=null&&swipeBase.swipe.safeArea.contains(e.getX(),e.getY()))finishSwipe();
       Frame base=swipeBase!=null?swipeBase:current;
@@ -1419,6 +2838,8 @@ final class NativeReaderSurface extends View {
     }
     if(panoramaCandidate)return interceptPanorama(e);
     if(panoramaDragging)return true;
+    if(zoomPanCandidate)return interceptZoomPan(e);
+    if(zoomPanDragging)return true;
     if(velocity==null)return false;
     if(swipeDragging)return true;
     if(action!=MotionEvent.ACTION_MOVE||e.getPointerCount()!=1||current==null||current.swipe==null||pendingNavigation()){
@@ -1447,6 +2868,7 @@ final class NativeReaderSurface extends View {
   }
   boolean onSwipeTouchEvent(MotionEvent e){
     if(panoramaDragging)return touchPanorama(e);
+    if(zoomPanDragging)return touchZoomPan(e);
     if(!swipeDragging)return false;
     int action=e.getActionMasked(),index=e.findPointerIndex(activePointerId);
     if(action!=MotionEvent.ACTION_UP)velocity.addMovement(e);
@@ -1484,6 +2906,7 @@ final class NativeReaderSurface extends View {
   }
   private void dragTo(float x){
     travel=dragOriginPx+x-downX-slopOffset;
+    if(swipeBase.zoom>1.001f&&slopOffset!=0&&travel*slopOffset<0)travel=0;
     Side side=swipeBase.swipe==null?null:swipeBase.swipe.side(travel);
     selectNeighbour(side);
     float offset=side==null?0:side.frame==null?travel*.35f/(1+Math.abs(travel)/(getWidth()*.45f))
@@ -1543,8 +2966,92 @@ final class NativeReaderSurface extends View {
     }
     return ready;
   }
-  private void refreshPixels(){
-    if(panoramaBase!=null){bindPanoramaPixels();invalidate();return;}
+  private void refreshPixels(){refreshPixels(null);}
+  private void refreshPixels(Raster published){
+    if(panoramaBase!=null){
+      PanoramaConfig config=panoramaBase.panoramaConfig;
+      if(published!=null&&(config.keyedBodies||panoramaDragging||panoramaFlinging)){
+        RectF clip=panoramaBase.clip;
+        float pad=config.vertical?clip.height()*1.5f:clip.width()*1.5f;
+        float start=(config.vertical?clip.top-pad:clip.left-pad)-panoramaOffsetPx;
+        float end=(config.vertical?clip.bottom+pad:clip.right+pad)-panoramaOffsetPx;
+        boolean warmNeeded=false,needsDraw=false;
+        String publishedKey=null;
+        if(config.keyedBodies){
+          if(published.preview||published.bitmap.isRecycled()
+              ||published.request!=null&&published.request.generation!=generation)return;
+          synchronized(cacheLock){
+            if(cache.get(published.url)!=published)return;
+            String registeredKey=pageKeys.get(published.url);
+            publishedKey=published.request!=null?published.request.key:registeredKey;
+            if(registeredKey!=null&&!registeredKey.equals(publishedKey))return;
+          }
+          if(published.request!=null&&published.request.cancelled)return;
+        }
+        List<String> newlyPinned=null;
+        for(Slot slot:config.strip.slots){
+          float lo=config.vertical?slot.rect.top:slot.rect.left;
+          float hi=config.vertical?slot.rect.bottom:slot.rect.right;
+          if(hi<=start||lo>=end)continue;
+          if(config.keyedBodies&&!slot.workKey.isEmpty()){
+            if(!slot.workKey.equals(publishedKey))continue;
+            if(!slot.url.equals(published.url)){
+              slot.url=published.url;
+              if(panoramaWantedUrls.add(slot.url)){
+                if(newlyPinned==null)newlyPinned=new ArrayList<>();
+                newlyPinned.add(slot.url);
+              }
+            }
+          }
+          if(slot.url.equals(published.url)&&(slot.raster==null||slot.drawBitmap==null||slot.raster.bitmap.getWidth()<=published.bitmap.getWidth())){
+            Bitmap pixels=NativeImageAdjustments.changed(effects)?adjust(rasterAdjustmentKey(published),published.bitmap):published.bitmap;
+            if(config.keyedBodies&&pixels==null)continue;
+            slot.raster=published;
+            slot.drawBitmap=pixels;
+            if(!published.textureWarmRequested){published.textureWarmRequested=true;warmNeeded=true;}
+            needsDraw=true;
+          }
+        }
+        if(newlyPinned!=null)synchronized(cacheLock){pinned.addAll(newlyPinned);}
+        if(warmNeeded){
+          try{
+            textureWarm.execute(()->{
+              boolean ok;
+              synchronized(cacheLock){ok=!stopped&&!published.bitmap.isRecycled()&&(published.request==null||validGeneration(published.request.generation));}
+              if(ok)published.bitmap.prepareToDraw();
+            });
+          }catch(RejectedExecutionException ignored){}
+        }
+        boolean stillCold=false;
+        for(Slot slot:config.strip.slots){
+          float lo=config.vertical?slot.rect.top:slot.rect.left;
+          float hi=config.vertical?slot.rect.bottom:slot.rect.right;
+          if(hi<=start||lo>=end)continue;
+          if(slot.drawBitmap==null&&slot.alpha>0){stillCold=true;break;}
+        }
+        if(!stillCold)config.coldInBand=false;
+        if(needsDraw){
+          if(panoramaFlinging)schedulePanoramaFrame();else invalidate();
+        }
+        return;
+      }
+      panoramaLastBindOffset=Integer.MIN_VALUE;
+      bindPanoramaPixels();
+      if(panoramaFlinging)schedulePanoramaFrame();else invalidate();
+      return;
+    }
+    if(zoomPanBase!=null){
+      bindZoomPanPixels(zoomPanBase);
+      if(zoomPanFlinging)scheduleZoomPanFrame();
+      else invalidate();
+      return;
+    }
+    if(zoomAnim!=null){
+      synchronized(cacheLock){
+        for(Slot slot:zoomAnim.to.slots)if(slot.raster==null)slot.raster=cachedBody(slot.url);
+      }
+      invalidate();return;
+    }
     if(swipeBase!=null){
       bindSwipePixels(swipeBase);
       if(swipeNeighbour!=null)bindSwipePixels(swipeNeighbour);
@@ -1557,11 +3064,14 @@ final class NativeReaderSurface extends View {
   private void startSettle(){
     int delta=destination-swipeOffsetPx;
     if(delta==0){finishSwipe();return;}
-    float fraction=Math.min(1,Math.abs(delta)/(float)getWidth());
-    float base=220f+120f*fraction;
+    int width=Math.max(1,getWidth());
+    float fraction=Math.min(1f,Math.abs(delta)/(float)width);
+    float halfWidth=width*0.5f;
+    float distance=halfWidth+halfWidth*(float)Math.sin((fraction-0.5f)*0.47123894f);
+    float base=Math.min(600f,380f+220f*fraction);
     float vDuration=delta*releaseVelocity>0&&Math.abs(releaseVelocity)>300f*density
-      ?5000f*Math.abs(delta)/Math.abs(releaseVelocity):base;
-    int duration=Math.round(Math.max(170f,Math.min(base,vDuration)));
+      ?4000f*Math.abs(distance/releaseVelocity):base;
+    int duration=Math.round(Math.max(240f,Math.min(base,vDuration)));
     scroller.startScroll(swipeOffsetPx,0,delta,0,duration);
     if(scroller.isFinished())finishSwipe();
     else postInvalidateOnAnimation();
@@ -1596,7 +3106,7 @@ final class NativeReaderSurface extends View {
         refreshBodyPriorities();
       }
       target.frame.landed=true;
-      target.frame.swipe=new SwipeConfig(swipeBase.swipe,target,swipeBase);
+      target.frame.swipe=swipeBase.zoom>1.001f?null:new SwipeConfig(swipeBase.swipe,target,swipeBase);
       swipeBase.swipe=null; // The reverse side retains geometry only.
       clearCommit();
       awaitingCommitSeq=++commitSequence;
@@ -1613,6 +3123,7 @@ final class NativeReaderSurface extends View {
     if(target==null||swipeListener==null)return;
     try{
       JSONObject data=new JSONObject().put("session",session).put("direction",target.direction);
+      if(turned&&target.frame.zoom>1.001f)data.put("panX",target.panX).put("panY",target.panY);
       if(turned)data.put("key",target.key).put("token",target.token).put("commitSeq",commitSequence);
       swipeListener.send(turned?"native-swipe-commit":"native-swipe-boundary",data);
     }catch(JSONException invalid){android.util.Log.w("OmiComic","Swipe event",invalid);}
@@ -1627,11 +3138,65 @@ final class NativeReaderSurface extends View {
     // Draw only the latest one, rather than visibly replaying stale positions.
     post(()->{frameScheduled=false;JSONObject next=queuedGeometry;queuedGeometry=null;if(next!=null&&active&&next.optLong("session")==session)applyFrame(next);});
   }
+  // UI thread only. Resolve the bounded band before publishing this frame.
+  // Never queue a decode or prepare a texture from the input callback.
+  private void preparePanoramaMotion(PanoramaConfig config,RectF clip){
+    float pad=(config.vertical?clip.height():clip.width())*1.5f;
+    float start=(config.vertical?clip.top:clip.left)-pad;
+    float end=(config.vertical?clip.bottom:clip.right)+pad;
+    float nextBoundMin=Float.NEGATIVE_INFINITY,nextBoundMax=Float.POSITIVE_INFINITY;
+    List<Slot> readySlots=null;
+    List<Raster> readyBodies=null;
+    synchronized(cacheLock){
+      for(Slot slot:config.strip.slots){
+        float lo=config.vertical?slot.rect.top:slot.rect.left;
+        float hi=config.vertical?slot.rect.bottom:slot.rect.right;
+        float enter=start-hi,leave=end-lo;
+        if(hi<=start||lo>=end){
+          if(hi<=start)nextBoundMax=Math.min(nextBoundMax,enter);
+          else nextBoundMin=Math.max(nextBoundMin,leave);
+          continue;
+        }
+        nextBoundMin=Math.max(nextBoundMin,enter);
+        nextBoundMax=Math.min(nextBoundMax,leave);
+        if(config.keyedBodies&&slot.url.isEmpty()&&!slot.workKey.isEmpty()){
+          for(Map.Entry<String,String> entry:pageKeys.entrySet()){
+            if(!slot.workKey.equals(entry.getValue()))continue;
+            Raster candidate=cachedBody(entry.getKey());
+            if(displayReady(candidate)&&(candidate.request==null
+                ||(candidate.request.generation==generation&&!candidate.request.cancelled&&slot.workKey.equals(candidate.request.key)))){
+              slot.url=entry.getKey();
+              break;
+            }
+          }
+        }
+        Raster body=slot.url.isEmpty()?null:cachedBody(slot.url);
+        if(!displayReady(body)){config.coldInBand=true;continue;}
+        if(readySlots==null){readySlots=new ArrayList<>();readyBodies=new ArrayList<>();}
+        readySlots.add(slot);
+        readyBodies.add(body);
+      }
+    }
+    config.preparedBoundMin=nextBoundMin;
+    config.preparedBoundMax=nextBoundMax;
+    config.preparedBoundsReady=true;
+    if(readySlots==null)return;
+    boolean adjustEnabled=NativeImageAdjustments.changed(effects);
+    for(int i=0;i<readySlots.size();i++){
+      Slot slot=readySlots.get(i);
+      Raster body=readyBodies.get(i);
+      Bitmap pixels=adjustEnabled?adjust(rasterAdjustmentKey(body),body.bitmap):body.bitmap;
+      if(pixels==null){config.coldInBand=true;continue;}
+      slot.raster=body;
+      slot.drawBitmap=pixels;
+    }
+  }
   private void applyFrame(JSONObject args){
     try{
       String pageKey=args.optString("pageKey");
       if(awaitingCommitSeq>0){
-        if(args.optLong("commitAck",0)<awaitingCommitSeq&&!pageKey.equals(awaitingCommitKey)
+        boolean zoomLanding=current!=null&&current.landed&&current.zoom>1.001f;
+        if((zoomLanding||args.optLong("commitAck",0)<awaitingCommitSeq)&&!pageKey.equals(awaitingCommitKey)
             &&(swipeBase!=null||SystemClock.uptimeMillis()<commitDeadline)){
           // The timeout is armed at landing, even if no frame ever arrives.
           commitFallbackGeometry=args;
@@ -1657,6 +3222,11 @@ final class NativeReaderSurface extends View {
       if(swipeBase!=null){
         JSONObject config=args.optJSONObject("nativeSwipe");
         SwipeConfig old=swipeBase.swipe;
+        if(swipeBase.zoom>1.001f&&old!=null&&old.pageKey.equals(pageKey)&&args.optDouble("zoom",1)>1.001
+            &&args.optJSONObject("nativeZoomPan")!=null&&args.optJSONObject("nativeZoomPan").optBoolean("enabled")){
+          deferredGeometry=args;
+          return;
+        }
         if(old!=null&&old.pageKey.equals(pageKey)&&config!=null&&config.optBoolean("enabled")){
           SwipeConfig updated=new SwipeConfig(pageKey,config,factor,swipeBase.clip);
           // A chained base may itself have landed before decoding completed.
@@ -1690,9 +3260,23 @@ final class NativeReaderSurface extends View {
       }
       Frame next=new Frame();next.clip=rect(args.getJSONArray("clip"),factor);next.panorama=args.optBoolean("panorama");next.restoring=args.optBoolean("restoring");next.scrubbing=next.panorama&&args.optBoolean("scrubbing");next.zoom=(float)Math.max(.25,Math.min(6,args.optDouble("zoom",1)));
       if(!next.panorama)readRotation(next,args,factor);
+      JSONArray slots=args.getJSONArray("slots");
+      JSONObject animObj=args.optJSONObject("zoomAnim");
+      long animId=animObj!=null?animObj.optLong("id",0):0;
+      boolean wantsZoomAnim=animId>lastZoomAnimId&&animObj.optInt("duration",0)>0&&slots.length()>0;
+      Frame animFrom=null;
+      if(wantsZoomAnim){
+        lastZoomAnimId=animId;
+        animFrom=capturePoseForZoomAnim();
+      }
       JSONObject panorama=args.optJSONObject("nativePanorama");
       if(next.panorama&&panorama!=null&&panorama.optBoolean("enabled"))next.panoramaConfig=new PanoramaConfig(panorama,factor,next.clip);
-      if(panoramaCandidate&&!panoramaEnabled(next)){panoramaCandidate=false;releaseTracker();}
+      if(panoramaBase==null&&next.panoramaConfig!=null&&next.panoramaConfig.preparedMotion)
+        preparePanoramaMotion(next.panoramaConfig,next.clip);
+      if(panoramaCandidate&&!panoramaEnabled(next)){panoramaCandidate=false;motion.clear();}
+      if(panorama==null||!panorama.optBoolean("keyedBodies")){
+        if(panoramaBase!=null&&(panoramaDragging||panoramaFlinging)&&rebasePanorama(next,args.optLong("panoramaSyncAck",panorama==null?0:panorama.optLong("syncAck"))))return;
+      }
       JSONArray visible=args.optJSONArray("visible");
       if(visible!=null&&!visible.toString().equals(frameVisibleKey)){
         frameVisibleKey=visible.toString();Set<String> wanted=new HashSet<>();
@@ -1701,13 +3285,23 @@ final class NativeReaderSurface extends View {
         synchronized(cacheLock){changed=!wanted.equals(visibleKeys);if(changed){visibleKeys.clear();visibleKeys.addAll(wanted);refreshBodyPriorities();}}
         if(changed){foreground.reprioritize();prefetch.reprioritize();warmFocusedPages();}
       }
+      if(panorama!=null&&panorama.optBoolean("keyedBodies")){
+        if(panoramaBase!=null&&(panoramaDragging||panoramaFlinging)&&rebasePanorama(next,args.optLong("panoramaSyncAck",panorama==null?0:panorama.optLong("syncAck"))))return;
+      }
       JSONArray expected=args.optJSONArray("expected");if(expected!=null)for(int i=0;i<expected.length()&&i<48;i++)next.expected.add(rasterRect(expected.getJSONArray(i),factor));
       List<Slot> nextPreviews=new ArrayList<>();JSONArray previewRects=args.optJSONArray("previews");
       if(previewRects!=null)for(int i=0;i<previewRects.length()&&i<12;i++){JSONObject item=previewRects.getJSONObject(i);Slot p=new Slot();p.url=item.getString("url");p.rect=rect(item.getJSONArray("rect"),factor);p.clip=rect(item.getJSONArray("clip"),factor);nextPreviews.add(p);}
       if(!previews.isEmpty()||!nextPreviews.isEmpty()){previews=nextPreviews;previewOverlay.invalidate();}
       if(panoramaBase!=null&&rebasePanorama(next,args.optLong("panoramaSyncAck",panorama==null?0:panorama.optLong("syncAck"))))return;
+      readSlots(next,slots,factor);
+      JSONObject zp=args.optJSONObject("nativeZoomPan");
+      if(!next.panorama&&zp!=null&&zp.optBoolean("enabled")&&!next.slots.isEmpty())next.zoomPanConfig=new ZoomPanConfig(zp,factor);
+      if(next.zoomPanConfig!=null&&zp.optJSONObject("turn")!=null)
+        next.zoomPanConfig.turn=new SwipeConfig(pageKey,zp.getJSONObject("turn"),factor,next.clip);
+      if(zoomPanCandidate&&!zoomPanEnabled(next)){zoomPanCandidate=false;motion.clear();}
+      if(zoomPanBase!=null&&rebaseZoomPan(next,args.optLong("zoomPanSyncAck",zp==null?0:zp.optLong("syncAck"))))return;
       if(current!=null&&!panoramaEnabled(next))current.panoramaConfig=null;
-      JSONArray slots=args.getJSONArray("slots");
+      if(current!=null)current.zoomPanConfig=zoomPanEnabled(next)?next.zoomPanConfig:null;
       if(!next.panorama&&!next.restoring&&next.zoom<=1.001&&slots.length()>0&&!args.optBoolean("loading")){
         JSONObject config=args.optJSONObject("nativeSwipe");
         if(config!=null&&config.optBoolean("enabled"))next.swipe=new SwipeConfig(args.optString("pageKey"),config,factor,next.clip);
@@ -1717,17 +3311,39 @@ final class NativeReaderSurface extends View {
       if(next.scrubbing)awaitingScrubCompletion=true;
       // An empty DOM strip describes a pending destination, never a frame
       // that can replace the last visible panorama or disable the next drag.
-      if(current!=null&&current.panorama&&panoramaEnabled(next))current.panoramaConfig=next.panoramaConfig;
+      if(current!=null&&current.panorama&&panoramaEnabled(next)&&slots.length()>0&&samePanoramaStrip(next.panoramaConfig,current.panoramaConfig))
+        current.panoramaConfig=next.panoramaConfig;
       if(slots.length()==0&&(panoramaEnabled(next)||args.optBoolean("nativeExpected")||args.optBoolean("loading"))){
+        if(panoramaEnabled(next)){
+          if(current==null)current=next;
+          else if(current.panorama)current.panoramaConfig=next.panoramaConfig;
+        }
         pendingFrame=null;return;
       }
       synchronized(cacheLock){
         pinned.clear();if(current!=null)for(Slot slot:current.slots)pinned.add(slot.url);
-        readSlots(next,slots,factor);
+        if(next.panorama)joinPanoramaSlots(next,next.panoramaConfig!=null?next.panoramaConfig.vertical:args.optBoolean("panoramaVertical"));
         for(Slot slot:next.slots){slot.raster=cachedBody(slot.url);pinned.add(slot.url);}
         Set<String> views=new HashSet<>();if(current!=null)for(Slot slot:current.slots)views.add(viewKey(slot));for(Slot slot:next.slots)views.add(viewKey(slot));plannedDetails.keySet().retainAll(views);
       }
       failedFrameLoads.removeIf(url->!needsBody(next,url));
+      if(wantsZoomAnim){
+        if(startZoomAnim(animId,animObj.optInt("duration"),animObj.optBoolean("restoring"),animFrom,next))return;
+      }else if(zoomAnim!=null){
+        if(sameZoomAnimDestination(zoomAnim.to,next)){
+          zoomAnim.to.swipe=next.swipe;
+          zoomAnim.to.zoomPanConfig=next.zoomPanConfig;
+          zoomAnim.to.panoramaConfig=next.panoramaConfig;
+          zoomAnim.to.expected=next.expected;
+          zoomAnim.to.clip=next.clip;
+          for(int i=0;i<zoomAnim.to.slots.size();i++){
+            Slot targetSlot=zoomAnim.to.slots.get(i),freshSlot=next.slots.get(i);
+            if(targetSlot.raster==null&&freshSlot.raster!=null){targetSlot.raster=freshSlot.raster;targetSlot.drawBitmap=freshSlot.drawBitmap;}
+          }
+          return;
+        }
+        cancelZoomAnim();
+      }
       pendingFrame=next;commitFrame();
     }catch(Exception invalid){android.util.Log.w("OmiComic","Invalid reader geometry",invalid);}
   }
@@ -1806,7 +3422,16 @@ final class NativeReaderSurface extends View {
     if(awaitingScrubCompletion||Math.abs(current.zoom-pendingFrame.zoom)>.0001f)return;
     Map<String,Slot> latest=new HashMap<>();for(Slot slot:pendingFrame.slots)latest.put(viewKey(slot),slot);
     Slot before=null,after=null;
-    for(Slot slot:current.slots){Slot next=latest.get(viewKey(slot));if(next!=null&&slot.raster!=null){before=slot;after=next;break;}}
+    float bestDist=Float.MAX_VALUE;
+    float clipCx=current.clip!=null?current.clip.centerX():getWidth()/2f;
+    float clipCy=current.clip!=null?current.clip.centerY():getHeight()/2f;
+    boolean vertical=pendingFrame.panoramaConfig!=null?pendingFrame.panoramaConfig.vertical:current.panoramaConfig!=null&&current.panoramaConfig.vertical;
+    for(Slot slot:current.slots){
+      Slot next=latest.get(viewKey(slot));
+      if(next==null||slot.raster==null)continue;
+      float dist=vertical?Math.abs(slot.rect.centerY()-clipCy):Math.abs(slot.rect.centerX()-clipCx);
+      if(dist<bestDist){bestDist=dist;before=slot;after=next;}
+    }
     float dx=before==null?0:after.rect.left-before.rect.left,dy=before==null?0:after.rect.top-before.rect.top;
     Frame following=new Frame();following.clip=pendingFrame.clip;following.panorama=true;following.panoramaConfig=pendingFrame.panoramaConfig;following.zoom=pendingFrame.zoom;following.restoring=pendingFrame.restoring;Set<String> drawn=new HashSet<>();
     // Retain decoded pixels while following the latest finger position. Waiting
@@ -1818,6 +3443,8 @@ final class NativeReaderSurface extends View {
       if(displayReady(slot.raster)&&RectF.intersects(slot.rect,following.clip)){following.slots.add(slot);drawn.add(viewKey(slot));}
     }
     for(Slot slot:pendingFrame.slots)if(displayReady(slot.raster)&&!drawn.contains(viewKey(slot)))following.slots.add(slot);
+    joinPanoramaSlots(following,pendingFrame.panoramaConfig!=null?pendingFrame.panoramaConfig.vertical:current.panoramaConfig!=null&&current.panoramaConfig.vertical);
+    if(panoramaEnabled(pendingFrame)&&!coversExpected(following,pendingFrame.expected))return;
     bindPanoramaUnderlay(following);
     if(!following.slots.isEmpty()||following.panoramaUnderlay!=null){current=following;movingRetainedFrames++;}
   }
@@ -1856,7 +3483,7 @@ final class NativeReaderSurface extends View {
     if(!frameLoads.add(loadKey))return;
     foreground.execute(-1,()->{
       boolean wanted;
-      synchronized(cacheLock){wanted=expected==generation&&pinned.contains(url);}
+      synchronized(cacheLock){wanted=expected==generation&&(pinned.contains(url)||adjacentUrls.contains(url));}
       if(!wanted){
         post(()->{frameLoads.remove(loadKey);if(expected==generation)refreshPixels();});
         return;
@@ -1865,7 +3492,7 @@ final class NativeReaderSurface extends View {
       synchronized(cacheLock){key=pageKeys.getOrDefault(url,"");peek=peekUrls.contains(url);}
       loadAsync(url,width,height,expected,seek,key,true,peek,fitWindow,fitAxis,(raster,error)->post(()->{
         frameLoads.remove(loadKey);
-        if(!active||expected!=generation||!(needsBody(pendingFrame,url)||needsBody(current,url)||needsBody(swipeNeighbour,url)||panoramaBase!=null&&needsBody(panoramaBase.panoramaConfig.strip,url)))return;
+        if(!active||expected!=generation||!(needsBody(pendingFrame,url)||needsBody(current,url)||needsBody(swipeNeighbour,url)||needsBody(zoomPanBase,url)||zoomAnim!=null&&needsBody(zoomAnim.to,url)||panoramaBase!=null&&needsBody(panoramaBase.panoramaConfig.strip,url)))return;
         if(error!=null&&seek==seekGeneration&&!ReaderCancelledException.causedBy(error)){
           // Do not retry a corrupt page on every draw. Leaving and revisiting it allows a retry.
           if(failedFrameLoads.add(url)){
@@ -1873,7 +3500,7 @@ final class NativeReaderSurface extends View {
             android.widget.Toast.makeText(getContext(),"此页清晰图加载失败，请翻页后重试。",android.widget.Toast.LENGTH_LONG).show();
           }
         }
-        refreshPixels();
+        refreshPixels(raster);
       }));
     });
   }
@@ -1923,6 +3550,11 @@ final class NativeReaderSurface extends View {
     for(TilePlan plan:plans)tilesReady(plan,true);
   }
   private void drawSwipeGroup(Canvas canvas,Frame group,int dx){
+    boolean cropped=group.zoom>1.001f&&group.clip!=null;
+    if(cropped){
+      canvas.save();
+      canvas.clipRect(group.clip.left+dx,group.clip.top,group.clip.right+dx,group.clip.bottom);
+    }
     boolean rotated=Math.abs(group.rotation)>0.001f;
     if(rotated){canvas.save();canvas.rotate(group.rotation,group.pivotX+dx,group.pivotY);}
     for(int i=0;i<group.slots.size();i++){
@@ -1941,6 +3573,204 @@ final class NativeReaderSurface extends View {
       if(slot.clip!=null)canvas.restore();
     }
     if(rotated)canvas.restore();
+    if(cropped)canvas.restore();
+  }
+  private void finishZoomAnim(){
+    if(zoomAnim==null)return;
+    removeCallbacks(finishZoomAnimAfterDraw);
+    Frame target=zoomAnim.to;
+    zoomAnim=null;
+    pendingFrame=target;
+    commitFrame();
+    if(current!=target){
+      Frame landed=new Frame();
+      landed.clip=target.clip;landed.panorama=target.panorama;landed.panoramaConfig=target.panoramaConfig;
+      landed.zoom=target.zoom;landed.rotation=target.rotation;landed.pivotX=target.pivotX;landed.pivotY=target.pivotY;
+      landed.swipe=target.swipe;landed.zoomPanConfig=target.zoomPanConfig;
+      for(Slot slot:target.slots)if(displayReady(slot.raster))landed.slots.add(slot);
+      bindPanoramaUnderlay(landed);
+      if(!landed.slots.isEmpty()||landed.panoramaUnderlay!=null){
+        current=landed;
+        invalidate();
+      }
+    }
+  }
+  private void cancelZoomAnim(){
+    removeCallbacks(finishZoomAnimAfterDraw);
+    zoomAnim=null;
+  }
+  private static boolean sameRects(RectF a,RectF b){
+    return nearRects(a,b,2f);
+  }
+  private static boolean nearRects(RectF a,RectF b,float tolerance){
+    if(a==null||b==null)return a==b;
+    return Math.abs(a.left-b.left)<=tolerance&&Math.abs(a.top-b.top)<=tolerance
+      &&Math.abs(a.right-b.right)<=tolerance&&Math.abs(a.bottom-b.bottom)<=tolerance;
+  }
+  private static boolean sameZoomAnimDestination(Frame a,Frame b){
+    if(a==null||b==null||a.panorama!=b.panorama||Math.abs(a.zoom-b.zoom)>0.001f
+        ||Math.abs(a.rotation-b.rotation)>0.001f||a.slots.size()!=b.slots.size())return false;
+    for(int i=0;i<a.slots.size();i++){
+      Slot sa=a.slots.get(i),sb=b.slots.get(i);
+      if(!viewKey(sa).equals(viewKey(sb))||!sameRects(sa.rect,sb.rect)||!sameRects(sa.clip,sb.clip))return false;
+    }
+    return true;
+  }
+  private Frame capturePoseForZoomAnim(){
+    if(zoomAnim!=null){
+      long elapsed=Math.max(0L,SystemClock.elapsedRealtimeNanos()-zoomAnim.startNanos);
+      float raw=zoomAnim.durationNanos<=0?1f:Math.min(1f,elapsed/(float)zoomAnim.durationNanos);
+      float u=zoomEasing.getInterpolation(raw);
+      Frame f=new Frame();
+      f.clip=zoomAnim.to.clip;f.panorama=zoomAnim.to.panorama;f.zoom=zoomAnim.to.zoom;
+      f.rotation=zoomAnim.to.rotation;
+      f.pivotX=zoomAnim.fromPivotX+(zoomAnim.toPivotX-zoomAnim.fromPivotX)*u;
+      f.pivotY=zoomAnim.fromPivotY+(zoomAnim.toPivotY-zoomAnim.fromPivotY)*u;
+      for(int i=0;i<zoomAnim.drawSlots.size();i++){
+        Slot src=zoomAnim.drawSlots.get(i),copy=new Slot();
+        copy.url=src.url;copy.half=src.half;copy.alpha=src.alpha;copy.target=src.target;
+        copy.raster=src.raster;copy.drawBitmap=src.drawBitmap;
+        int b=i*4;
+        copy.rect=new RectF(
+          zoomAnim.fromRects[b]+(zoomAnim.toRects[b]-zoomAnim.fromRects[b])*u,
+          zoomAnim.fromRects[b+1]+(zoomAnim.toRects[b+1]-zoomAnim.fromRects[b+1])*u,
+          zoomAnim.fromRects[b+2]+(zoomAnim.toRects[b+2]-zoomAnim.fromRects[b+2])*u,
+          zoomAnim.fromRects[b+3]+(zoomAnim.toRects[b+3]-zoomAnim.fromRects[b+3])*u);
+        if(!Float.isNaN(zoomAnim.fromClips[b])&&!Float.isNaN(zoomAnim.toClips[b])){
+          copy.clip=new RectF(
+            zoomAnim.fromClips[b]+(zoomAnim.toClips[b]-zoomAnim.fromClips[b])*u,
+            zoomAnim.fromClips[b+1]+(zoomAnim.toClips[b+1]-zoomAnim.fromClips[b+1])*u,
+            zoomAnim.fromClips[b+2]+(zoomAnim.toClips[b+2]-zoomAnim.fromClips[b+2])*u,
+            zoomAnim.fromClips[b+3]+(zoomAnim.toClips[b+3]-zoomAnim.fromClips[b+3])*u);
+        }
+        f.slots.add(copy);
+      }
+      cancelZoomAnim();
+      return f;
+    }
+    if(zoomPanBase!=null){
+      Frame f=new Frame();
+      f.clip=zoomPanBase.clip;f.panorama=zoomPanBase.panorama;f.zoom=zoomPanBase.zoom;
+      f.rotation=zoomPanBase.rotation;f.pivotX=zoomPanBase.pivotX+zoomPanOffsetX;f.pivotY=zoomPanBase.pivotY+zoomPanOffsetY;
+      for(Slot s:zoomPanBase.slots){
+        Slot copy=new Slot();
+        copy.url=s.url;copy.half=s.half;copy.alpha=s.alpha;copy.target=s.target;
+        copy.raster=s.raster;copy.drawBitmap=s.drawBitmap;
+        copy.rect=new RectF(s.rect);copy.rect.offset(zoomPanOffsetX,zoomPanOffsetY);
+        if(s.clip!=null){copy.clip=new RectF(s.clip);copy.clip.offset(zoomPanOffsetX,zoomPanOffsetY);}
+        f.slots.add(copy);
+      }
+      resetZoomPan();
+      return f;
+    }
+    if(panoramaBase!=null){
+      PanoramaConfig config=panoramaBase.panoramaConfig;
+      int dx=config.vertical?panoramaCrossOffsetPx:panoramaOffsetPx;
+      int dy=config.vertical?panoramaOffsetPx:panoramaCrossOffsetPx;
+      Frame f=new Frame();
+      f.clip=panoramaBase.clip;f.panorama=true;f.zoom=panoramaBase.zoom;
+      for(Slot s:config.strip.slots){
+        swipeDrawRect.set(s.rect);swipeDrawRect.offset(dx,dy);
+        if(s.alpha<=0||!RectF.intersects(swipeDrawRect,panoramaBase.clip))continue;
+        Slot copy=new Slot();
+        copy.url=s.url;copy.half=s.half;copy.alpha=s.alpha;copy.target=s.target;
+        synchronized(cacheLock){copy.raster=s.raster!=null?s.raster:cachedBody(s.url);}
+        copy.drawBitmap=s.drawBitmap;
+        copy.rect=new RectF(s.rect);copy.rect.offset(dx,dy);
+        if(s.clip!=null){copy.clip=new RectF(s.clip);copy.clip.offset(dx,dy);}
+        f.slots.add(copy);
+      }
+      resetPanorama();
+      return f;
+    }
+    return current;
+  }
+  private boolean startZoomAnim(long id,int durationMs,boolean restoring,Frame from,Frame to){
+    if(from==null||from.slots.isEmpty()||to==null||to.slots.isEmpty()||durationMs<=0)return false;
+    if(Math.abs(from.rotation-to.rotation)>0.001f)return false;
+    Map<String,Slot> fromByKey=new HashMap<>();
+    for(Slot s:from.slots)fromByKey.put(viewKey(s),s);
+    Slot anchorFrom=null,anchorTo=null;
+    float bestDist=Float.MAX_VALUE;
+    float clipCx=to.clip!=null?to.clip.centerX():getWidth()/2f;
+    float clipCy=to.clip!=null?to.clip.centerY():getHeight()/2f;
+    for(Slot ts:to.slots){
+      Slot fs=fromByKey.get(viewKey(ts));
+      if(fs==null||(fs.clip!=null)!=(ts.clip!=null))continue;
+      float d=(float)Math.hypot(ts.rect.centerX()-clipCx,ts.rect.centerY()-clipCy);
+      if(d<bestDist){bestDist=d;anchorFrom=fs;anchorTo=ts;}
+    }
+    if(anchorFrom==null||anchorTo==null||anchorTo.rect.width()<1f||anchorTo.rect.height()<1f
+        ||anchorFrom.rect.width()<1f||anchorFrom.rect.height()<1f)return false;
+    float sx=anchorFrom.rect.width()/anchorTo.rect.width();
+    float sy=anchorFrom.rect.height()/anchorTo.rect.height();
+    if(!Float.isFinite(sx)||!Float.isFinite(sy)||sx<=0f||sy<=0f)return false;
+    synchronized(cacheLock){
+      for(Slot ts:to.slots){
+        if(ts.raster==null)ts.raster=cachedBody(ts.url);
+        if(ts.raster==null){Slot fs=fromByKey.get(viewKey(ts));if(fs!=null)ts.raster=fs.raster;}
+      }
+    }
+    if(anchorTo.raster==null&&anchorTo.drawBitmap==null)return false;
+    Set<String> seen=new HashSet<>();
+    for(Slot ts:to.slots)seen.add(viewKey(ts));
+    List<Slot> outgoing=new ArrayList<>();
+    if(!restoring){
+      for(Slot fs:from.slots){
+        if(!seen.contains(viewKey(fs))&&(fs.raster!=null||fs.drawBitmap!=null)&&fs.clip==null)outgoing.add(fs);
+      }
+    }
+    int n=to.slots.size()+outgoing.size();
+    ZoomAnim anim=new ZoomAnim(id,SystemClock.elapsedRealtimeNanos(),Math.max(80L,Math.min(450L,durationMs))*1_000_000L,restoring,to,n);
+    anim.fromPivotX=from.pivotX;anim.fromPivotY=from.pivotY;
+    anim.toPivotX=to.pivotX;anim.toPivotY=to.pivotY;
+    float maxDelta=0f;
+    for(int i=0;i<to.slots.size();i++){
+      Slot ts=to.slots.get(i),fs=fromByKey.get(viewKey(ts));
+      anim.drawSlots.add(ts);
+      int b=i*4;
+      anim.toRects[b]=ts.rect.left;anim.toRects[b+1]=ts.rect.top;anim.toRects[b+2]=ts.rect.right;anim.toRects[b+3]=ts.rect.bottom;
+      if(fs!=null){
+        anim.fromRects[b]=fs.rect.left;anim.fromRects[b+1]=fs.rect.top;anim.fromRects[b+2]=fs.rect.right;anim.fromRects[b+3]=fs.rect.bottom;
+      }else{
+        anim.fromRects[b]=anchorFrom.rect.left+(ts.rect.left-anchorTo.rect.left)*sx;
+        anim.fromRects[b+1]=anchorFrom.rect.top+(ts.rect.top-anchorTo.rect.top)*sy;
+        anim.fromRects[b+2]=anchorFrom.rect.left+(ts.rect.right-anchorTo.rect.left)*sx;
+        anim.fromRects[b+3]=anchorFrom.rect.top+(ts.rect.bottom-anchorTo.rect.top)*sy;
+      }
+      if(ts.clip!=null){
+        anim.toClips[b]=ts.clip.left;anim.toClips[b+1]=ts.clip.top;anim.toClips[b+2]=ts.clip.right;anim.toClips[b+3]=ts.clip.bottom;
+        if(fs!=null&&fs.clip!=null){
+          anim.fromClips[b]=fs.clip.left;anim.fromClips[b+1]=fs.clip.top;anim.fromClips[b+2]=fs.clip.right;anim.fromClips[b+3]=fs.clip.bottom;
+        }else{
+          anim.fromClips[b]=anchorFrom.rect.left+(ts.clip.left-anchorTo.rect.left)*sx;
+          anim.fromClips[b+1]=anchorFrom.rect.top+(ts.clip.top-anchorTo.rect.top)*sy;
+          anim.fromClips[b+2]=anchorFrom.rect.left+(ts.clip.right-anchorTo.rect.left)*sx;
+          anim.fromClips[b+3]=anchorFrom.rect.top+(ts.clip.bottom-anchorTo.rect.top)*sy;
+        }
+      }else{
+        anim.fromClips[b]=anim.toClips[b]=Float.NaN;
+      }
+      for(int c=0;c<4;c++)maxDelta=Math.max(maxDelta,Math.abs(anim.toRects[b+c]-anim.fromRects[b+c]));
+    }
+    for(int j=0;j<outgoing.size();j++){
+      Slot fs=outgoing.get(j);
+      anim.drawSlots.add(fs);
+      int b=(to.slots.size()+j)*4;
+      anim.fromRects[b]=fs.rect.left;anim.fromRects[b+1]=fs.rect.top;anim.fromRects[b+2]=fs.rect.right;anim.fromRects[b+3]=fs.rect.bottom;
+      anim.toRects[b]=anchorTo.rect.left+(fs.rect.left-anchorFrom.rect.left)/sx;
+      anim.toRects[b+1]=anchorTo.rect.top+(fs.rect.top-anchorFrom.rect.top)/sy;
+      anim.toRects[b+2]=anchorTo.rect.left+(fs.rect.right-anchorFrom.rect.left)/sx;
+      anim.toRects[b+3]=anchorTo.rect.top+(fs.rect.bottom-anchorFrom.rect.top)/sy;
+      anim.fromClips[b]=anim.toClips[b]=Float.NaN;
+    }
+    if(maxDelta<0.5f)return false;
+    cancelZoomAnim();
+    zoomAnim=anim;
+    pendingFrame=null;
+    for(Slot ts:to.slots)if(ts.raster==null)reloadBody(ts,to);
+    postInvalidateOnAnimation();
+    return true;
   }
   @Override protected void onDraw(Canvas canvas){
     super.onDraw(canvas);if(!active)return;canvas.drawColor(background);
@@ -1965,7 +3795,105 @@ final class NativeReaderSurface extends View {
       drawnFrames++;
       return;
     }
-    Frame frame=current;
+    if(zoomAnim!=null){
+      long elapsed=Math.max(0L,SystemClock.elapsedRealtimeNanos()-zoomAnim.startNanos);
+      float raw=zoomAnim.durationNanos<=0?1f:Math.min(1f,elapsed/(float)zoomAnim.durationNanos);
+      float u=zoomEasing.getInterpolation(raw);
+      Frame to=zoomAnim.to;
+      canvas.save();
+      if(to.clip!=null)canvas.clipRect(to.clip);
+      if(Math.abs(to.rotation)>0.001f){
+        float px=zoomAnim.fromPivotX+(zoomAnim.toPivotX-zoomAnim.fromPivotX)*u;
+        float py=zoomAnim.fromPivotY+(zoomAnim.toPivotY-zoomAnim.fromPivotY)*u;
+        canvas.rotate(to.rotation,px,py);
+      }
+      for(int i=0;i<zoomAnim.drawSlots.size();i++){
+        Slot slot=zoomAnim.drawSlots.get(i);
+        Raster raster=slot.raster;
+        Bitmap base=raster!=null?adjust(rasterAdjustmentKey(raster),raster.bitmap):slot.drawBitmap;
+        if(base==null)continue;
+        if(raster!=null&&base==raster.bitmap)raster.textureWarmRequested=true;
+        int b=i*4;
+        animDrawRect.set(
+          zoomAnim.fromRects[b]+(zoomAnim.toRects[b]-zoomAnim.fromRects[b])*u,
+          zoomAnim.fromRects[b+1]+(zoomAnim.toRects[b+1]-zoomAnim.fromRects[b+1])*u,
+          zoomAnim.fromRects[b+2]+(zoomAnim.toRects[b+2]-zoomAnim.fromRects[b+2])*u,
+          zoomAnim.fromRects[b+3]+(zoomAnim.toRects[b+3]-zoomAnim.fromRects[b+3])*u);
+        boolean hasClip=!Float.isNaN(zoomAnim.fromClips[b])&&!Float.isNaN(zoomAnim.toClips[b]);
+        if(hasClip){
+          animClipRect.set(
+            zoomAnim.fromClips[b]+(zoomAnim.toClips[b]-zoomAnim.fromClips[b])*u,
+            zoomAnim.fromClips[b+1]+(zoomAnim.toClips[b+1]-zoomAnim.fromClips[b+1])*u,
+            zoomAnim.fromClips[b+2]+(zoomAnim.toClips[b+2]-zoomAnim.fromClips[b+2])*u,
+            zoomAnim.fromClips[b+3]+(zoomAnim.toClips[b+3]-zoomAnim.fromClips[b+3])*u);
+          canvas.save();
+          canvas.clipRect(animClipRect);
+        }
+        pagePaint.setAlpha(Math.round(slot.alpha*255));
+        canvas.drawBitmap(base,null,animDrawRect,pagePaint);
+        if(zoomAnim.restoring&&i<to.slots.size()&&raster!=null){
+          TilePresentation shown=tilePresentations.get(viewKey(slot));
+          if(shown!=null&&shown.current!=null){
+            Slot temp=new Slot();
+            temp.url=slot.url;temp.half=slot.half;temp.alpha=slot.alpha;temp.raster=raster;
+            temp.rect=animDrawRect;temp.clip=hasClip?animClipRect:null;
+            drawTiles(canvas,atSlot(shown.current,temp),false);
+          }
+        }
+        if(hasClip)canvas.restore();
+      }
+      canvas.restore();
+      drawnFrames++;
+      if(raw>=1f)post(finishZoomAnimAfterDraw);
+      else postInvalidateOnAnimation();
+      return;
+    }
+    Frame frame;
+    if(zoomPanBase!=null){
+      ZoomPanConfig config=zoomPanBase.zoomPanConfig;
+      long pulse=isAttachedToWindow()?zoomPanVsyncNanos:SystemClock.elapsedRealtimeNanos();
+      if(zoomPanFlinging&&pulse<=zoomPanPrevVsyncNanos)scheduleZoomPanFrame();
+      if(zoomPanFlinging&&pulse>zoomPanPrevVsyncNanos){
+        zoomPanVsyncNanos=0;
+        double interval=(pulse-zoomPanPrevVsyncNanos)/1_000_000.0;
+        zoomPanPrevVsyncNanos=pulse;
+        double dtMs=Math.min(120.0,interval);
+        if(dtMs>0){
+          double decay=Math.exp(-dtMs/zoomPanTau);
+          zoomPanPosX=Math.max(config.minDx,Math.min(config.maxDx,zoomPanPosX+zoomPanVx*zoomPanTau*(1-decay)));
+          zoomPanPosY=Math.max(config.minDy,Math.min(config.maxDy,zoomPanPosY+zoomPanVy*zoomPanTau*(1-decay)));
+          zoomPanVx*=decay;zoomPanVy*=decay;
+        }
+        zoomPanOffsetX=Math.max(config.minDx,Math.min(config.maxDx,(int)Math.round(zoomPanPosX)));
+        zoomPanOffsetY=Math.max(config.minDy,Math.min(config.maxDy,(int)Math.round(zoomPanPosY)));
+        if(zoomPanPosX<=config.minDx||zoomPanPosX>=config.maxDx)zoomPanVx=0;
+        if(zoomPanPosY<=config.minDy||zoomPanPosY>=config.maxDy)zoomPanVy=0;
+        if(Math.hypot(zoomPanVx,zoomPanVy)/config.factor<0.015){
+          post(finishZoomPanAfterDraw);
+        }else{
+          if(!zoomPanTickPosted&&Math.hypot(zoomPanVx,zoomPanVy)/config.factor<0.35){zoomPanTickPosted=true;post(zoomPanTick);}
+          scheduleZoomPanFrame();
+        }
+      }
+      if(zoomPanDragging||zoomPanFlinging){
+        drawZoomPanFast(canvas,config);
+        return;
+      }
+      frame=new Frame();
+      frame.clip=zoomPanBase.clip;frame.zoom=zoomPanBase.zoom;
+      frame.rotation=zoomPanBase.rotation;
+      frame.pivotX=zoomPanBase.pivotX+zoomPanOffsetX;frame.pivotY=zoomPanBase.pivotY+zoomPanOffsetY;
+      for(Slot s:zoomPanBase.slots){
+        Slot copy=new Slot();
+        copy.url=s.url;copy.half=s.half;copy.alpha=s.alpha;copy.target=s.target;
+        copy.raster=s.raster;copy.drawBitmap=s.drawBitmap;
+        copy.rect=new RectF(s.rect);copy.rect.offset(zoomPanOffsetX,zoomPanOffsetY);
+        if(s.clip!=null){copy.clip=new RectF(s.clip);copy.clip.offset(zoomPanOffsetX,zoomPanOffsetY);}
+        frame.slots.add(copy);
+      }
+    }else{
+      frame=current;
+    }
     if(frame!=null&&frame.panoramaUnderlay!=null){
       canvas.save();
       canvas.clipRect(frame.clip);
@@ -2026,7 +3954,7 @@ final class NativeReaderSurface extends View {
       if(!sameTiles(shown.current,target)&&tilesReady(target,true)&&(target==null||coversDetail(target,slot,detailClip))){
         shown.previous=null;shown.current=target;shown.started=0;
       }
-      if(shown.current!=null){pagePaint.setAlpha(Math.round(slot.alpha*255));drawTiles(canvas,atSlot(shown.current,slot),false);completeTilePlans.put(viewKey(slot),shown.current);}
+      if(shown.current!=null){pagePaint.setAlpha(Math.round(slot.alpha*255));TilePlan drawnPlan=atSlot(shown.current,slot);drawTiles(canvas,drawnPlan,false);if(drawnPlan.boundBitmaps!=null){shown.current.boundBitmaps=drawnPlan.boundBitmaps;shown.current.boundEffectsKey=drawnPlan.boundEffectsKey;}completeTilePlans.put(viewKey(slot),shown.current);}
       else completeTilePlans.remove(viewKey(slot));
       if(!holdQuality&&raster.sample>1&&!fitsBody(slot,raster)){
         TilePlan detail=shown.current;RectF visible=new RectF(slot.rect);visible.intersect(detailClip);if(slot.clip!=null)visible.intersect(slot.clip);
@@ -2036,8 +3964,43 @@ final class NativeReaderSurface extends View {
       if(slot.clip!=null)canvas.restore();
     }
     canvas.restore();
+    frame.painted=true;
     if(!holdQuality)restoreTilePlans.clear();
     reheatAdjacentPage();
+  }
+  private void drawZoomPanFast(Canvas canvas,ZoomPanConfig config){
+    float fdx=(float)Math.max(config.minDx,Math.min(config.maxDx,zoomPanPosX));
+    float fdy=(float)Math.max(config.minDy,Math.min(config.maxDy,zoomPanPosY));
+    canvas.save();
+    if(zoomPanBase.clip!=null)canvas.clipRect(zoomPanBase.clip);
+    boolean rotated=Math.abs(zoomPanBase.rotation)>0.001f;
+    if(rotated)canvas.rotate(zoomPanBase.rotation,zoomPanBase.pivotX+fdx,zoomPanBase.pivotY+fdy);
+    for(int i=0;i<zoomPanBase.slots.size();i++){
+      Slot slot=zoomPanBase.slots.get(i);
+      Bitmap base=slot.drawBitmap;
+      if(base==null&&slot.raster!=null)base=adjustReadOnly(slot.raster);
+      if(base==null)continue;
+      if(slot.raster!=null&&base==slot.raster.bitmap)slot.raster.textureWarmRequested=true;
+      swipeDrawRect.set(slot.rect);
+      swipeDrawRect.offset(fdx,fdy);
+      boolean hasClip=slot.clip!=null;
+      if(hasClip){
+        swipeClipRect.set(slot.clip);
+        swipeClipRect.offset(fdx,fdy);
+        if(zoomPanBase.clip!=null&&!rotated&&(!RectF.intersects(swipeClipRect,zoomPanBase.clip)||!RectF.intersects(swipeClipRect,swipeDrawRect)))continue;
+        canvas.save();
+        canvas.clipRect(swipeClipRect);
+      }else if(zoomPanBase.clip!=null&&!rotated&&!RectF.intersects(swipeDrawRect,zoomPanBase.clip)){
+        continue;
+      }
+      pagePaint.setAlpha(Math.round(slot.alpha*255));
+      canvas.drawBitmap(base,null,swipeDrawRect,pagePaint);
+      TilePresentation shown=tilePresentations.get(viewKey(slot));
+      if(shown!=null&&shown.current!=null)drawBoundTiles(canvas,shown.current,slot,swipeDrawRect);
+      if(hasClip)canvas.restore();
+    }
+    canvas.restore();
+    drawnFrames++;
   }
   private static boolean sameTiles(TilePlan left,TilePlan right){return left==right||left!=null&&right!=null&&left.keys.equals(right.keys);}
   private static String rasterAdjustmentKey(Raster raster){return raster.url+":"+(raster.preview?"preview":"body")+":"+raster.sample+":"+raster.bitmap.getWidth()+"x"+raster.bitmap.getHeight();}
@@ -2061,7 +4024,7 @@ final class NativeReaderSurface extends View {
     return ready;
   }
   private TilePlan atSlot(TilePlan old,Slot slot){
-    TilePlan plan=new TilePlan();plan.slot=slot;plan.sample=old.sample;plan.density=old.density;plan.regions=old.regions;plan.keys=old.keys;plan.bytes=old.bytes;return plan;
+    TilePlan plan=new TilePlan();plan.slot=slot;plan.sample=old.sample;plan.density=old.density;plan.regions=old.regions;plan.keys=old.keys;plan.bytes=old.bytes;plan.boundBitmaps=old.boundBitmaps;plan.boundEffectsKey=old.boundEffectsKey;return plan;
   }
   private TilePlan atSlotOrNull(TilePlan old,Slot slot){return old==null?null:atSlot(old,slot);}
   private boolean coversDetail(TilePlan plan,Slot slot,RectF clip){
@@ -2154,24 +4117,57 @@ final class NativeReaderSurface extends View {
     }
     return null;
   }
+  private void drawBoundTiles(Canvas canvas,TilePlan plan,Slot slot,RectF slotRect){
+    if(plan==null||plan.boundBitmaps==null||slot.raster==null||!plan.boundEffectsKey.equals(effectsKey))return;
+    int count=Math.min(plan.regions.size(),plan.boundBitmaps.size());
+    float rw=slot.raster.width,rh=slot.raster.height,w=slotRect.width(),h=slotRect.height();
+    for(int i=0;i<count;i++){
+      Bitmap bmp=plan.boundBitmaps.get(i);
+      if(bmp==null||bmp.isRecycled())continue;
+      Rect region=plan.regions.get(i);
+      tileDstRect.set(slotRect.left+region.left/rw*w,slotRect.top+region.top/rh*h,slotRect.left+region.right/rw*w,slotRect.top+region.bottom/rh*h);
+      canvas.drawBitmap(bmp,null,tileDstRect,pagePaint);
+    }
+  }
   private boolean drawTiles(Canvas canvas,TilePlan plan,boolean requestMissing){
     if(plan==null)return false;Slot slot=plan.slot;Raster raster=slot.raster;
     List<Rect> missing=new ArrayList<>();List<String> keys=new ArrayList<>();List<Tile> ready=new ArrayList<>();boolean complete=true;
     synchronized(cacheLock){for(int i=0;i<plan.keys.size();i++){String key=plan.keys.get(i);Tile tile=tiles.get(key);ready.add(tile);if(tile==null){complete=false;if(requestMissing&&!tilesPending.containsKey(key)&&!failedTiles.contains(key)){tilesPending.put(key,generation);missing.add(plan.regions.get(i));keys.add(key);}}}}
-    List<Bitmap> processed=new ArrayList<>();
+    List<Bitmap> processed=null,rawList=null;
     String settings=null;boolean matching=true;
-    if(complete)for(int i=0;i<ready.size();i++){
-      String key=plan.keys.get(i);Bitmap raw=ready.get(i).bitmap;
-      Bitmap bitmap=adjust(key,raw);processed.add(bitmap);
-      AdjustedRaster result=bitmap==raw?null:adjusted.get(key);
-      if(NativeImageAdjustments.changed(effects)&&result==null&&!failedAdjustments.contains(key+"\n"+effectsKey))complete=false;
-      String revision=result==null?"":result.effectsKey;
-      if(i==0)settings=revision;else matching&=Objects.equals(settings,revision);
+    if(complete){
+      boolean changed=NativeImageAdjustments.changed(effects);
+      if(changed)processed=new ArrayList<>(ready.size());
+      else rawList=new ArrayList<>(ready.size());
+      for(int i=0;i<ready.size();i++){
+        Bitmap raw=ready.get(i).bitmap;
+        if(!changed){rawList.add(raw);continue;}
+        String key=plan.keys.get(i);
+        Bitmap bitmap=adjust(key,raw);processed.add(bitmap);
+        AdjustedRaster result=bitmap==raw?null:adjusted.get(key);
+        if(result==null&&!failedAdjustments.contains(key+"\n"+effectsKey))complete=false;
+        String revision=result==null?"":result.effectsKey;
+        if(i==0)settings=revision;else matching&=Objects.equals(settings,revision);
+      }
+      if(complete){
+        if(changed&&matching)plan.boundBitmaps=processed;
+        else if(rawList!=null)plan.boundBitmaps=rawList;
+        else{
+          rawList=new ArrayList<>(ready.size());
+          for(int i=0;i<ready.size();i++)rawList.add(ready.get(i).bitmap);
+          plan.boundBitmaps=rawList;
+        }
+        plan.boundEffectsKey=effectsKey;
+      }else{
+        plan.boundBitmaps=null;
+      }
     }
     // Geometry and decoding determine the pixel density. Changes to the
     // filters must never send a complete detail region back to the base bitmap.
     if(complete&&canvas!=null)for(int i=0;i<ready.size();i++){
-      Rect region=plan.regions.get(i);RectF dst=new RectF(slot.rect.left+(float)region.left/raster.width*slot.rect.width(),slot.rect.top+(float)region.top/raster.height*slot.rect.height(),slot.rect.left+(float)region.right/raster.width*slot.rect.width(),slot.rect.top+(float)region.bottom/raster.height*slot.rect.height());canvas.drawBitmap(matching?processed.get(i):ready.get(i).bitmap,null,dst,pagePaint);
+      Rect region=plan.regions.get(i);
+      tileDstRect.set(slot.rect.left+(float)region.left/raster.width*slot.rect.width(),slot.rect.top+(float)region.top/raster.height*slot.rect.height(),slot.rect.left+(float)region.right/raster.width*slot.rect.width(),slot.rect.top+(float)region.bottom/raster.height*slot.rect.height());
+      canvas.drawBitmap(plan.boundBitmaps.get(i),null,tileDstRect,pagePaint);
     }
     if(missing.isEmpty()||!requestMissing)return complete;
     final int resolution=plan.sample;final float density=plan.density;final long expected=generation;
@@ -2198,9 +4194,9 @@ final class NativeReaderSurface extends View {
           for(int i=0;i<decoded.size();i++){if(!visibleTiles.contains(decodedKeys.get(i)))continue;Tile tile=decoded.get(i),old=tiles.put(decodedKeys.get(i),tile);tileBytes+=tile.bitmap.getAllocationByteCount()-(old==null?0:old.bitmap.getAllocationByteCount());decoded.set(i,null);tileDecodes++;if(nativeSampling)nativeTileDecodes++;}
           trim();
         }
-        post(()->{if(expected==generation){if(pendingFrame!=null)commitFrame();postInvalidateOnAnimation();}});
+        post(()->{if(expected==generation){if(pendingFrame!=null)commitFrame();refreshMotionTilesNow();postInvalidateOnAnimation();}});
       }catch(Exception|OutOfMemoryError ignored){synchronized(cacheLock){if(expected==generation&&(ignored.getMessage()==null||!ignored.getMessage().contains("已取消"))){if(failedTiles.size()>1024)failedTiles.clear();failedTiles.addAll(keys);}}/* Keep the base without retrying unsupported tiles every frame. */}
-      finally{for(Tile tile:decoded)if(tile!=null)tile.bitmap.recycle();if(decoder!=null)decoder.recycle();synchronized(cacheLock){for(String key:keys)if(Objects.equals(tilesPending.get(key),expected))tilesPending.remove(key);}post(()->{if(expected==generation&&active){if(pendingFrame!=null)commitFrame();postInvalidateOnAnimation();}});}
+      finally{for(Tile tile:decoded)if(tile!=null)tile.bitmap.recycle();if(decoder!=null)decoder.recycle();synchronized(cacheLock){for(String key:keys)if(Objects.equals(tilesPending.get(key),expected))tilesPending.remove(key);}post(()->{if(expected==generation&&active){if(pendingFrame!=null)commitFrame();refreshMotionTilesNow();postInvalidateOnAnimation();}});}
     });
     return complete;
   }
@@ -2272,6 +4268,12 @@ final class NativeReaderSurface extends View {
       });
     }
   }
+  private Bitmap adjustReadOnly(Raster raster){
+    if(raster==null)return null;
+    if(!NativeImageAdjustments.changed(effects))return raster.bitmap;
+    AdjustedRaster ready=adjusted.get(rasterAdjustmentKey(raster));
+    return ready!=null&&ready.effectsKey.equals(effectsKey)?ready.bitmap:raster.bitmap;
+  }
   private Bitmap adjust(String key,Bitmap source){
     if(!NativeImageAdjustments.changed(effects))return source;
     AdjustedRaster ready=adjusted.get(key);
@@ -2308,7 +4310,64 @@ final class NativeReaderSurface extends View {
     }
     return ready==null?source:ready.bitmap;
   }
-  void trimMemory(){library.releaseReaderDetails();synchronized(cacheLock){Iterator<Map.Entry<String,Raster>> it=cache.entrySet().iterator();while(it.hasNext()){Map.Entry<String,Raster> e=it.next();if(!pinned.contains(e.getKey())){notifyEviction(e.getKey());bytes-=e.getValue().bitmap.getAllocationByteCount();it.remove();}}tiles.clear();tileBytes=0;}tilePresentations.clear();completeTilePlans.clear();restoreTilePlans.clear();plannedDetails.clear();adjusted.clear();adjustedBytes=0;}
+  void onResume(){
+    if(!active||stopped)return;
+    List<Slot> missingSlots=new ArrayList<>();
+    List<Frame> missingFrames=new ArrayList<>();
+    synchronized(cacheLock){
+      for(Raster raster:cache.values()){
+        if(pinned.contains(raster.url)||adjacentUrls.contains(raster.url))raster.textureWarmRequested=false;
+      }
+      if(current!=null){
+        for(Slot s:current.slots)if(s.raster==null||cachedBody(s.url)==null){s.raster=cachedBody(s.url);if(s.raster==null){missingSlots.add(s);missingFrames.add(current);}}
+        if(current.swipe!=null){
+          for(Side side:new Side[]{current.swipe.left,current.swipe.right}){
+            if(side!=null&&side.frame!=null)for(Slot s:side.frame.slots){
+              if(cachedBody(s.url)==null){missingSlots.add(s);missingFrames.add(side.frame);}
+            }
+          }
+        }
+      }
+    }
+    warmFocusedPages();
+    for(int i=0;i<missingSlots.size();i++)reloadBody(missingSlots.get(i),missingFrames.get(i));
+    invalidate();
+  }
+  void trimMemory(){trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE);}
+  void trimMemory(int level){
+    library.releaseReaderDetails();
+    if(level==android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ||level<android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)return;
+    boolean critical=level==android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ||level>=android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE;
+    boolean moderate=level>=android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE;
+    synchronized(cacheLock){
+      if(critical){
+        Iterator<Map.Entry<String,Raster>> it=cache.entrySet().iterator();
+        while(it.hasNext()){
+          Map.Entry<String,Raster> e=it.next();
+          if(!pinned.contains(e.getKey())){
+            notifyEviction(e.getKey());
+            bytes-=e.getValue().bitmap.getAllocationByteCount();
+            it.remove();
+          }
+        }
+      }else{
+        long target=moderate?0:budget/2;
+        Iterator<Map.Entry<String,Raster>> it=cache.entrySet().iterator();
+        while((moderate||bytes>target)&&it.hasNext()){
+          Map.Entry<String,Raster> e=it.next();
+          String url=e.getKey();
+          if(pinned.contains(url)||adjacentUrls.contains(url))continue;
+          notifyEviction(url);
+          bytes-=e.getValue().bitmap.getAllocationByteCount();
+          it.remove();
+        }
+      }
+      tiles.clear();tileBytes=0;
+    }
+    tilePresentations.clear();completeTilePlans.clear();restoreTilePlans.clear();plannedDetails.clear();adjusted.clear();adjustedBytes=0;
+  }
   JSONObject stats()throws JSONException{synchronized(cacheLock){return new JSONObject().put("active",active).put("movingRetainedFrames",movingRetainedFrames).put("deviceBudget",deviceBudget).put("decodeConcurrency",bodyDecodes.concurrency()).put("drawnFrames",drawnFrames).put("emptyFrames",emptyFrames).put("retainedFrames",retainedFrames).put("bitmapDecodes",bitmapDecodes).put("bitmapHits",bitmapHits).put("nativeBitmapDecodes",nativeBitmapDecodes).put("nativeTileDecodes",nativeTileDecodes).put("tileDecodes",tileDecodes).put("decodeMs",decodeMs).put("readMs",readMs).put("bitmapBytes",bytes).put("tileBytes",tileBytes).put("displayRasterBytes",displayBytes).put("displayRasterBuilds",displayBuilds).put("displayRasterHits",displayHits).put("displayRasterBuildMs",displayBuildMs).put("tileFilterBuilds",tileFilterBuilds).put("budget",budget).put("visiblePages",current==null?0:current.slots.size()).put("previewHits",previewHits).put("sharedPreviewDraws",sharedPreviewDraws).put("rasterDiskHits",rasterDiskHits).put("rasterSourceSkips",rasterSourceSkips).put("refinements",refinements).put("refinementFailures",refinementFailures).put("refinementCancellations",refinementCancellations).put("previewRestores",previewRestores).put("previewSlots",previews.size()).put("previewRasterUrls",new JSONArray(previewRasterUrls)).put("tileBudget",tileBudget()).put("cancelledLoads",cancelledLoads).put("retiredBytes",retiredBytes).put("coalescedFrames",coalescedFrames).put("retainedLoads",retainedLoads).put("clearPrefetches",clearPrefetches).put("rasterWriteCount",rasterWriteCount).put("deferredRasterWrites",deferredRasterWrites).put("pendingRasterWrites",pendingWrites.size());}}
-  void close(){resetSwipe();synchronized(cacheLock){stopped=true;generation++;warmGeneration++;pendingWrites.clear();workingKeys.clear();pageKeys.clear();}library.setReaderPreviewSource(null);foreground.getQueue().clear();prefetch.getQueue().clear();foreground.shutdownNow();prefetch.shutdownNow();details.shutdownNow();previewWork.shutdownNow();rasterWrites.shutdownNow();current=null;pendingFrame=null;queuedGeometry=null;plannedDetails.clear();synchronized(cacheLock){cache.clear();previewCache.clear();previewRestoring.clear();previewRestoreFailed.clear();tiles.clear();bytes=0;previewBytes=0;tileBytes=0;}adjusted.clear();}
+  void close(){resetSwipe();synchronized(cacheLock){stopped=true;generation++;warmGeneration++;pendingWrites.clear();workingKeys.clear();pageKeys.clear();}library.setReaderPreviewSource(null);foreground.getQueue().clear();prefetch.getQueue().clear();foreground.shutdownNow();prefetch.shutdownNow();details.shutdownNow();previewWork.shutdownNow();textureWarm.shutdownNow();rasterWrites.shutdownNow();current=null;pendingFrame=null;queuedGeometry=null;plannedDetails.clear();synchronized(cacheLock){cache.clear();previewCache.clear();previewRestoring.clear();previewRestoreFailed.clear();tiles.clear();bytes=0;previewBytes=0;tileBytes=0;}adjusted.clear();}
 }

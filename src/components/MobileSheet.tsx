@@ -19,12 +19,13 @@ export const MOBILE_SHEET_MOTION_MS = 180;
 export function dismissMobileSheet(afterClose?: () => void): void {
   window.dispatchEvent(new CustomEvent('omi-mobile-sheet-dismiss', { detail: afterClose }));
 }
-export default function MobileSheet({ title, onClose, beforeClose, children, side = false, showClose = true, showHeading = true, showHandle = true, overlayClassName = '' }: { title: string; onClose: () => void; beforeClose?: () => boolean; children: ReactNode; side?: boolean | 'right'; showClose?: boolean; showHeading?: boolean; showHandle?: boolean; overlayClassName?: string }) {
+export default function MobileSheet({ title, onClose, onDismissStart, beforeClose, children, side = false, showClose = true, showHeading = true, showHandle = true, overlayClassName = '' }: { title: string; onClose: () => void; onDismissStart?: () => void; beforeClose?: () => boolean; children: ReactNode; side?: boolean | 'right'; showClose?: boolean; showHeading?: boolean; showHandle?: boolean; overlayClassName?: string }) {
   const panel = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   useRememberedScroll(side ? content : panel, `mobile:sheet:${side || 'bottom'}:${title}`);
   const scrim = useMobileScrim(true, 0);
   const close = useRef(onClose); close.current = onClose;
+  const dismissStart = useRef(onDismissStart); dismissStart.current = onDismissStart;
   const guard = useRef(beforeClose); guard.current = beforeClose;
   const motion = useRef<Animation | null>(null);
   const progress = useRef(0), closing = useRef(false);
@@ -54,6 +55,7 @@ export default function MobileSheet({ title, onClose, beforeClose, children, sid
     swipe.current=null;handleDrag.current=null;
     if(!to && guard.current && !guard.current())to=1;
     originTarget.current = to;
+    if (!to && !closing.current) dismissStart.current?.();
     closing.current=to===0;
     const element=panel.current,from=progress.current;
     if (!to && element?.contains(document.activeElement) && document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -65,7 +67,7 @@ export default function MobileSheet({ title, onClose, beforeClose, children, sid
       if (element) element.style.willChange = '';
       if (!to) { close.current(); afterClose?.(); }
     };
-    if (!element || matchMedia('(prefers-reduced-motion: reduce)').matches || Math.abs(to - from) < .001) return finish();
+    if (!element || typeof element.animate !== 'function' || matchMedia('(prefers-reduced-motion: reduce)').matches || Math.abs(to - from) < .001) return finish();
     element.style.willChange='transform';
     const quintic = side && velocity !== undefined;
     const duration = quintic ? pageSettleDuration(from, to, Math.max(1, element.clientWidth), velocity)

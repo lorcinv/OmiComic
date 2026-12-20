@@ -150,7 +150,7 @@ final class LaunchReveal extends FrameLayout {
     // Interception already sent CANCEL to WebView. Restart the first pointer
     // at its current position before delivering the real second pointer.
     if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && swipeSurface != null
-        && swipeSurface.draggingPanorama()) {
+        && (swipeSurface.draggingPanorama() || swipeSurface.draggingZoomPan())) {
       swipeSurface.onSwipeTouchEvent(event);
       int first = event.getActionIndex() == 0 ? 1 : 0;
       MotionEvent.PointerProperties properties = new MotionEvent.PointerProperties();

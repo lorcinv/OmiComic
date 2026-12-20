@@ -8,6 +8,7 @@ import { EPUBDocumentSource } from "./epubService";
 import { MobiBinarySource } from "./mobiBinarySource";
 import { documentFormats } from "./documentFormats";
 import { compareWindowsNatural } from "../shared/windowsNaturalSort";
+import { getFolderCoverTarget, isSameOrAncestorPath, normalizeCoverPath, subtreeCoverSignature } from "../shared/folderCovers";
 import { readThumbnailDisk, writeThumbnailDisk, clearThumbnailDiskCache, thumbnailDependencies, validThumbnailDependencies } from './thumbnailDiskCache';
 import {
   读取压缩包单张图片,
@@ -32,6 +33,7 @@ export type 缩略图资源类型 = "folder" | "image" | "archive" | "pdf" | "ep
 export interface 缩略图输入 {
   path: string;
   type: 缩略图资源类型;
+  folderCovers?: Record<string, string>;
 }
 
 export interface 缩略图结果 {
@@ -74,6 +76,19 @@ export async function clearThumbnailCache() {
   clearPagePreviewCache();
   await clearThumbnailDiskCache();
 }
+export function invalidateFolderCoverCache(folderPath: string): void {
+  const prefix = "folder-v3:";
+  for (const key of [...缩略图缓存.keys()]) {
+    if (key.startsWith(prefix) && isSameOrAncestorPath(key.slice(prefix.length), folderPath)) {
+      缩略图缓存.delete(key);
+    }
+  }
+  for (const key of [...进行中缩略图.keys()]) {
+    if (key.startsWith(prefix) && isSameOrAncestorPath(key.slice(prefix.length), folderPath)) {
+      进行中缩略图.delete(key);
+    }
+  }
+}
 
 function 写入缩略图缓存(key: string, value: 缩略图缓存项): void {
   if (缩略图缓存.has(key)) 缩略图缓存.delete(key);
@@ -94,10 +109,15 @@ async function 使用缩略图缓存(
   key: string,
   路径: string,
   loader: () => Promise<缩略图结果>,
+  extraSignature = "",
 ): Promise<缩略图结果> {
+  const 构造签名 = async () => {
+    const base = await 获取路径签名(路径);
+    return extraSignature ? `${base}|${extraSignature}` : base;
+  };
   let signature: string;
   try {
-    signature = await 获取路径签名(路径);
+    signature = await 构造签名();
   } catch {
     return loader();
   }
@@ -122,7 +142,7 @@ async function 使用缩略图缓存(
     const result = await task;
     // A transient read failure must not become a permanent empty cover. Also avoid
     // caching a cover under the wrong version if the archive changed during a read.
-    if (result.url && generation === thumbnailGeneration && await 获取路径签名(路径).catch(() => "") === signature) {
+    if (result.url && generation === thumbnailGeneration && await 构造签名().catch(() => "") === signature) {
       写入缩略图缓存(key, { signature, result });
       if (!fromDisk) void writeThumbnailDisk(key, signature, result);
     }
@@ -487,9 +507,18 @@ async function 记录封面来源(result: 缩略图结果, paths: string[]): Pro
   thumbnailDependencies.set(result, await Promise.all([...new Set(paths)].map(async path => ({ path, signature: await 获取路径签名(path).catch(() => '') }))));
   return result;
 }
-export async function 获取文件夹封面缩略图(文件夹路径: string, budget = { remaining: 32, deadline: Date.now() + 5000 }, depth = 0): Promise<缩略图结果> {
+export async function 获取文件夹封面缩略图(
+  文件夹路径: string,
+  budget = { remaining: 32, deadline: Date.now() + 5000 },
+  depth = 0,
+  folderCovers?: Record<string, string>,
+  visited = new Set<string>(),
+): Promise<缩略图结果> {
   try {
     if (depth > 6 || budget.remaining-- <= 0 || Date.now() > budget.deadline) return { url: null, retryable: true };
+    const visitedKey = normalizeCoverPath(文件夹路径);
+    if (visited.has(visitedKey)) return { url: null };
+    visited.add(visitedKey);
     const 目录项 = await 文件系统.readdir(文件夹路径, { withFileTypes: true });
     const 子目录数 = 目录项.filter(item => item.isDirectory() && !item.isSymbolicLink()).length;
     const 独立漫画数 = 目录项.filter(item => item.isFile() && (是支持的压缩包(item.name) || documentFormats.has(path.extname(item.name).slice(1).toLowerCase()))).length;
@@ -498,6 +527,34 @@ export async function 获取文件夹封面缩略图(文件夹路径: string, bu
       unsupported: 目录项.filter(item => item.isFile()).length - 独立漫画数 - 图片数 };
     // Image pages belong to one comic, not separate books in a collection.
     const itemCount = 子目录数 > 0 || 独立漫画数 > 1 ? 子目录数 + 独立漫画数 : undefined;
+    const customTarget = getFolderCoverTarget(folderCovers, 文件夹路径);
+    if (customTarget) {
+      const normalizedTarget = normalizeCoverPath(customTarget);
+      const match = 目录项.find(item => !item.isSymbolicLink() && normalizeCoverPath(path.join(文件夹路径, item.name)) === normalizedTarget);
+      if (match) {
+        const targetPath = path.join(文件夹路径, match.name);
+        let cover: 缩略图结果 | null = null;
+        if (match.isDirectory()) {
+          cover = await 获取文件夹封面缩略图(targetPath, budget, depth + 1, folderCovers, visited);
+        } else if (match.isFile() && 是支持的图片(match.name)) {
+          try {
+            cover = { url: await 读取图片为DataUrl(targetPath, match.name) };
+          } catch { cover = null; }
+        } else if (match.isFile()) {
+          const ext = path.extname(match.name).slice(1).toLowerCase();
+          if (是支持的压缩包(match.name) || documentFormats.has(ext)) {
+            budget.remaining--;
+            cover = await 获取缩略图({ path: targetPath, type: documentFormats.get(ext) ?? "archive" });
+          }
+        }
+        if (cover && (cover.url || cover.pdfPath)) {
+          return 记录封面来源(
+            { ...cover, itemCount, childFolderCount: 子目录数, folderSummary },
+            [targetPath, ...(thumbnailDependencies.get(cover) ?? []).map(entry => entry.path)],
+          );
+        }
+      }
+    }
     const 图片列表 = 目录项
       .filter((项目) => 项目.isFile() && 是支持的图片(项目.name))
       .map((项目) => ({ name: 项目.name, path: path.join(文件夹路径, 项目.name) }))
@@ -521,7 +578,7 @@ export async function 获取文件夹封面缩略图(文件夹路径: string, bu
       if (budget.remaining <= 0 || Date.now() > budget.deadline) { emptyFolder = false; break; }
       const filePath = path.join(文件夹路径, child.name);
       const cover = child.isDirectory()
-        ? await 获取文件夹封面缩略图(filePath, budget, depth + 1)
+        ? await 获取文件夹封面缩略图(filePath, budget, depth + 1, folderCovers, visited)
         : (budget.remaining--, await 获取缩略图({ path: filePath, type: documentFormats.get(path.extname(child.name).slice(1).toLowerCase()) ?? "archive" }));
       if (cover.url || cover.pdfPath) return 记录封面来源({ ...cover, itemCount, childFolderCount: 子目录数, folderSummary }, [filePath, ...(thumbnailDependencies.get(cover) ?? []).map(entry => entry.path)]);
       emptyFolder = emptyFolder && cover.emptyFolder === true;
@@ -547,7 +604,15 @@ export async function 获取压缩包封面缩略图(压缩包路径: string): P
 
 export async function 获取缩略图(输入: 缩略图输入): Promise<缩略图结果> {
   if (输入.type === "image") return 使用缩略图缓存(`image:${输入.path}`, 输入.path, () => 获取图片缩略图(输入.path));
-  if (输入.type === "folder") return 使用缩略图缓存(`folder-v3:${输入.path}`, 输入.path, () => 获取文件夹封面缩略图(输入.path));
+  if (输入.type === "folder") {
+    const coverSig = subtreeCoverSignature(输入.folderCovers, 输入.path);
+    return 使用缩略图缓存(
+      `folder-v3:${输入.path}`,
+      输入.path,
+      () => 获取文件夹封面缩略图(输入.path, undefined, 0, 输入.folderCovers),
+      coverSig,
+    );
+  }
   if (输入.type === "archive") return 使用缩略图缓存(`archive-v2:${输入.path}`, 输入.path, () => 获取压缩包封面缩略图(输入.path));
   if (输入.type === "pdf") return { url: null, pdfPath: 输入.path, sourceVersion: await 获取路径签名(输入.path) };
   if (输入.type === "epub") return 使用缩略图缓存(`epub:${输入.path}`, 输入.path, () => 读取EPUB封面(输入.path));

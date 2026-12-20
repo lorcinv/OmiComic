@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-The latest version is **1.2.23** for Windows and Android, and **1.2.22** for macOS.
+The latest version is **1.2.24** for Windows and Android, and **1.2.23** for macOS.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Setup-1.2.23-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Portable-1.2.23-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.23 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-arm64.zip) |
-| macOS · Intel (x64) | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Setup-1.2.24-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Portable-1.2.24-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.24 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-arm64.zip) |
+| macOS · Intel (x64) | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.23**　Added page rotation with lock-across-pages on Windows and Android, reading progress sorting, a 3-way reading-status filter (including outer library folders), and configurable 80%–100% completion thresholds. Added batch quick tagging on both platforms, fixed desktop selection clicks and favorites order after tag edits, and refined UI controls across desktop and Android. [Release notes](docs/releases/v1.2.23.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.24**　Added automatic blank-screen recovery, custom desktop shortcuts, detail-page favorite toggle, bookshelf button, open-folder path action, narrow-screen cover aspect fix, and sidebar/collapsed-header window drag on Windows, plus responsive DPI-aware wheel and rapid key paging, 4-lane parallel double-page pre-sampling that stays alive across forward turns, direct worker sampling for large PNGs, doubled double-page preload window, cold-burst coalescing, and a subtle 180ms loading pill. Hardened Android WebView (including Chromium 158+) startup handshakes, blocked adding collection folders directly to shelves, removed detail thumbnail scroll press flash, restricted floating button hit targets to circular icons, added open-folder actions on bookmarks and favorites plus detail-page favorite/bookshelf/open-path/back-to-top actions, and added an optional single-line title marquee setting. Both platforms gain custom folder covers, smoother panorama transitions/entry/dragging, and seamless webtoon strip alignment. [Release notes](docs/releases/v1.2.24.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

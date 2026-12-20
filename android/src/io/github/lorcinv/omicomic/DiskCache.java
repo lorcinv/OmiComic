@@ -51,6 +51,13 @@ final class DiskCache {
       retainedBytes=size;
     }catch(Exception ignored){}
   }
+  synchronized void remove(String key) {
+    try {
+      File file = new File(directory, LocalLibrary.hash(key));
+      long len = file.isFile() ? file.length() : 0;
+      if (file.delete() && retainedBytes >= 0) retainedBytes = Math.max(0, retainedBytes - len);
+    } catch (Exception ignored) {}
+  }
   synchronized void clear() {
     epoch++;
     File[] files=directory.listFiles();

@@ -6,6 +6,8 @@ import os from 'node:os';
 import { desktopPerformance, type DesktopPerformanceProfile } from '../shared/desktopPerformance';
 import type { ImageAdjustments, ReaderPreferences, PageSort, AutoReadOptions } from "../shared/readerPreferences";
 import { DEFAULT_AUTO_READ, DEFAULT_DESKTOP_PREVIEW_WIDTH, DEFAULT_MOBILE_PREVIEW_WIDTH, normalizeMobilePreviewWidth, normalizeDesktopPreviewWidth, normalizePanoramaPageStep, normalizeAutoRead, normalizeGlobalAutoRead, normalizeAdjustments, normalizeReaderPreferences, normalizePageSort, sortReaderPages, pageIdentity, resolvePageIndex, bookmarkMatches, type IdentifiedPage } from "../shared/readerPreferences";
+import { normalizeDesktopShortcuts, type DesktopShortcutOverrides } from "../shared/desktopShortcuts";
+import { normalizeFolderCovers, setFolderCoverEntry } from "../shared/folderCovers";
 import { app } from "electron";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { promises as 文件系统 } from "node:fs";
@@ -60,6 +62,8 @@ export interface AppSettings {
   mobileReaderPreviews?: boolean;
   mobilePreviewWidth?: number;
   mobileHidePreviewOnRailClick?: boolean;
+  mobileTitleMarquee?: boolean;
+  desktopShortcuts?: DesktopShortcutOverrides;
   readerAutoRead?: AutoReadOptions;
   showHomePage?: boolean;
   startupPage?: StartupPage;
@@ -252,6 +256,7 @@ export interface OmiComicAppData {
     roots: LibraryRoot[];
     lastActiveRootPath?: string;
     lastCurrentPath?: string;
+    folderCovers?: Record<string, string>;
   };
   settings: AppSettings;
   readingProgress: Record<string, ReadingProgress>;
@@ -297,6 +302,8 @@ const 默认设置: AppSettings = {
   mobileReaderPreviews: true,
   mobilePreviewWidth: DEFAULT_MOBILE_PREVIEW_WIDTH,
   mobileHidePreviewOnRailClick: false,
+  mobileTitleMarquee: false,
+  desktopShortcuts: {},
   readerAutoRead: { ...DEFAULT_AUTO_READ },
   showHomePage: true,
   colorTheme: "mist",
@@ -525,6 +532,8 @@ function 修正设置(输入: unknown): AppSettings {
     mobileReaderPreviews: 设置.mobileReaderPreviews !== false,
     mobilePreviewWidth: normalizeMobilePreviewWidth(设置.mobilePreviewWidth),
     mobileHidePreviewOnRailClick: 设置.mobileHidePreviewOnRailClick === true,
+    mobileTitleMarquee: 设置.mobileTitleMarquee === true,
+    desktopShortcuts: normalizeDesktopShortcuts(设置.desktopShortcuts),
     readerVolumePanoramaPages: normalizePanoramaPageStep(设置.readerVolumePanoramaPages),
     desktopPerformanceProfile,
     desktopPerformanceRevision: 2,
@@ -1111,6 +1120,7 @@ function 修正应用数据(输入: unknown): OmiComicAppData {
       roots: 修正根目录列表(library.roots),
       lastActiveRootPath: 读取字符串(library.lastActiveRootPath),
       lastCurrentPath: 读取字符串(library.lastCurrentPath),
+      folderCovers: normalizeFolderCovers(library.folderCovers),
     },
     settings,
     readingProgress: 进度表,
@@ -1382,6 +1392,14 @@ export async function 移除根目录(根路径: string): Promise<OmiComicAppDat
           updatedAt: Date.now(),
         };
   });
+  if (数据.library.folderCovers) {
+    const kept: Record<string, string> = {};
+    for (const [folder, target] of Object.entries(数据.library.folderCovers)) {
+      const removed = 路径属于根目录(folder, 根路径) && !数据.library.roots.some((root) => 路径属于根目录(folder, root.path));
+      if (!removed) kept[folder] = target;
+    }
+    数据.library.folderCovers = normalizeFolderCovers(kept);
+  }
   数据.tagOrder = 合并标签顺序(数据.tagOrder, {
     favorites: 数据.favorites,
     bookmarks: 数据.bookmarks,
@@ -1410,18 +1428,105 @@ export async function 更新资源库状态(状态: {
   await 保存应用数据(数据);
 }
 
+export async function 获取目录封面表(): Promise<Record<string, string>> {
+  const 数据 = await 读取应用数据();
+  return normalizeFolderCovers(数据.library.folderCovers);
+}
+
+export async function 设置目录封面(folderPath: string, targetPath: string | null): Promise<Record<string, string>> {
+  if (!正在数据变更事务中()) return 排队执行数据变更(() => 设置目录封面(folderPath, targetPath));
+  const 数据 = await 读取应用数据();
+  数据.library.folderCovers = setFolderCoverEntry(数据.library.folderCovers, folderPath, targetPath);
+  await 保存应用数据(数据);
+  return { ...数据.library.folderCovers };
+}
+
 export async function 获取阅读进度(resourceKey: string): Promise<ReadingProgress | null> {
   const 数据 = await 读取应用数据();
   return 数据.readingProgress[resourceKey] ?? null;
 }
 
-export async function 保存阅读进度(进度: ReadingProgress): Promise<ReadingProgress> {
-  if (!正在数据变更事务中()) return 排队执行数据变更(() => 保存阅读进度(进度));
+export async function 保存阅读进度(
+  进度输入: ReadingProgress & { preservePageProgress?: boolean },
+): Promise<ReadingProgress> {
+  if (!正在数据变更事务中()) return 排队执行数据变更(() => 保存阅读进度(进度输入));
+  const { preservePageProgress, ...进度 } = 进度输入;
   const 数据 = await 读取应用数据();
   const 已有进度 = 数据.readingProgress[进度.resourceKey];
   const totalPages = Math.max(1, Math.floor(进度.totalPages));
-  const currentPageIndex = Math.min(Math.max(0, Math.floor(进度.currentPageIndex)), totalPages - 1);
   const updatedAt = Date.now();
+  if (preservePageProgress) {
+    数据.removedRecentResourceKeys = 数据.removedRecentResourceKeys.filter(
+      (resourceKey) => resourceKey !== 进度.resourceKey,
+    );
+    if (已有进度) {
+      const currentPageIndex = Math.min(Math.max(0, Math.floor(已有进度.currentPageIndex)), totalPages - 1);
+      const 保留进度: ReadingProgress = {
+        ...已有进度,
+        sourcePath: 进度.sourcePath,
+        sourceType: 进度.sourceType,
+        title: 进度.title,
+        totalPages,
+        currentPageIndex,
+        updatedAt,
+      };
+      数据.readingProgress[保留进度.resourceKey] = 保留进度;
+      数据.temporaryOpened = 数据.temporaryOpened.map((项目) => (
+        项目.resourceKey === 保留进度.resourceKey
+          ? { ...项目, currentPageIndex, totalPages, updatedAt }
+          : 项目
+      ));
+      数据.recentOpened = [
+        {
+          resourceKey: 保留进度.resourceKey,
+          sourcePath: 保留进度.sourcePath,
+          sourceType: 保留进度.sourceType,
+          title: 保留进度.title,
+          currentPageIndex,
+          totalPages,
+          updatedAt,
+        },
+        ...数据.recentOpened.filter((项目) => 项目.resourceKey !== 保留进度.resourceKey),
+      ].slice(0, 数据.settings.recentOpenedLimit);
+      await 保存应用数据(数据);
+      return 保留进度;
+    }
+
+    const 已有最近 = 数据.recentOpened.find((项目) => 项目.resourceKey === 进度.resourceKey)
+      ?? 数据.temporaryOpened.find((项目) => 项目.resourceKey === 进度.resourceKey);
+    const recentIndex = 已有最近
+      ? Math.min(Math.max(0, Math.floor(已有最近.currentPageIndex)), totalPages - 1)
+      : 0;
+    const 最近项: RecentOpenedItem = {
+      resourceKey: 进度.resourceKey,
+      sourcePath: 进度.sourcePath,
+      sourceType: 进度.sourceType,
+      title: 进度.title,
+      currentPageIndex: recentIndex,
+      totalPages,
+      updatedAt,
+    };
+    数据.temporaryOpened = 数据.temporaryOpened.map((项目) => (
+      项目.resourceKey === 最近项.resourceKey ? 最近项 : 项目
+    ));
+    数据.recentOpened = [
+      最近项,
+      ...数据.recentOpened.filter((项目) => 项目.resourceKey !== 最近项.resourceKey),
+    ].slice(0, 数据.settings.recentOpenedLimit);
+    await 保存应用数据(数据);
+    return {
+      ...进度,
+      currentPageIndex: recentIndex,
+      totalPages,
+      percent: 0,
+      completed: false,
+      hasStartedReading: false,
+      firstReadAt: updatedAt,
+      updatedAt,
+    };
+  }
+
+  const currentPageIndex = Math.min(Math.max(0, Math.floor(进度.currentPageIndex)), totalPages - 1);
   const readerViewState = 进度.readerViewState === undefined
     ? 已有进度?.readerViewState
     : 修正阅读视图状态(进度.readerViewState) ?? 已有进度?.readerViewState;

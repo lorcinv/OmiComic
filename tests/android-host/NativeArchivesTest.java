@@ -1,18 +1,22 @@
 package io.github.lorcinv.omicomic;
 
 import java.io.*;
+import java.lang.reflect.*;
 import java.nio.*;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.util.*;
 import java.util.zip.*;
 import android.os.ParcelFileDescriptor;
+import android.net.Uri;
 import android.system.Os;
+import org.json.JSONObject;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.*;
 import org.robolectric.shadows.ShadowParcelFileDescriptor;
 import static org.junit.Assert.*;
@@ -23,6 +27,18 @@ public class NativeArchivesTest {
   @Rule public TemporaryFolder temp=new TemporaryFolder();
   private static File book;
   private static long bytesRead;
+  private static Object field(Object target,String name)throws Exception{
+    Field f=target.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(target);
+  }
+  private String grant(LocalLibrary library)throws Exception{
+    Uri uri=Uri.fromFile(book);
+    String path=library.addGrant(uri,false);
+    // Keep the original file URI: Android's URI text round-trip interprets
+    // Windows backslashes as escapes. Real SAF document URIs do not have them.
+    Method stat=LocalLibrary.class.getDeclaredMethod("stat",Uri.class,String.class);stat.setAccessible(true);
+    ((Map)field(library,"entries")).put(path,stat.invoke(library,uri,path));
+    return path;
+  }
 
   // Robolectric's default dup copies the entire file. Reopen it read-only
   // instead, keeping the real SeekableSource range checks and slice offsets.
@@ -125,6 +141,82 @@ public class NativeArchivesTest {
       }
     }
   }
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  public void archivePngAndWebpProbeHandOffOneReadAndPreserveAnimationMetadata()throws Exception{
+    book=temp.newFile("images.zip");bytesRead=0;
+    String[] names={"static.png","static.webp","animated.png","animated.webp","metadata.png"};
+    try(ZipOutputStream zip=new ZipOutputStream(new FileOutputStream(book))){
+      for(String name:names){zip.putNextEntry(new ZipEntry(name));zip.write(Files.readAllBytes(Paths.get("../fixtures/animations",name)));zip.closeEntry();}
+    }
+    LocalLibrary library=new LocalLibrary(RuntimeEnvironment.getApplication());
+    try{
+      NativeArchives archives=(NativeArchives)field(library,"nativeArchives");
+      archives.setCaching(false); // A second extraction cannot hide in the page cache.
+      String path=grant(library);
+      for(String name:names){
+        String url=library.registerReaderPage(new JSONObject().put("sourcePath",path).put("archiveInnerPath",name));
+        long before=(long)field(archives,"pageDecodes");
+        ImageAnimation.Info info=library.readerAnimation(url);
+        assertEquals(name,!name.startsWith("static"),info!=null);
+        if(info==null){
+          byte[] data=library.readerImage(url);
+          assertArrayEquals(Files.readAllBytes(Paths.get("../fixtures/animations",name)),data);
+          assertFalse(ImageAnimation.animated(data));
+        }
+        assertEquals(name+" must extract exactly once",before+1,(long)field(archives,"pageDecodes"));
+      }
+    }finally{library.close();}
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  public void folderRasterSkipsOnlyItsRedundantProbeAndMetadataStillDetectsAnimation()throws Exception{
+    for(String name:new String[]{"animated.png","animated.webp"}){
+      book=temp.newFile(name);bytesRead=0;
+      Files.write(book.toPath(),Files.readAllBytes(Paths.get("../fixtures/animations",name)));
+      LocalLibrary library=new LocalLibrary(RuntimeEnvironment.getApplication());
+      try{
+        String path=grant(library);
+        String url=library.registerReaderPage(new JSONObject().put("sourcePath",path));
+        assertNull(library.readerAnimation(url,true));
+        assertNotNull("page metadata must retain animation detection",library.readerAnimation(url));
+        assertTrue(ImageAnimation.animated(library.readerImage(url)));
+      }finally{library.close();}
+    }
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  public void panoramaHeadersSkipUncachedRarAndSevenZipButReadCachesAndZip()throws Exception{
+    byte[] png=Files.readAllBytes(Paths.get("../fixtures/animations/static.png"));
+    for(String archive:new String[]{"RAR4.rar","RAR5.cbr","Seven.7z","Solid.cb7","headers.zip"}){
+      book=temp.newFile(archive);bytesRead=0;
+      boolean zip=archive.endsWith(".zip");
+      Files.write(book.toPath(),zip?stored("1.png",png):Files.readAllBytes(Paths.get("../fixtures/android-archives",archive)));
+      LocalLibrary library=new LocalLibrary(RuntimeEnvironment.getApplication());
+      try{
+        String path=grant(library);
+        String url=library.registerReaderPage(new JSONObject().put("sourcePath",path).put("archiveInnerPath","1.png"));
+        NativeArchives archives=(NativeArchives)field(library,"nativeArchives");
+        LocalLibrary.JpegHeader header=library.panoramaHeader(url);
+        if(zip){
+          assertNotNull("ZIP still probes a cold header",header);
+          assertTrue(header.width>0&&header.height>0);
+        }else{
+          assertNull("sequential archive must not call LibArchive",header);
+          String jpg=library.registerReaderPage(new JSONObject().put("sourcePath",path).put("archiveInnerPath","2.jpg"));
+          assertNull("JPEG fast path must obey the same guard",library.panoramaHeader(jpg));
+          Object item=((Map)field(library,"media")).get(Uri.parse(url).getLastPathSegment());
+          String key=field(item,"identity")+"\n1.png";
+          ((Map)field(archives,"pages")).put(key,png);
+          assertNotNull("resident body should still supply its header",library.panoramaHeader(url));
+          ((Map)field(archives,"pages")).clear();
+          ((DiskCache)field(archives,"pageDisk")).put(key,png);
+          assertNotNull("disk body should still supply its header",library.panoramaHeader(url));
+        }
+        assertEquals("optional header must not decode an archive body",0L,(long)field(archives,"pageDecodes"));
+      }finally{library.close();}
+    }
+  }
+
   @Test public void exactChunksAndEmptyEntry()throws Exception{
     byte[] source=new byte[2*65536+19];
     new Random(42).nextBytes(source);

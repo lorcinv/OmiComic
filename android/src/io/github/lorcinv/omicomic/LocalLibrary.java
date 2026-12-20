@@ -79,6 +79,9 @@ final class LocalLibrary {
       }
     }
     ImageAnimation.Info inspectJpeg(List<String> key,Callable<byte[]> load)throws Exception{
+      return inspectImage(key,load);
+    }
+    ImageAnimation.Info inspectImage(List<String> key,Callable<byte[]> load)throws Exception{
       byte[] bytes=read(key,load);
       // The extension is a hint only. Inspect the actual container, including
       // mislabeled GIF/APNG/WebP, before passing any bitmap to the surface.
@@ -135,6 +138,7 @@ final class LocalLibrary {
   private volatile boolean catalogPaused;
   private volatile long foregroundUntil;
   private final java.util.concurrent.atomic.AtomicInteger foregroundTasks=new java.util.concurrent.atomic.AtomicInteger();
+  private final java.util.concurrent.atomic.AtomicInteger navigationTasks=new java.util.concurrent.atomic.AtomicInteger();
   private volatile android.os.CancellationSignal catalogQuery;
   void pauseCatalog(boolean paused){catalogPaused=paused;if(paused){android.os.CancellationSignal query=catalogQuery;if(query!=null)query.cancel();}}
   private void foregroundActivity(){foregroundUntil=System.currentTimeMillis()+220;android.os.CancellationSignal query=catalogQuery;if(query!=null)query.cancel();}
@@ -144,19 +148,20 @@ final class LocalLibrary {
   private static final long MAX_FILE=1024L*1024*1024,MAX_IMAGE=64L*1024*1024;
   private static final int COVER_MIN_EDGE=480, COVER_MAX_EDGE=600, COVER_JPEG_QUALITY=82;
   private static final int PREVIEW_MAX_EDGE=480, PREVIEW_JPEG_QUALITY=82;
-  private final java.util.concurrent.Semaphore filmstripPreviewPermits=new java.util.concurrent.Semaphore(2,true);
+  private final java.util.concurrent.Semaphore filmstripPreviewPermits=new java.util.concurrent.Semaphore(3,true);
   private static String previewCacheKey(String key,boolean cover){return cover?key:key+":p2";}
   private static final String[] COLUMNS={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED};
   private static final class Entry {String name,path,mime;Uri uri;long size,modified,cachedAt;boolean directory;}
   private static final class Media {Doc pdfDoc;int pdfPage;String fitAxis;File encodedFile;String encodedKey,bodyUrl;android.graphics.Rect region;int targetWidth;String path,inner,identity;boolean preview,cover;List<String> archiveCover;Media(String p,String i,boolean t,String id){path=p;inner=i;preview=t;identity=id;}}
   private static final class Doc {String path;SeekableSource source;ZipArchive epubZip;PdfRenderer pdf;PdfRenderer.Page detailPage;int detailPageIndex=-1;long detailPageUse;int pdfPageCount;final Map<Integer,int[]> pdfSizes=new java.util.concurrent.ConcurrentHashMap<>();boolean closed;File imageDirectory;List<String> chapters=new ArrayList<>();final Map<String,String> epubNavigation=new LinkedHashMap<>();}
+  private static final class ScanStep { final Entry entry; final boolean skipCustom; ScanStep(Entry entry, boolean skipCustom){this.entry=entry;this.skipCustom=skipCustom;} }
   private static final class CoverScan {
-    final Deque<Entry> remaining=new ArrayDeque<>();
+    final Deque<ScanStep> remaining=new ArrayDeque<>();
     final Set<String> visited=new HashSet<>();
-    final String version;final long started=System.currentTimeMillis();Integer count;long byteSize;boolean failed;
+    final String version;final JSONObject customCovers;final long started=System.currentTimeMillis();Integer count;long byteSize;boolean failed;
     Entry candidateFolder;
     String selection;
-    CoverScan(Entry root,String version){remaining.add(root);this.version=version;}
+    CoverScan(Entry root,String version,JSONObject customCovers){remaining.add(new ScanStep(root,false));this.version=version;this.customCovers=customCovers;}
   }
 
   LocalLibrary(Context context){
@@ -694,10 +699,25 @@ final class LocalLibrary {
     fileAccess.readLock().lock();try{if(closed)throw new IOException("文件服务已关闭。");return imageBytes(item);}finally{fileAccess.readLock().unlock();}
   }
   ImageAnimation.Info readerAnimation(String url)throws Exception{
+    return readerAnimation(url,false);
+  }
+  ImageAnimation.Info readerAnimation(String url,boolean bodyFollows)throws Exception{
     awaitReaderCleanup();Uri uri=Uri.parse(url);
     if(!MainActivity.isApp(uri)||!uri.getPath().startsWith("/media/"))throw new SecurityException("Invalid image URL");
     Media item;synchronized(media){item=media.get(uri.getLastPathSegment());}if(item==null||item.preview)throw new FileNotFoundException();
-    fileAccess.readLock().lock();try{if(closed)throw new IOException("文件服务已关闭。");return animationInfo(item);}finally{fileAccess.readLock().unlock();}
+    fileAccess.readLock().lock();try{
+      if(closed)throw new IOException("文件服务已关闭。");
+      // Only the raster caller immediately inspects the complete body bytes.
+      // pageImage must still return animation metadata to the web renderer.
+      if(bodyFollows&&item.inner==null&&item.encodedFile==null&&item.pdfDoc==null&&item.region==null){
+        String name=item.path.toLowerCase(Locale.ROOT);
+        if(name.endsWith(".png")||name.endsWith(".webp")){
+          Entry entry=resolve(item.path);
+          if(!entry.directory&&entry.size>0&&entry.size<=MAX_IMAGE)return null;
+        }
+      }
+      return animationInfo(item);
+    }finally{fileAccess.readLock().unlock();}
   }
   static final class JpegHeader {
     final int width,height;
@@ -780,7 +800,47 @@ final class LocalLibrary {
   }
   JpegHeader panoramaHeader(String url){
     Media item;synchronized(media){item=media.get(Uri.parse(url).getLastPathSegment());}
-    return pageHeader(item,false);
+    if(item==null||item.cover||item.pdfDoc!=null||item.region!=null)return null;
+    String name=(item.inner!=null?item.inner:item.path);
+    if(name==null||!name.toLowerCase(Locale.ROOT).matches(".*\\.(jpe?g|png|webp|bmp|avif)"))return null;
+    fileAccess.readLock().lock();
+    try{
+      if(closed)return null;
+      try(ImageInput input=panoramaHeaderStream(item)){
+        if(input==null)return null;
+        if(item.inner!=null&&name.toLowerCase(Locale.ROOT).matches(".*[.]jpe?g"))return jpegHeader(input,false);
+        byte[] header=new byte[64*1024];
+        int length=0;
+        while(length<header.length){
+          int count=input.read(header,length,header.length-length);
+          if(count<=0)break;
+          length+=count;
+        }
+        if(length<=0)return null;
+        BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;
+        BitmapFactory.decodeByteArray(header,0,length,size);
+        int w=size.outWidth,h=size.outHeight;
+        if(w<=0||h<=0||(long)w*h>100000000L)return null;
+        if(length>=4&&header[0]==(byte)255&&header[1]==(byte)216){
+          int orientation=1;
+          try{orientation=new android.media.ExifInterface(new ByteArrayInputStream(header,0,length)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);}catch(IOException ignored){}
+          if(orientation>=5&&orientation<=8){int tmp=w;w=h;h=tmp;}
+        }
+        return new JpegHeader(w,h,null);
+      }
+    }catch(Exception unavailable){return null;}
+    finally{fileAccess.readLock().unlock();}
+  }
+  private ImageInput panoramaHeaderStream(Media item)throws Exception{
+    if(item.inner==null||item.encodedFile!=null||item.archiveCover!=null)return imageStream(item);
+    Entry entry=resolve(item.path);
+    if(!identity(entry).equals(item.identity))throw new IOException("文件已改变，请刷新目录。");
+    SeekableSource source=source(entry,!item.preview);
+    try{
+      ImageInput input=(item.preview?previewArchives:nativeArchives).headerStream(source,item.identity,item.inner,ImageInput.MAX_ANIMATION);
+      if(input!=null)return input.own(source);
+      source.close();return null;
+    }catch(Exception error){source.close();throw error;}
   }
   private ImageInput imageStream(Media m)throws Exception{
     if(m.encodedFile!=null)return new ImageInput(new FileInputStream(m.encodedFile),m.encodedFile.length(),ImageInput.MAX_ANIMATION,null);
@@ -806,8 +866,8 @@ final class LocalLibrary {
       Entry entry=resolve(m.path);
       List<String> key=archiveKey(m,entry);
       return archivePages.probe(key,()->{
-        if(name.endsWith(".jpg")||name.endsWith(".jpeg")){
-          try{return archivePages.inspectJpeg(key,()->readArchiveEntry(m,entry));}
+        if(name.endsWith(".jpg")||name.endsWith(".jpeg")||name.endsWith(".png")||name.endsWith(".webp")){
+          try{return archivePages.inspectImage(key,()->readArchiveEntry(m,entry));}
           catch(IOException tooLargeOrInvalid){
             // The bounded body reader accepts up to 64 MiB. A renamed
             // animation can still be streamed up to the animation limit.
@@ -1080,7 +1140,8 @@ final class LocalLibrary {
     synchronized(coverLock){
       // Folder hints remain valid across process restarts, including providers
       // without folder timestamps. The referenced cover is validated below.
-      String version="folder-cover-v2\n"+directoryVersion(root);
+      String coverSig=input.optString("folderCoversSig","");
+      String version="folder-cover-v3\n"+directoryVersion(root)+"\n"+coverSig;
       byte[] saved=folderCovers.get(root.path);
       if(saved!=null)try{
         JSONObject hint=new JSONObject(new String(saved,StandardCharsets.UTF_8));
@@ -1094,10 +1155,11 @@ final class LocalLibrary {
       }catch(Exception stale){ /* A moved or deleted cover falls back to a new search. */ }
       CoverScan scan=coverScans.get(root.path);
       if(scan==null||!scan.version.equals(version)||System.currentTimeMillis()-scan.started>60000){
-        scan=new CoverScan(root,version);coverScans.put(root.path,scan);
+        scan=new CoverScan(root,version,input.optJSONObject("folderCovers"));coverScans.put(root.path,scan);
         while(coverScans.size()>64)coverScans.remove(coverScans.keySet().iterator().next());
       }
       if(scan.candidateFolder!=null){
+        if(navigationTasks.get()>0)return new JSONObject().put("url",JSONObject.NULL).put("itemCount",scan.count).put("pending",true);
         Entry folder=scan.candidateFolder;
         try{
           JSONObject cover=selectFolderCover(root,scan,folder,children(folder.uri,folder.path),input);
@@ -1110,21 +1172,52 @@ final class LocalLibrary {
       // repeating the first folders after the time budget expires.
       long deadline=android.os.SystemClock.uptimeMillis()+60;int steps=0;
       while(!scan.remaining.isEmpty()&&scan.visited.size()<8192&&steps++<8){
+        if(navigationTasks.get()>0)break;
         if(Thread.currentThread().isInterrupted())throw new IOException("封面加载已取消。");
-        Entry next=scan.remaining.removeFirst();
-        if(!scan.visited.add(next.uri.toString()))continue;
+        ScanStep step=scan.remaining.removeFirst();
+        Entry next=step.entry;
+        String visitKey=(step.skipCustom?"fb:":"go:")+next.uri.toString();
+        if(!scan.visited.add(visitKey))continue;
         folderCoverSteps++;
         try{
           List<Entry> children=children(next.uri,next.path);
-          if(next.path.equals(root.path)){
+          if(next.path.equals(root.path)&&!step.skipCustom){
             int folders=0,books=0;
             for(Entry child:children){if(child.directory)folders++;else if(Arrays.asList("archive","pdf","epub","mobi").contains(type(child)))books++;}
             scan.count=folders>0||books>1?folders+books:null;
             if(scan.count==null)for(Entry child:children)if(!child.directory&&!type(child).equals("unknown"))scan.byteSize+=child.size;
           }
+          if(!step.skipCustom&&scan.customCovers!=null){
+            String customPath=scan.customCovers.optString(next.path,"");
+            if(!customPath.isEmpty()){
+              Entry customTarget=null;
+              for(Entry child:children)if(child.path.equals(customPath)){customTarget=child;break;}
+              if(customTarget!=null){
+                if(!customTarget.directory&&!type(customTarget).equals("unknown")){
+                  try{
+                    JSONObject result=coverResult(customTarget,scan.count).put("byteSize",scan.byteSize);
+                    JSONObject hint=new JSONObject().put("version",scan.version).put("path",customTarget.path).put("uri",customTarget.uri.toString())
+                        .put("count",scan.count).put("byteSize",scan.byteSize);
+                    folderCovers.put(root.path,hint.toString().getBytes(StandardCharsets.UTF_8));
+                    coverScans.remove(root.path);
+                    return result;
+                  }catch(Exception unreadable){/* Fall through to default cover selection. */}
+                }else if(customTarget.directory){
+                  scan.remaining.addFirst(new ScanStep(next,true));
+                  scan.remaining.addFirst(new ScanStep(customTarget,false));
+                  continue;
+                }
+              }
+            }
+          }
           JSONObject cover=selectFolderCover(root,scan,next,children,input);
           if(cover!=null)return cover;
-          for(int i=children.size()-1;i>=0;i--)if(children.get(i).directory&&scan.remaining.size()<32000)scan.remaining.addFirst(children.get(i));
+          for(int i=children.size()-1;i>=0;i--){
+            Entry child=children.get(i);
+            if(child.directory&&!scan.visited.contains("go:"+child.uri.toString())&&scan.remaining.size()<32000){
+              scan.remaining.addFirst(new ScanStep(child,false));
+            }
+          }
         }catch(SecurityException revoked){throw revoked;}
         catch(Exception unavailable){scan.failed=true;}
         if(android.os.SystemClock.uptimeMillis()>=deadline)break;
@@ -1225,6 +1318,18 @@ final class LocalLibrary {
     }
     try(SeekableSource archive=source(entry,false)){
       return new JSONObject().put("entries",new JSONArray(previewArchives.coverEntries(archive,version,chain)));
+    }
+  }
+  private void invalidateFolderCovers(String path){
+    synchronized(coverLock){
+      String p=path;
+      while(p!=null&&p.startsWith("/local/")){
+        folderCovers.remove(p);
+        coverScans.remove(p);
+        int slash=p.lastIndexOf('/');
+        if(slash<=0)break;
+        p=p.substring(0,slash);
+      }
     }
   }
   private void refreshThumbnails(){
@@ -1569,15 +1674,17 @@ final class LocalLibrary {
   }
   Object call(String method,JSONObject input)throws Exception{
     if(method.equals("scanLibrary"))return scanLibrary(input);
+    boolean nav=method.equals("listDirectory")||method.equals("getResourcePages");
+    if(nav)navigationTasks.incrementAndGet();
     foregroundTasks.incrementAndGet();foregroundActivity();
-    try{return foregroundCall(method,input);}finally{foregroundTasks.decrementAndGet();foregroundActivity();}
+    try{return foregroundCall(method,input);}finally{if(nav)navigationTasks.decrementAndGet();foregroundTasks.decrementAndGet();foregroundActivity();}
   }
   private Object foregroundCall(String method,JSONObject input)throws Exception{
     if(!method.equals("loadData"))awaitReaderCleanup();
     if(method.equals("loadData")||method.equals("saveData")||method.equals("backupData")||method.equals("importDataBackup")||method.equals("restoreDataBackup")||method.equals("hasDataImportBackup")){
       synchronized(dataLock){return dispatch(method,input);}
     }
-    if(method.equals("getResourcePages")||method.equals("listDirectory")||method.equals("scanLibrary")){
+    if(method.equals("getBookmarkPagePreview")||method.equals("getResourcePages")||method.equals("listDirectory")||method.equals("scanLibrary")){
       fileAccess.readLock().lock();try{if(closed)throw new IOException("文件服务已关闭。");return dispatch(method,input);}finally{fileAccess.readLock().unlock();}
     }
     if(method.equals("getPageImage")){
@@ -1616,15 +1723,27 @@ final class LocalLibrary {
       case "getPageImage":return pageImage(input);
       case "getThumbnail":return thumbnail(input);
       case "refreshThumbnails":refreshThumbnails();return null;
+      case "invalidateFolderCovers":invalidateFolderCovers(input.getString("path"));return null;
       case "getReadablePageCount":return pageCounts.get(identity(resolve(input.getString("path"))));
       case "checkResourcePath":{String p=input.getString("path");try{Entry e=resolve(p);return new JSONObject().put("path",p).put("exists",true).put("readable",true).put("isDirectory",e.directory);}catch(Exception e){return new JSONObject().put("path",p).put("exists",false).put("readable",false).put("reason","文件不存在或目录授权已失效。");}}
       case "getBookmarkPagePreview":{
         String path=input.getString("sourcePath"),type=input.optString("sourceType"),name=input.optString("pageName","");
         String inner=input.optString("archiveInnerPath",name);
-        if(type.equals("archive")&&!inner.isEmpty())return new JSONObject().put("dataUrl",registerMedia(path,inner,true));
-        if(type.equals("folder")&&!name.isEmpty()&&!name.contains("/")&&!name.contains("\\"))return new JSONObject().put("dataUrl",registerMedia(path+"/"+name,null,true));
-        if(type.equals("image"))return new JSONObject().put("dataUrl",registerMedia(path,null,true));
-        return new JSONObject().put("dataUrl","");
+        String url;
+        if(type.equals("archive")&&!inner.isEmpty())url=registerMedia(path,inner,true);
+        else if(type.equals("folder")&&!name.isEmpty()&&!name.contains("/")&&!name.contains("\\"))url=registerMedia(path+"/"+name,null,true);
+        else if(type.equals("image"))url=registerMedia(path,null,true);
+        else return new JSONObject().put("dataUrl","");
+        if(input.optBoolean("warmOnly")){
+          String key=Uri.parse(url).getLastPathSegment();
+          Media item;
+          synchronized(media){item=media.get(key);}
+          if(item!=null&&thumbnails.get(key+":native")==null&&thumbnails.get(previewCacheKey(key,false))==null){
+            byte[] jpeg=decodedReaderPreview(item);
+            if(jpeg!=null)thumbnails.put(key+":native",jpeg);
+          }
+        }
+        return new JSONObject().put("dataUrl",url);
       }
       case "releaseReaderResource":nativeArchives.release();return null;
       case "changeLocalResource":return change(input);

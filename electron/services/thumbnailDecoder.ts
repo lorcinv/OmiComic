@@ -81,7 +81,7 @@ class DecoderLane {
     const { width, height, url } = result;
     if (result.error) this.finish(Error('Thumbnail decode failed'));
     else if (Number.isInteger(width) && Number.isInteger(height) && Math.min(width,height) > 0 &&
-        Math.max(width,height) <= 360 && typeof url === 'string' && url.startsWith('data:image/png;base64,')) {
+        Math.max(width,height) <= 360 && typeof url === 'string' && /^data:image\/(?:png|jpeg|webp);base64,/.test(url)) {
       this.finish(undefined, { width, height, url });
     } else this.finish(Error('Invalid thumbnail result'));
   }

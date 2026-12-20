@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 
-export type AppIconName = 'menu' | 'search' | 'grid' | 'list' | 'more' | 'dots' | 'close' | 'back' | 'next' | 'chevron' | 'rename' | 'info' | 'shelf' | 'delete' | 'select' | 'pin' | 'sort' | 'add' | 'move' | 'remove' | 'cover' | 'reset' | 'refresh' | 'settings' | 'library' | 'heart' | 'bookmark' | 'history' | 'open-folder' | 'shuffle' | 'temporary' | 'tag';
-const paths: Record<Exclude<AppIconName, 'more' | 'dots'>, string> = {
+export type AppIconName = 'menu' | 'search' | 'grid' | 'list' | 'more' | 'dots' | 'close' | 'back' | 'next' | 'chevron' | 'rename' | 'info' | 'shelf' | 'delete' | 'select' | 'pin' | 'sort' | 'add' | 'move' | 'remove' | 'cover' | 'reset' | 'refresh' | 'settings' | 'library' | 'heart' | 'bookmark' | 'history' | 'open-folder' | 'shuffle' | 'temporary' | 'tag' | 'back-to-top';
+const paths: Record<Exclude<AppIconName, 'more' | 'dots' | 'back-to-top'>, string> = {
   shuffle: 'M3 5h3c5 0 7 14 12 14h3m-4-4 4 4-4 3M3 19h3c2 0 4-3 6-7m3-5c1-1 2-2 3-2h3m-4-3 4 3-4 4',
   temporary: 'M3.6 6h16.8l1.2 13.2H2.4L3.6 6Zm-.6 8.4h5.4l1.8 2.4h3.6l1.8-2.4H21M8.4 3.6h7.2',
   menu: 'M4 6h16M4 12h16M4 18h16', search: 'm16 16 4 4M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0',
@@ -19,7 +19,11 @@ const paths: Record<Exclude<AppIconName, 'more' | 'dots'>, string> = {
   tag: 'M4 6a2 2 0 0 1 2-2h5.17a2 2 0 0 1 1.42.59l7.82 7.82a2 2 0 0 1 0 2.83l-5.17 5.17a2 2 0 0 1-2.83 0L4.59 12.59A2 2 0 0 1 4 11.17V6ZM8.5 8.5h.01',
 };
 export default function AppIcon({ name, style, className = "" }: { name: AppIconName; style?: CSSProperties; className?: string }) {
-  return <svg className={`mobile-svg-icon app-svg-icon ${className}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'shelf' ? 1.8 : 1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={style}>
-    {name === 'more' || name === 'dots' ? [5,12,19].map(n => <circle key={n} cx={name === 'more' ? 12 : n} cy={name === 'more' ? n : 12} r="1.5" fill="currentColor" stroke="none"/>) : <path d={paths[name]}/>}
+  return <svg className={`mobile-svg-icon app-svg-icon ${className}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={name === 'shelf' ? 1.8 : name === 'back-to-top' ? 1.85 : 1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={style}>
+    {name === 'more' || name === 'dots'
+      ? [5,12,19].map(n => <circle key={n} cx={name === 'more' ? 12 : n} cy={name === 'more' ? n : 12} r="1.5" fill="currentColor" stroke="none"/>)
+      : name === 'back-to-top'
+        ? <><circle cx="9.25" cy="5.8" r="1.85" fill="currentColor" stroke="none"/><path d="M6.5 13.3 9.25 10.5 12 13.3M16.75 9.5v5.75a3.75 3.75 0 0 1-7.5 0V10.5"/></>
+        : <path d={paths[name]}/>}
   </svg>;
 }

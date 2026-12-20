@@ -376,16 +376,23 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
     根节点.classList.add("is-home-library-transition");
     根节点.classList.toggle("is-revealing-home", 目标页面 === "首页");
     主界面转场中.current = true;
+    let 已清理 = false;
+    let 转场: ViewTransition | undefined;
+    let 超时: number | undefined;
     const 清理 = (): void => {
+      if (已清理) return;
+      已清理 = true;
+      if (超时 !== undefined) { window.clearTimeout(超时); 超时 = undefined; }
       根节点.classList.remove("is-home-library-transition");
       根节点.classList.remove("is-revealing-home");
       for (const 名称 of ["--page-origin-x", "--page-origin-y", "--page-reveal-max"]) 根节点.style.removeProperty(名称);
       主界面转场中.current = false;
     };
     try {
-      const 转场 = document.startViewTransition(() => {
+      转场 = document.startViewTransition(() => {
         if (navigationRequest === 阅读打开请求.current && 应用已挂载.current) flushSync(() => 设置当前页面(目标页面));
       });
+      超时 = window.setTimeout(() => { 转场?.skipTransition?.(); 清理(); }, 2500);
       void 转场.finished.then(清理, 清理);
     } catch {
       清理();
@@ -487,7 +494,9 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
       if (nativeTransition) {
         cancelReaderOpening(资源.sourcePath);
         设置手机阅读转场中(false);
-        if (!nativeRevealed) { 设置阅读器准备中(false); 设置阅读资源(null); }
+        if (!nativeRevealed) {
+          flushSync(() => { 设置当前页面('阅读器'); 设置阅读器准备中(false); });
+        }
         return;
       }
       if (mobile) {

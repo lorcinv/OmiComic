@@ -1,4 +1,5 @@
 import type { ReaderPreferences, PageSort, ImageAdjustments, AutoReadOptions } from "../../electron/shared/readerPreferences";
+import type { DesktopShortcutOverrides } from "../../electron/shared/desktopShortcuts";
 import type { StartupPage } from '../../electron/shared/startupPage';
 export type 页面名称 = "首页" | "资源库" | "阅读器";
 
@@ -58,6 +59,8 @@ export interface AppSettings {
   mobileLibraryLayout?: "grid" | "list";
   mobileGridColumns?: number;
   mobileListCoverSize?: number;
+  mobileTitleMarquee?: boolean;
+  desktopShortcuts?: DesktopShortcutOverrides;
   readerImageAdjustments?: ImageAdjustments;
   readerAutoRead?: AutoReadOptions;
   mobileImageAdjustments?: ImageAdjustments;
@@ -256,6 +259,7 @@ export interface OmiComicAppData {
     roots: LibraryRoot[];
     lastActiveRootPath?: string;
     lastCurrentPath?: string;
+    folderCovers?: Record<string, string>;
   };
   settings: AppSettings;
   readingProgress: Record<string, ReadingProgress>;
@@ -325,6 +329,7 @@ export interface EpubNavigation {
 export interface 阅读资源结果 {
   readerInit?: { settings: AppSettings; progress: ReadingProgress | null };
   requestedPageId?: string;
+  openedFromBookmark?: boolean;
   documentPaginated?: boolean;
   documentIndexing?: boolean;
   key: string;
@@ -471,8 +476,9 @@ export interface OmiComicApi {
     lastActiveRootPath?: string;
     lastCurrentPath?: string;
   }): Promise<操作结果<null>>;
+  setFolderCover(input: { folderPath: string; targetPath: string | null }): Promise<操作结果<Record<string, string>>>;
   getReadingProgress(resourceKey: string): Promise<操作结果<ReadingProgress | null>>;
-  saveReadingProgress(input: ReadingProgress): Promise<操作结果<ReadingProgress>>;
+  saveReadingProgress(input: ReadingProgress & { preservePageProgress?: boolean }): Promise<操作结果<ReadingProgress>>;
   getRecentOpened(): Promise<操作结果<RecentOpenedItem[]>>;
   removeRecentOpened(resourceKey: string): Promise<操作结果<null>>;
   getFavorites(): Promise<操作结果<FavoriteItem[]>>;

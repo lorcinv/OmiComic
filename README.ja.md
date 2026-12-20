@@ -19,21 +19,21 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・Android が **1.2.23**、macOS が **1.2.22** です。
+最新版は Windows・Android が **1.2.24**、macOS が **1.2.23** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Setup-1.2.23-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-Portable-1.2.23-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.23 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.22 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.22/OmiComic-1.2.22-mac-x64.zip) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Setup-1.2.24-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Portable-1.2.24-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.24 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-android.apk) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
 - **Android**：APK をインストールすると、そのまま上書き更新できます。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.23 の主な更新**　Windows・Android のビューアーにページ回転（スライダー調整・クイック角度・ページ送り時の回転固定）を追加し、既読進捗順での並び替え、3 段階の閲覧状態フィルター（外層フォルダーにも対応）、80%–100% の既読判定基準を実装しました。両端末で複数選択の一括クイックタグに対応し、デスクトップ版の選択クリックやお気に入り手動順の不具合を修正、UI の細部も整えました。 [更新内容](docs/releases/v1.2.23.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.24 の主な更新**　Windows 版に白画面・描画エラー自動復旧、カスタムショートカット設定、詳細ページのお気に入り・本棚追加・フォルダーを開く導線を追加し、狭い画面での表紙比率崩れとサイドバー／折りたたみ上部のドラッグを修正しました。あわせて単／見開きページでのホイール（DPI スケール対応）および連続キー送りの反応を改善し、見開き 4 レーン並列プリサンプリング、前方ページ送り中の維持、大容量 PNG の Worker 直接サンプリング、先読み枠倍増、高速連打時の抑制、180ms 後の軽量読み込み表示を追加しています。Android 版は Chromium 158+ 起動時の初期接続レースを解消し、コレクションフォルダーの本棚直接追加を抑止、サムネイル一覧スクロール時の押下点滅を除去、右下フローティング操作の当たり判定を丸アイコンのみに縮小、しおり／お気に入りの「パスを開く」や詳細ページの各種ボタン・先頭へ戻るボタンを追加し、長いタイトルの1行スクロール設定も加えました。両端末でカスタムフォルダー表紙、パノラマ切替・入場・ドラッグの改善、縦読み繋ぎ目ちらつきの修正にも対応しています。 [更新内容](docs/releases/v1.2.24.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

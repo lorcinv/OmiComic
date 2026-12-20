@@ -1,4 +1,6 @@
 import { primaryModifier } from '../platform';
+import { matchesShortcut, normalizeDesktopShortcuts, resolveDesktopShortcuts, type DesktopShortcutOverrides } from '../../electron/shared/desktopShortcuts';
+import DesktopShortcutSettings from '../components/DesktopShortcutSettings';
 import { parseSplitIdentity } from '../../electron/shared/splitPages';
 import { compareDirectoryNames, directoryOrder } from "../library/directoryOrder";
 import { buildFolderReadingStats, isComicRead, normalizeReadCompleteThreshold, readingProgressPercent, type ReadCompleteThreshold, type ReadStatusFilter } from '../library/readProgress';
@@ -8,6 +10,7 @@ import { FontSizeControl } from "../components/FontSizeControl";
 import HomeArtworkSettings from '../components/HomeArtworkSettings';
 import AboutOmiComic from '../components/AboutOmiComic';
 import { warmReader } from '../reader/loadReader';
+import {hasAndroidRenderer} from '../android/bridge';
 import {beginReaderOpening,cancelReaderOpening} from '../android/readerOpening';
 import type {DocumentSource} from '../reader/documentSource';
 import { uiOptions, setUiLanguage, normalizeLanguage } from '../i18n';
@@ -27,6 +30,7 @@ import { useEmptyFolders } from '../hooks/useEmptyFolders';
 import BookReaderSettings from '../components/BookReaderSettings';
 import { DEFAULT_DESKTOP_PREVIEW_WIDTH, DEFAULT_MOBILE_PREVIEW_WIDTH, FIT_MODE_OPTIONS, pageIdentity, resolvePageIndex } from '../../electron/shared/readerPreferences';
 import { getResourceThumbnail, clearResourceThumbnailCache } from "../reader/thumbnailClient";
+import { getFolderCoverTarget, isSameOrAncestorPath, normalizeCoverPath, normalizeFolderCovers } from "../../electron/shared/folderCovers";
 import ResourcePlaceholder from "../components/ResourcePlaceholder";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -114,6 +118,7 @@ import type {
   资源路径状态,
   批量删除确认设置,
   整理信息输入,
+  操作结果,
 } from "../types";
 
 interface LibraryPageProps {
@@ -152,12 +157,13 @@ type 选择视图 = Exclude<资源库视图, "bookshelf">;
 type 收藏输入 = Omit<FavoriteItem, "addedAt" | "updatedAt" | "sortIndex">;
 
 type 右侧抽屉 = "settings" | "tag-filter" | "quick-tags" | null;
-type 设置分类 = "appearance" | "library" | "progress" | "safety" | "reader-default" | "reader" | "performance" | "about";
+type 设置分类 = "appearance" | "library" | "progress" | "shortcuts" | "safety" | "reader-default" | "reader" | "performance" | "about";
 
 const 设置分类选项: Array<{ id: 设置分类; label: string; description: string }> = [
   { id: "appearance", label: "外观与主题", description: "界面配色与主题预览" },
   { id: "library", label: "资源库", description: "卡片、排序、记录与标签检索" },
   { id: "progress", label: "进度显示", description: "卡片进度条与页数信息" },
+  { id: "shortcuts", label: "快捷键", description: "自定义阅读器与资源库快捷键" },
   { id: "reader-default", label: "默认阅读", description: "新书首次打开时的阅读方式" },
   { id: "reader", label: "漫画阅读设置", description: "页面排序、自动阅读与工具栏" },
   { id: "performance", label: "性能与缓存", description: "内存缓存、预加载与并发" },
@@ -516,6 +522,8 @@ const 默认设置: AppSettings = {
   immersiveAutoHideDelay: 3000,
   readerHideFooterControls: false,
   readerHideImmersiveProgress: false,
+  mobileTitleMarquee: false,
+  desktopShortcuts: {},
   readerMemoryCacheSizeMb: 200,
   readerPreloadPages: 5,
   readerImageLoadConcurrency: 4,
@@ -1014,6 +1022,23 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [当前目录, 设置当前目录] = useState<目录结果 | null>(null);
   const [历史记录, 设置历史记录] = useState<历史状态>({ entries: [], index: -1 });
   const [正在读取, 设置正在读取] = useState(false);
+  const [显示读取指示, 设置显示读取指示] = useState(false);
+  const 读取指示计时器 = useRef<number | null>(null);
+  useEffect(() => {
+    if (!正在读取) {
+      if (读取指示计时器.current !== null) {
+        window.clearTimeout(读取指示计时器.current);
+        读取指示计时器.current = null;
+      }
+      设置显示读取指示(false);
+    }
+  }, [正在读取]);
+  useEffect(() => () => {
+    if (读取指示计时器.current !== null) {
+      window.clearTimeout(读取指示计时器.current);
+      读取指示计时器.current = null;
+    }
+  }, []);
   const [正在打开资源路径, 设置正在打开资源路径] = useState<string | null>(null);
   const 打开清单任务 = useRef<{ path: string; promise: ReturnType<typeof window.omicomic.getResourcePages> } | null>(null);
   const [, 设置错误信息] = useNoticeState('error',0,'关闭错误提示',isActive);
@@ -1064,6 +1089,15 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [全局字号, 设置全局字号] = useState(14);
   const [桌面自动隐藏, 设置桌面自动隐藏] = useState(false);
   const [桌面性能模式, 设置桌面性能模式] = useState<NonNullable<AppSettings['desktopPerformanceProfile']>>('auto');
+  const [移动端标题滚动, 设置移动端标题滚动] = useState(Boolean(默认设置.mobileTitleMarquee));
+  const [桌面快捷键, 设置桌面快捷键] = useState<DesktopShortcutOverrides>({});
+  const [手机详情显示回顶, 设置手机详情显示回顶] = useState(false);
+  const 详情回顶按压Ref = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const 详情回顶最近触发时间Ref = useRef(0);
+  const 详情回顶重校验帧Ref = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (详情回顶重校验帧Ref.current !== null) cancelAnimationFrame(详情回顶重校验帧Ref.current);
+  }, []);
   const [阅读器内存缓存大小, 设置阅读器内存缓存大小] = useState(默认设置.readerMemoryCacheSizeMb);
   const [阅读器预加载页数, 设置阅读器预加载页数] = useState(默认设置.readerPreloadPages);
   const [阅读器图片线程数, 设置阅读器图片线程数] = useState(默认设置.readerImageLoadConcurrency);
@@ -1074,6 +1108,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [缩略图表, 设置缩略图表] = useBoundedRecord<缩略图状态>(512);
   const 空目录 = useEmptyFolders();
   const [书签预览表, 设置书签预览表] = useBoundedRecord<缩略图状态>(512);
+  const [目录封面表, 设置目录封面表] = useState<Record<string, string>>({});
   const [可阅读页数表, 设置可阅读页数表] = useBoundedRecord<可阅读页数状态>(4096);
   const [阅读进度表, 设置阅读进度表] = useState<Record<string, ReadingProgress>>({});
   const [最近打开列表, 设置最近打开列表] = useState<RecentOpenedItem[]>([]);
@@ -1216,19 +1251,22 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [资源详情顶部折叠, 设置资源详情顶部折叠] = useState(false);
   const [资源详情编辑模式, 设置资源详情编辑模式] = useState(false);
   const [资源详情路径浮层打开, 设置资源详情路径浮层打开] = useState(false);
+  const [资源详情会话序号, 设置资源详情会话序号] = useState(0);
   const 资源详情滚动容器 = useRef<HTMLElement>(null);
   const 资源详情预览滚动容器 = useRef<HTMLDivElement>(null);
   const 设置内容容器 = useRef<HTMLDivElement>(null);
   const 位置记忆平台 = 手机布局 ? 'mobile' : 'desktop';
   const 详情位置键 = 资源信息目标?.kind === 'bookmark' ? 资源信息目标.item.id : 资源信息目标?.input.resourceKey;
+  const 详情记忆键 = 资源信息目标 ? `${详情位置键}:${资源详情会话序号}` : '';
   useRememberedScroll(设置内容容器, `${位置记忆平台}:settings:${当前设置分类}`, 当前右侧抽屉 === 'settings');
-  useRememberedScroll(资源详情滚动容器, `${位置记忆平台}:detail:${详情位置键}`, !!资源信息目标 && isActive);
-  useRememberedScroll(资源详情预览滚动容器, `${位置记忆平台}:previews:${详情位置键}`, !!资源信息目标 && isActive);
+  useRememberedScroll(资源详情滚动容器, `${位置记忆平台}:detail:${详情记忆键}`, !!资源信息目标 && isActive && 资源信息目标.kind !== 'bookmark');
+  useRememberedScroll(资源详情预览滚动容器, `${位置记忆平台}:previews:${详情记忆键}`, !!资源信息目标 && isActive && 资源信息目标.kind !== 'bookmark');
   const 资源详情预览导航 = useRef<DetailPreviewNavigation>(null);
   const 资源详情文档预览源 = useRef<DocumentSource|null>(null);
   useEffect(()=>()=>{const source=资源详情文档预览源.current;资源详情文档预览源.current=null;source?.dispose();},[]);
   const 资源详情编辑快照 = useRef<{ note: string; tags: string } | null>(null);
   const 资源详情加载序号 = useRef(0);
+  const [详情书签页预览Url, 设置详情书签页预览Url] = useState<string | null>(null);
   const 手机详情封面起点 = useRef<MobileNavigationOrigin>();
   const [整理备注输入, 设置整理备注输入] = useState("");
   const [整理标签输入, 设置整理标签输入] = useState("");
@@ -1247,7 +1285,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const [备注悬停快捷键按下, 设置备注悬停快捷键按下] = useState(false);
   const [资源路径状态表, 设置资源路径状态表] = useState<Record<string, 资源路径状态>>({});
   const 读取序号 = useRef(0);
-  const 书签预览请求序号 = useRef(0);
   const 可阅读页数请求序号 = useRef(0);
   const 路径状态请求序号 = useRef(0);
   const 列表容器 = useRef<HTMLDivElement>(null);
@@ -1300,6 +1337,14 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const 设置保存请求序号 = useRef(0);
   const 可见书签ID集合 = useRef<Set<string>>(new Set());
   const 书签预览状态Ref = useRef<Record<string, 缩略图状态>>({});
+  const 书签预览进行中Ref = useRef<Set<string>>(new Set());
+  const 书签预览组件存活Ref = useRef(true);
+  useEffect(() => {
+    书签预览组件存活Ref.current = true;
+    return () => {
+      书签预览组件存活Ref.current = false;
+    };
+  }, []);
   const 自动翻页锁定 = useRef(false);
   const 自动翻页冷却截止 = useRef(0);
   const 滚轮停止定时器 = useRef<number | null>(null);
@@ -1408,6 +1453,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     设置沉浸自动隐藏延迟(设置.immersiveAutoHideDelay);
     设置隐藏阅读器底部按钮(设置.readerHideFooterControls);
     设置隐藏沉浸模式进度条(设置.readerHideImmersiveProgress);
+    设置移动端标题滚动(设置.mobileTitleMarquee === true);
+    设置桌面快捷键(normalizeDesktopShortcuts(设置.desktopShortcuts));
     设置阅读器内存缓存大小(设置.readerMemoryCacheSizeMb);
     设置阅读器预加载页数(设置.readerPreloadPages);
     设置阅读器图片线程数(设置.readerImageLoadConcurrency);
@@ -1438,6 +1485,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         if (结果.ok) {
           应用界面设置({ ...完整设置, ...结果.data, ...局部设置 });
           if (局部设置.showHomePage !== undefined) window.dispatchEvent(new CustomEvent('omi-home-visibility-changed', { detail: 结果.data.showHomePage !== false }));
+          if (局部设置.desktopShortcuts !== undefined) window.dispatchEvent(new CustomEvent('omi-desktop-shortcuts-changed', { detail: 结果.data.desktopShortcuts ?? {} }));
+          if (局部设置.mobileTitleMarquee !== undefined) window.dispatchEvent(new CustomEvent('omi-mobile-title-marquee-changed', { detail: 结果.data.mobileTitleMarquee === true }));
           if (保存成功后) {
             void Promise.resolve(保存成功后()).catch(() => {
               if (请求序号 === 设置保存请求序号.current) 设置错误信息("设置已保存，但界面数据刷新失败，请稍后重试。");
@@ -1459,6 +1508,27 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   }
 
   function 显示成功提示(内容: string): void { 设置成功提示(内容); }
+
+  async function 更新目录设定封面(folderPath: string, targetPath: string | null): Promise<void> {
+    if (!window.omicomic.setFolderCover) return;
+    const 结果 = await window.omicomic.setFolderCover({ folderPath, targetPath });
+    if (!结果.ok) {
+      设置错误信息(结果.error.message);
+      return;
+    }
+    设置目录封面表(normalizeFolderCovers(结果.data));
+    clearResourceThumbnailCache(folderPath);
+    设置缩略图表((当前) => {
+      let changed = false;
+      const next: typeof 当前 = {};
+      for (const [key, val] of Object.entries(当前)) {
+        if (isSameOrAncestorPath(key, folderPath)) { changed = true; continue; }
+        next[key] = val;
+      }
+      return changed ? next : 当前;
+    });
+    显示成功提示(targetPath ? t("设为封面") : t("清除设定封面"));
+  }
 
   function 获取资源整理信息(输入: ResourceMetaInput, 兼容项目?: Pick<FavoriteItem, "note" | "tags">): ResourceMetaItem {
     const 已保存 = 资源元数据表[输入.resourceKey];
@@ -2494,7 +2564,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     已选标签列表,搜索模式,空格分隔搜索条件,排序,当前视图 === 'directory' ? [文件夹优先,隐藏已加入书架资源] : null,
     阅读状态筛选, 阅读状态筛选 !== 'all' ? 已读判定阈值 : 100, 进度依赖版本号,
     随机模式 ? [当前随机范围,随机浏览.revision] : null]);
-  const 目录连续列表 = useContinuousLibrary(列表容器, isActive && 数据已加载 && 初始目录就绪 && 连续列表启用 && !资源信息目标 && !正在读取,
+  const 目录连续列表 = useContinuousLibrary(列表容器, isActive && 数据已加载 && 初始目录就绪 && 连续列表启用 && !资源信息目标 && (!正在读取 || Boolean(当前目录)),
     当前分页项目总数, 手机布局 ? 手机卡片布局 === 'list' ? 手机自适应.listColumns : 手机列数 : 获取卡片列数(卡片缩放), 手机布局 ? 手机每页数量 : 每页数量,
     列表位置键,手机布局 || 随机模式,目录资源身份);
   useLayoutEffect(() => {
@@ -2818,15 +2888,22 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   ]);
 
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || 手机布局) return;
+
+    const shortcuts = resolveDesktopShortcuts(桌面快捷键);
+    const isMac = document.documentElement.dataset.platform === 'darwin';
+    const 正在编辑文本 = (目标: EventTarget | null, allowModOnInput = false): boolean => {
+      if (!(目标 instanceof HTMLElement)) return false;
+      const 标签名 = 目标.tagName.toLowerCase();
+      if (目标.isContentEditable || 标签名 === "textarea" || 标签名 === "select") return true;
+      if (标签名 === "input") return !allowModOnInput;
+      return false;
+    };
 
     const 聚焦搜索快捷键 = (事件: KeyboardEvent): void => {
-      if (!(primaryModifier(事件) || 事件.metaKey) || 事件.key.toLocaleLowerCase() !== "k") return;
-      const 目标 = 事件.target;
-      if (目标 instanceof HTMLElement) {
-        const 标签名 = 目标.tagName.toLowerCase();
-        if (目标.isContentEditable || 标签名 === "textarea" || 标签名 === "select") return;
-      }
+      if (事件.defaultPrevented || document.querySelector('[data-shortcut-recording="true"]')) return;
+      if (正在编辑文本(事件.target, 事件.ctrlKey || 事件.metaKey || 事件.altKey)) return;
+      if (!matchesShortcut(事件, shortcuts.libraryFocusSearch, isMac)) return;
       if (当前右侧抽屉 || 资源信息目标) return;
       事件.preventDefault();
       主搜索输入框.current?.focus();
@@ -2835,7 +2912,133 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
     window.addEventListener("keydown", 聚焦搜索快捷键);
     return () => window.removeEventListener("keydown", 聚焦搜索快捷键);
-  }, [isActive, 当前右侧抽屉, 资源信息目标]);
+  }, [isActive, 手机布局, 桌面快捷键, 当前右侧抽屉, 资源信息目标]);
+
+  function 获取详情资源输入(目标: 资源信息目标 | null): VirtualFolderItemInput | null {
+    if (!目标) return null;
+    if (目标.kind === "bookmark") {
+      return {
+        resourceKey: 目标.item.resourceKey,
+        sourcePath: 目标.item.sourcePath,
+        sourceType: 目标.item.sourceType,
+        title: 目标.item.title,
+      };
+    }
+    if (目标.input.sourceType === "unknown") return null;
+    return 转为虚拟文件夹项目输入(目标.input);
+  }
+
+  const 详情资源输入 = 获取详情资源输入(资源信息目标);
+  const 详情收藏输入 = 详情资源输入 ? 转为收藏输入(详情资源输入) : null;
+  const 详情可收藏 = Boolean(详情收藏输入 && 支持收藏(详情收藏输入.sourceType));
+  const 详情已收藏 = Boolean(详情收藏输入 && 收藏Key集合.has(详情收藏输入.resourceKey));
+
+  useEffect(() => {
+    if (!isActive || 手机布局) return;
+
+    const shortcuts = resolveDesktopShortcuts(桌面快捷键);
+    const isMac = document.documentElement.dataset.platform === 'darwin';
+    const 正在编辑文本 = (目标: EventTarget | null): boolean => (
+      目标 instanceof HTMLElement
+      && (目标.isContentEditable || ["input", "textarea", "select"].includes(目标.tagName.toLowerCase()))
+    );
+
+    const 处理自定义快捷键 = (事件: KeyboardEvent): void => {
+      if (事件.defaultPrevented || 事件.isComposing || document.querySelector('[data-shortcut-recording="true"]')) return;
+      if (正在编辑文本(事件.target)) return;
+      if (本地文件目标 || document.querySelector('[role="dialog"], [role="menu"], [role="listbox"], .bookshelf-target-dialog')) return;
+      const 目标元素 = 事件.target instanceof Element ? 事件.target : null;
+      if (目标元素?.closest('[role="combobox"], [role="slider"], [role="spinbutton"]')) return;
+
+      if (当前右侧抽屉 === "tag-filter" && !资源信息目标 && matchesShortcut(事件, shortcuts.libraryToggleTagFilter, isMac)) {
+        事件.preventDefault();
+        关闭右侧抽屉();
+        return;
+      }
+      if (当前右侧抽屉) return;
+
+      if (资源信息目标) {
+        if (资源详情编辑模式 || 标签添加弹窗打开 || 资源详情路径浮层打开) return;
+        if (matchesShortcut(事件, shortcuts.detailToggleFavorite, isMac) && 详情可收藏 && 详情收藏输入) {
+          事件.preventDefault();
+          void 切换收藏(详情收藏输入);
+        } else if (matchesShortcut(事件, shortcuts.detailStartReading, isMac) && 资源详情阅读资源 && 资源详情加载状态 === "loaded") {
+          事件.preventDefault();
+          打开资源详情阅读器(资源详情所选页);
+        } else if (matchesShortcut(事件, shortcuts.detailOpenPath, isMac) && 详情资源输入) {
+          事件.preventDefault();
+          关闭资源详情页面();
+          void 打开资源所在目录(详情资源输入);
+        } else if (matchesShortcut(事件, shortcuts.detailAddToBookshelf, isMac) && 详情资源输入) {
+          事件.preventDefault();
+          void 选择已有虚拟文件夹加入([详情资源输入], 详情资源输入.title);
+        }
+        return;
+      }
+
+      if (matchesShortcut(事件, shortcuts.libraryRefresh, isMac) && !正在读取 && !正在检查全局无效资源) {
+        事件.preventDefault();
+        if (!事件.repeat) void 处理刷新按钮();
+      } else if (matchesShortcut(事件, shortcuts.libraryToggleTagFilter, isMac)) {
+        事件.preventDefault();
+        设置当前右侧抽屉("tag-filter");
+      } else if (matchesShortcut(事件, shortcuts.libraryToggleRandom, isMac) && 当前随机范围 && !随机目录切换中) {
+        事件.preventDefault();
+        if (!事件.repeat) 随机浏览.toggle();
+      } else if (matchesShortcut(事件, shortcuts.libraryOpenSettings, isMac)) {
+        事件.preventDefault();
+        打开设置窗口();
+      } else if (matchesShortcut(事件, shortcuts.libraryGoLibrary, isMac)) {
+        事件.preventDefault();
+        打开资源库();
+      } else if (matchesShortcut(事件, shortcuts.libraryGoBookshelf, isMac)) {
+        事件.preventDefault();
+        打开书架();
+      } else if (matchesShortcut(事件, shortcuts.libraryGoFavorites, isMac)) {
+        事件.preventDefault();
+        切换手机栏目("favorites", () => { 重置栏目搜索(); 设置导航会话((value) => value + 1); 随机浏览.stop(); 设置当前视图("favorites"); 设置错误信息(null); 设置当前页(1); });
+      } else if (matchesShortcut(事件, shortcuts.libraryGoBookmarks, isMac)) {
+        事件.preventDefault();
+        切换手机栏目("bookmarks", () => { 重置栏目搜索(); 设置导航会话((value) => value + 1); 随机浏览.stop(); 设置当前视图("bookmarks"); 设置错误信息(null); 设置当前页(1); });
+      } else if (matchesShortcut(事件, shortcuts.libraryGoRecent, isMac)) {
+        事件.preventDefault();
+        切换阅读记录分类("recent");
+      } else if (matchesShortcut(事件, shortcuts.libraryGoHome, isMac)) {
+        事件.preventDefault();
+        onHome();
+      }
+    };
+
+    window.addEventListener("keydown", 处理自定义快捷键);
+    return () => window.removeEventListener("keydown", 处理自定义快捷键);
+  }, [
+    isActive,
+    手机布局,
+    桌面快捷键,
+    当前右侧抽屉,
+    资源信息目标,
+    资源详情编辑模式,
+    标签添加弹窗打开,
+    资源详情路径浮层打开,
+    详情可收藏,
+    详情收藏输入,
+    资源详情阅读资源,
+    资源详情加载状态,
+    资源详情所选页,
+    详情资源输入,
+    本地文件目标,
+    正在读取,
+    正在检查全局无效资源,
+    当前随机范围,
+    随机目录切换中,
+    随机模式,
+    当前视图,
+    当前目录?.path,
+    当前根目录,
+    根目录列表,
+    当前书架ID,
+    书架列表,
+  ]);
 
   useEffect(() => {
     if (!isActive || !随机模式) return;
@@ -2963,6 +3166,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       应用界面设置(结果.data.settings);
       设置移除索引数量(结果.data.excludedResourcePaths?.length ?? 0);
       设置根目录列表(结果.data.library.roots);
+      设置目录封面表(normalizeFolderCovers(结果.data.library.folderCovers));
       设置阅读进度表(结果.data.readingProgress);
       设置最近打开列表(结果.data.recentOpened);
       设置临时存放列表(结果.data.temporaryOpened ?? []);
@@ -3033,6 +3237,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       const 结果 = await window.omicomic.getAppData();
       if (已取消 || !结果.ok) return;
       设置根目录列表(结果.data.library.roots);
+      设置目录封面表(normalizeFolderCovers(结果.data.library.folderCovers));
       if (保存序号 === 设置保存请求序号.current) {
         const { readerVolumePanoramaPages, readerAutoRead, readerVolumeKeys, readerVolumeKeysReversed,
           mobileReaderDoubleTapZoom, mobilePanoramaTapPaging, mobileReaderPreviews, mobileHidePreviewOnRailClick, mobilePreviewWidth,
@@ -3596,34 +3801,24 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     let 已取消 = false;
 
     async function 加载资源信息预览(): Promise<void> {
-      if (!资源信息目标) return;
-      if (资源信息目标.kind === "resource") {
-        if (!支持真实缩略图(资源信息目标.fileType)) return;
-        const 结果 = await getResourceThumbnail({
-          path: 资源信息目标.input.sourcePath,
-          type: 资源信息目标.fileType,
-        });
-        if (已取消 || !结果.ok || !结果.data.url) return;
-        设置资源信息目标((当前目标) => {
-          if (!当前目标 || 当前目标.kind !== "resource") return 当前目标;
-          if (当前目标.input.resourceKey !== 资源信息目标.input.resourceKey) return 当前目标;
-          return { ...当前目标, thumbnailUrl: 结果.data.url };
-        });
-        return;
-      }
-
-      const 结果 = await window.omicomic.getBookmarkPagePreview({
-        sourcePath: 资源信息目标.item.sourcePath,
-        sourceType: 资源信息目标.item.sourceType,
-        pageIndex: 资源信息目标.item.pageIndex,
-        pageName: 资源信息目标.item.pageName,
-        archiveInnerPath: 资源信息目标.item.archiveInnerPath,
+      const target = 资源信息目标;
+      if (!target) return;
+      if (!支持真实缩略图(target.fileType)) return;
+      const previewPath = target.kind === "bookmark" ? target.item.sourcePath : target.input.sourcePath;
+      const 结果 = await getResourceThumbnail({
+        path: previewPath,
+        type: target.fileType,
       });
-      if (已取消 || !结果.ok) return;
+      if (已取消 || !结果.ok || !结果.data.url) return;
       设置资源信息目标((当前目标) => {
-        if (!当前目标 || 当前目标.kind !== "bookmark") return 当前目标;
-        if (当前目标.item.id !== 资源信息目标.item.id) return 当前目标;
-        return { ...当前目标, thumbnailUrl: 结果.data.dataUrl };
+        if (!当前目标 || 当前目标.kind !== target.kind) return 当前目标;
+        if (当前目标.kind === "bookmark" && target.kind === "bookmark") {
+          return 当前目标.item.id === target.item.id ? { ...当前目标, thumbnailUrl: 结果.data.url } : 当前目标;
+        }
+        if (当前目标.kind === "resource" && target.kind === "resource") {
+          return 当前目标.input.resourceKey === target.input.resourceKey ? { ...当前目标, thumbnailUrl: 结果.data.url } : 当前目标;
+        }
+        return 当前目标;
       });
     }
 
@@ -3632,6 +3827,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       已取消 = true;
     };
   }, [资源信息目标]);
+
+  useLayoutEffect(() => {
+    if (!资源信息目标 || 资源信息目标.kind === "bookmark") return;
+    资源详情滚动容器.current?.scrollTo({ top: 0, behavior: "instant" });
+    资源详情预览滚动容器.current?.scrollTo({ top: 0, behavior: "instant" });
+  }, [资源详情会话序号]);
 
   useLayoutEffect(() => {
     if (资源详情顶部折叠) {
@@ -3647,6 +3848,58 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     collapsed: 资源详情顶部折叠,
     setCollapsed: 设置资源详情顶部折叠,
   });
+
+  useEffect(() => {
+    if (!isActive || !手机布局 || !资源信息目标) {
+      设置手机详情显示回顶(false);
+      return;
+    }
+    const 容器 = 资源详情滚动容器.current;
+    if (!容器) {
+      设置手机详情显示回顶(false);
+      return;
+    }
+    const 更新回顶显隐 = (): void => {
+      if (容器.scrollTop <= 0) {
+        设置手机详情显示回顶(false);
+        return;
+      }
+      const 标题节点 = 容器.querySelector("#resource-preview-heading");
+      if (标题节点) {
+        const 标题矩形 = 标题节点.getBoundingClientRect();
+        const 容器矩形 = 容器.getBoundingClientRect();
+        if (标题矩形.height > 0 || 标题矩形.bottom > 0 || 容器矩形.top > 0) {
+          设置手机详情显示回顶(标题矩形.bottom <= 容器矩形.top + 8);
+          return;
+        }
+      }
+      设置手机详情显示回顶(容器.scrollTop > 220);
+    };
+    设置手机详情显示回顶(false);
+    更新回顶显隐();
+    容器.addEventListener("scroll", 更新回顶显隐, { passive: true });
+    return () => 容器.removeEventListener("scroll", 更新回顶显隐);
+  }, [isActive, 手机布局, 资源信息目标]);
+
+  function 滚动到详情顶部(fromPointer = false): void {
+    const now = Date.now();
+    if (!fromPointer && now - 详情回顶最近触发时间Ref.current < 450) return;
+    if (fromPointer) 详情回顶最近触发时间Ref.current = now;
+    if (详情回顶重校验帧Ref.current !== null) {
+      cancelAnimationFrame(详情回顶重校验帧Ref.current);
+      详情回顶重校验帧Ref.current = null;
+    }
+    const 容器 = 资源详情滚动容器.current;
+    if (!容器) return;
+    容器.scrollTo({ top: 0, behavior: "auto" });
+    if (typeof requestAnimationFrame === "function") {
+      详情回顶重校验帧Ref.current = requestAnimationFrame(() => {
+        详情回顶重校验帧Ref.current = null;
+        const cur = 资源详情滚动容器.current;
+        if (cur && cur.scrollTop > 0) cur.scrollTo({ top: 0, behavior: "auto" });
+      });
+    }
+  }
 
   useEffect(() => {
     if (!待删除标签列表 && !批量删除确认 && !待删除根目录 && !待删除书架 && !待删除书架列表 && !书架弹窗 && !待删除虚拟文件夹 && !待清空虚拟文件夹 && !待清空无效资源 && !待全局清空无效资源 && !虚拟文件夹弹窗 && !加入虚拟文件夹目标 && !移动到书架目标) return;
@@ -3887,65 +4140,81 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     待清空无效资源,
   ]);
 
+  const 书签列表可见 = 当前视图 === "bookmarks" && isActive && !backgroundPaused && 资源信息目标 === null;
+
   useEffect(() => {
-    const 本次序号 = ++书签预览请求序号.current;
     可见书签ID集合.current = new Set();
 
-    if (当前视图 !== "bookmarks") {
-      // Retain decoded bookmark previews when switching tabs.
+    if (!书签列表可见) {
+      // Retain decoded bookmark previews when switching tabs or opening detail/reader.
       return;
     }
 
-    设置书签预览表((原表) => {
-      const 新表: Record<string, 缩略图状态> = { ...原表 };
+    const 待写入状态: Record<string, 缩略图状态> = {};
     for (const { 项目 } of 当前页书签卡片项目) {
-        新表[项目.id] = 原表[项目.id]?.status === 'loaded' ? 原表[项目.id]
-          : (项目.thumbnailUrl && !手机布局
-            ? { status: "loaded", url: 项目.thumbnailUrl }
-            : { status: "idle", url: null });
+      const 当前 = 书签预览状态Ref.current[项目.id];
+      const 是文档 = 项目.sourceType === "pdf" || (项目.sourceType === "epub" || 项目.sourceType === "mobi");
+      if (当前?.status === "loaded" && (Boolean(当前.url) || 是文档)) continue;
+      if (项目.thumbnailUrl && !手机布局) {
+        待写入状态[项目.id] = { status: "loaded", url: 项目.thumbnailUrl };
+      } else if (书签预览进行中Ref.current.has(项目.id)) {
+        待写入状态[项目.id] = { status: "loading", url: null };
+      } else {
+        待写入状态[项目.id] = { status: "idle", url: null };
       }
-      书签预览状态Ref.current = 新表;
-      return 新表;
-    });
+    }
+    if (Object.keys(待写入状态).length > 0) {
+      书签预览状态Ref.current = {
+        ...书签预览状态Ref.current,
+        ...待写入状态,
+      };
+      设置书签预览表((原表) => ({
+        ...原表,
+        ...待写入状态,
+      }));
+    }
+
+    let 已清理 = false;
+    const 本轮失败ID集合 = new Set<string>();
 
     async function 加载可见书签预览(): Promise<void> {
-      if (本次序号 !== 书签预览请求序号.current) return;
+      if (已清理) return;
 
-      const 可加载书签 = 当前页书签卡片项目
+      const 加载队列 = 当前页书签卡片项目
         .map(({ 项目 }) => 项目)
         .filter((项目) => {
           if (!可见书签ID集合.current.has(项目.id)) return false;
+          if (书签预览进行中Ref.current.has(项目.id)) return false;
+          if (本轮失败ID集合.has(项目.id)) return false;
           const 状态 = 书签预览状态Ref.current[项目.id];
-          return 状态?.status !== "loaded" && 状态?.status !== "loading";
+          const 是文档 = 项目.sourceType === "pdf" || (项目.sourceType === "epub" || 项目.sourceType === "mobi");
+          return !(状态?.status === "loaded" && (Boolean(状态.url) || 是文档));
         });
-      const 加载队列 = 可加载书签;
 
       if (加载队列.length === 0) return;
 
-      const 加载中表: Record<string, 缩略图状态> = {
-        ...书签预览状态Ref.current,
-      };
-      for (const 项目 of 加载队列) {
-        加载中表[项目.id] = { status: "loading", url: null };
-      }
-      书签预览状态Ref.current = 加载中表;
-      设置书签预览表((原表) => {
-        const 新表: Record<string, 缩略图状态> = { ...原表 };
-        for (const 项目 of 加载队列) {
-          新表[项目.id] = { status: "loading", url: null };
-        }
-        return 新表;
-      });
-
-      const 并发数 = 3;
+      const 并发数 = isAndroid() ? 3 : 6;
       let 游标 = 0;
 
       async function 工作线程(): Promise<void> {
         while (游标 < 加载队列.length) {
+          if (已清理) return;
           const 项目 = 加载队列[游标];
           游标 += 1;
-          if (本次序号 !== 书签预览请求序号.current) return;
+          if (书签预览进行中Ref.current.has(项目.id)) continue;
 
+          书签预览进行中Ref.current.add(项目.id);
+          const 加载中状态: 缩略图状态 = { status: "loading", url: null };
+          书签预览状态Ref.current = {
+            ...书签预览状态Ref.current,
+            [项目.id]: 加载中状态,
+          };
+          设置书签预览表((原表) => ({
+            ...原表,
+            [项目.id]: 加载中状态,
+          }));
+
+          let 下一状态: 缩略图状态;
           try {
             const 结果 = await window.omicomic.getBookmarkPagePreview({
               sourcePath: 项目.sourcePath,
@@ -3954,36 +4223,29 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
               pageName: 项目.pageName,
               archiveInnerPath: 项目.archiveInnerPath,
             });
-            if (本次序号 !== 书签预览请求序号.current) return;
-
-            设置书签预览表((原表) => {
-              if (!(项目.id in 原表)) return 原表;
-              const 下一状态 = 结果.ok
-                ? { status: "loaded" as const, url: 结果.data.dataUrl }
-                : { status: "error" as const, url: null };
-              书签预览状态Ref.current = {
-                ...书签预览状态Ref.current,
-                [项目.id]: 下一状态,
-              };
-              return {
-                ...原表,
-                [项目.id]: 下一状态,
-              };
-            });
+            const 是文档 = 项目.sourceType === "pdf" || (项目.sourceType === "epub" || 项目.sourceType === "mobi");
+            if (结果.ok && (Boolean(结果.data.dataUrl) || 是文档)) {
+              下一状态 = { status: "loaded", url: 结果.data.dataUrl };
+            } else {
+              本轮失败ID集合.add(项目.id);
+              下一状态 = { status: "error", url: null };
+            }
           } catch {
-            if (本次序号 !== 书签预览请求序号.current) return;
-            设置书签预览表((原表) => {
-              if (!(项目.id in 原表)) return 原表;
-              书签预览状态Ref.current = {
-                ...书签预览状态Ref.current,
-                [项目.id]: { status: "error", url: null },
-              };
-              return {
-                ...原表,
-                [项目.id]: { status: "error", url: null },
-              };
-            });
+            本轮失败ID集合.add(项目.id);
+            下一状态 = { status: "error", url: null };
+          } finally {
+            书签预览进行中Ref.current.delete(项目.id);
           }
+
+          if (!书签预览组件存活Ref.current) continue;
+          书签预览状态Ref.current = {
+            ...书签预览状态Ref.current,
+            [项目.id]: 下一状态,
+          };
+          设置书签预览表((原表) => ({
+            ...原表,
+            [项目.id]: 下一状态,
+          }));
         }
       }
 
@@ -4007,7 +4269,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         }
         if (有新增可见项) void 加载可见书签预览();
       },
-      { root: 容器, rootMargin: "160px 0px", threshold: 0.01 },
+      { root: 容器, rootMargin: "240px 0px", threshold: 0.01 },
     );
 
     const 卡片元素 = Array.from(
@@ -4017,10 +4279,27 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       观察器.observe(卡片);
     }
 
+    const 容器矩形 = 容器.getBoundingClientRect();
+    if (容器矩形.height > 0) {
+      let 有初始可见项 = false;
+      for (const 卡片 of 卡片元素) {
+        const id = 卡片.dataset.bookmarkCardId;
+        if (!id || 可见书签ID集合.current.has(id)) continue;
+        const 矩形 = 卡片.getBoundingClientRect();
+        if (矩形.height <= 0) continue;
+        if (矩形.bottom >= 容器矩形.top - 240 && 矩形.top <= 容器矩形.bottom + 240) {
+          可见书签ID集合.current.add(id);
+          有初始可见项 = true;
+        }
+      }
+      if (有初始可见项) void 加载可见书签预览();
+    }
+
     return () => {
+      已清理 = true;
       观察器.disconnect();
     };
-  }, [当前视图, 当前页书签卡片项目]);
+  }, [书签列表可见, 当前页书签卡片项目, 手机布局]);
 
   useEffect(() => {
     const 本次序号 = ++可阅读页数请求序号.current;
@@ -4104,14 +4383,17 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   }, [缩略图目标项目, isActive, backgroundPaused, isAndroid() ? 正在打开资源路径 : null]);
 
   useEffect(() => {
+    const shortcuts = resolveDesktopShortcuts(桌面快捷键);
+    const isMac = document.documentElement.dataset.platform === 'darwin';
     function 处理分页快捷键(事件: KeyboardEvent): void {
       if (!isActive) return;
       if (!是否显示分页 || 事件.defaultPrevented || 当前右侧抽屉 || 资源信息目标 || 本地文件目标) return;
+      if (document.querySelector('[data-shortcut-recording="true"]')) return;
       if (事件.target instanceof Element && 事件.target.closest('input, textarea, select, [contenteditable="true"], [role="combobox"], [role="dialog"], [role="menu"]')) return;
-      if (事件.key === "PageUp") {
+      if (matchesShortcut(事件, shortcuts.libraryPrevPage, isMac)) {
         事件.preventDefault();
         跳转页码(安全当前页 - 1);
-      } else if (事件.key === "PageDown") {
+      } else if (matchesShortcut(事件, shortcuts.libraryNextPage, isMac)) {
         事件.preventDefault();
         跳转页码(安全当前页 + 1);
       }
@@ -4119,7 +4401,66 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
     window.addEventListener("keydown", 处理分页快捷键);
     return () => window.removeEventListener("keydown", 处理分页快捷键);
-  }, [是否显示分页, 总页数, 安全当前页, 当前视图, 每页数量, 卡片缩放, isActive, 当前右侧抽屉, 资源信息目标, 本地文件目标]);
+  }, [是否显示分页, 总页数, 安全当前页, 当前视图, 每页数量, 卡片缩放, 桌面快捷键, isActive, 当前右侧抽屉, 资源信息目标, 本地文件目标]);
+
+  type 目录搜索返回会话 = {
+    entrance: string; root: string; directory: 目录结果; query: string; tags: string[];
+    sort: 排序方式; searchOpen: boolean; scrollTop: number; history: 历史状态; random: ReturnType<typeof 随机浏览.capture>;
+  };
+
+  async function 提交目录结果(
+    data: 目录结果,
+    根目录路径: string,
+    历史处理: 历史操作,
+    重置分页: boolean,
+    motion: number,
+    搜索入口: 目录搜索返回会话 | null,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    const commit = () => {
+      if (!isCurrent()) return;
+      if (读取指示计时器.current !== null) {
+        window.clearTimeout(读取指示计时器.current);
+        读取指示计时器.current = null;
+      }
+      设置正在读取(false);
+      设置显示读取指示(false);
+      设置当前目录(data);
+      if (搜索入口) {
+        搜索返回会话.current = 搜索入口;
+        设置搜索内容(''); 设置已选标签列表([]); 设置手机筛选展开(false); 随机浏览.stop();
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      }
+      设置当前根目录(根目录路径);
+      设置当前视图("directory");
+      void window.omicomic.updateLibraryState({
+        lastActiveRootPath: 根目录路径,
+        lastCurrentPath: data.path,
+      });
+      saveViewMemory(`directory:${手机布局 ? 'mobile' : 'desktop'}:${根目录路径}`, data.path);
+      if (重置分页) {
+        退出选择模式();
+        设置当前页(1);
+        if (当前视图 !== "directory" || 当前目录?.path !== data.path) 设置导航会话(value => value + 1);
+      }
+
+      设置历史记录((原记录) => {
+        // Restoring the initial directory still needs a starting point for Back.
+        if (历史处理 === "none" && 原记录.entries.length > 0) return 原记录;
+        const 已保留记录 = 原记录.entries.slice(0, 原记录.index + 1);
+        const 最后一项 = 已保留记录.at(-1);
+        if (最后一项?.path === data.path) return 原记录;
+
+        const 新记录 = [...已保留记录, { path: data.path, rootPath: 根目录路径 }];
+        return { entries: 新记录, index: 新记录.length - 1 };
+      });
+    };
+    if (手机布局 && isActive && 当前目录 && (当前视图 !== 'directory' || 当前目录.path !== data.path)) {
+      await mobileNavigate(commit, 'folder', undefined, undefined, motion);
+    } else {
+      commit();
+    }
+  }
 
   async function 打开目录(
     目录路径: string,
@@ -4130,10 +4471,21 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   ): Promise<boolean> {
     目录连续列表.sync();
     const 本次序号 = ++读取序号.current;
-    const 搜索入口 = 当前视图 === 'directory' && 目录穿透搜索 && 当前目录 && 目录路径 !== 当前目录.path
+    const 搜索入口: 目录搜索返回会话 | null = 当前视图 === 'directory' && 目录穿透搜索 && 当前目录 && 目录路径 !== 当前目录.path
       ? { entrance: 目录路径, root: 根目录路径, directory: 当前目录, query: 搜索内容, tags: 已选标签列表,
         sort: 排序, searchOpen: 手机筛选展开, scrollTop: 列表容器.current?.scrollTop ?? 0, history: 历史记录, random: 随机浏览.capture() } : null;
+    if (读取指示计时器.current !== null) {
+      window.clearTimeout(读取指示计时器.current);
+      读取指示计时器.current = null;
+    }
     设置正在读取(true);
+    if (!当前目录) 设置显示读取指示(true);
+    else {
+      读取指示计时器.current = window.setTimeout(() => {
+        读取指示计时器.current = null;
+        if (本次序号 === 读取序号.current) 设置显示读取指示(true);
+      }, 180);
+    }
     设置错误信息(null);
 
     try {
@@ -4145,42 +4497,20 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         return false;
       }
 
-      const commit = () => {
-        if (本次序号 !== 读取序号.current) return;
-        设置正在读取(false);
-      设置当前目录(结果.data);
-      if (搜索入口) {
-        搜索返回会话.current = 搜索入口;
-        设置搜索内容(''); 设置已选标签列表([]); 设置手机筛选展开(false); 随机浏览.stop();
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      }
-      设置当前根目录(根目录路径);
-      设置当前视图("directory");
-      void window.omicomic.updateLibraryState({
-        lastActiveRootPath: 根目录路径,
-        lastCurrentPath: 结果.data.path,
-      });
-      saveViewMemory(`directory:${手机布局 ? 'mobile' : 'desktop'}:${根目录路径}`, 结果.data.path);
-      if (重置分页) {
-        退出选择模式();
-        设置当前页(1);
-        if (当前视图 !== "directory" || 当前目录?.path !== 结果.data.path) 设置导航会话(value => value + 1);
+      if (!手机布局 && 结果.data.items.length > 0) {
+        const 预热目标 = 结果.data.items.slice(0, 24).filter(item => 支持真实缩略图(item.type) && 缩略图表[item.path]?.status !== 'loaded');
+        if (预热目标.length > 0) {
+          const 已就绪封面: Array<{ file: 文件条目; result: Awaited<ReturnType<typeof getResourceThumbnail>> }> = [];
+          const tasks = 预热目标.map(item => getResourceThumbnail({ path: item.path, type: item.type }, undefined, `${item.size ?? ''}:${item.modifiedAt ?? ''}`).then(result => {
+            已就绪封面.push({ file: item, result });
+          }, () => undefined));
+          await Promise.race([Promise.allSettled(tasks), new Promise<void>(resolve => window.setTimeout(resolve, 60))]);
+          if (本次序号 !== 读取序号.current) return false;
+          if (已就绪封面.length > 0) 设置缩略图表(previous => mergeCovers(previous, 已就绪封面));
+        }
       }
 
-      设置历史记录((原记录) => {
-        // Restoring the initial directory still needs a starting point for Back.
-        if (历史处理 === "none" && 原记录.entries.length > 0) return 原记录;
-        const 已保留记录 = 原记录.entries.slice(0, 原记录.index + 1);
-        const 最后一项 = 已保留记录.at(-1);
-        if (最后一项?.path === 结果.data.path) return 原记录;
-
-        const 新记录 = [...已保留记录, { path: 结果.data.path, rootPath: 根目录路径 }];
-        return { entries: 新记录, index: 新记录.length - 1 };
-      });
-
-      };
-      if (手机布局 && isActive && 当前目录 && (当前视图 !== 'directory' || 当前目录.path !== 结果.data.path)) await mobileNavigate(commit, 'folder', undefined, undefined, motion);
-      else commit();
+      await 提交目录结果(结果.data, 根目录路径, 历史处理, 重置分页, motion, 搜索入口, () => 本次序号 === 读取序号.current);
 
       return true;
     } catch {
@@ -4190,7 +4520,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       return false;
     } finally {
       if (本次序号 === 读取序号.current) {
+        if (读取指示计时器.current !== null) {
+          window.clearTimeout(读取指示计时器.current);
+          读取指示计时器.current = null;
+        }
         设置正在读取(false);
+        设置显示读取指示(false);
       }
     }
   }
@@ -4256,6 +4591,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   }
 
   async function 前进下一处(): Promise<void> {
+    if (正在读取) return;
     if (历史记录.index >= 历史记录.entries.length - 1) return;
     const 目标位置 = 历史记录.index + 1;
     const 目标 = 历史记录.entries[目标位置];
@@ -4305,12 +4641,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   function 读取漫画清单(input: Parameters<typeof window.omicomic.getResourcePages>[0]) {
     if (打开清单任务.current?.path === input.path) return 打开清单任务.current.promise;
     // A folder can be a container rather than a comic. Its manifest decides;
-    // never run the reader opening pulse before ordinary folder navigation.
-    if(isAndroid()&&input.type!=='folder')beginReaderOpening(input.path);
+    // never run the reader opening pulse or abort covers before ordinary folder navigation.
+    if (isAndroid() && input.type !== 'folder') { beginReaderOpening(input.path); 设置正在打开资源路径(input.path); }
     warmReader(input.type ?? (/\.pdf$/i.test(input.path) ? 'pdf' : undefined));
-    设置正在打开资源路径(input.path);
+    if (!isAndroid()) 设置正在打开资源路径(input.path);
     const promise = window.omicomic.getResourcePages(input).then(result=>{
-      if(isAndroid()&&result.ok&&input.type==='folder'&&打开清单任务.current?.promise===promise)beginReaderOpening(input.path);
+      if (isAndroid() && result.ok && input.type === 'folder' && 打开清单任务.current?.promise === promise) { beginReaderOpening(input.path); 设置正在打开资源路径(input.path); }
       if(isAndroid()&&!result.ok&&打开清单任务.current?.promise===promise){cancelReaderOpening(input.path);设置正在打开资源路径(null);}
       return result;
     },error=>{
@@ -4329,9 +4665,27 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   async function 打开混合目录(path: string, type: string, request: number, motion: number): Promise<boolean> {
     if (随机模式 || type !== 'folder') return false;
     if (isAndroid()) {
-      if (!缩略图表[path]?.itemCount || !当前根目录) return false;
-      await 打开目录(path,当前根目录,'push',true,motion);
-      return true;
+      if (!当前根目录) return false;
+      if (缩略图表[path]?.itemCount) {
+        await 打开目录(path, 当前根目录, 'push', true, motion);
+        return true;
+      }
+      const listSeq = ++读取序号.current;
+      const 搜索入口: 目录搜索返回会话 | null = 当前视图 === 'directory' && 目录穿透搜索 && 当前目录 && path !== 当前目录.path
+        ? { entrance: path, root: 当前根目录, directory: 当前目录, query: 搜索内容, tags: 已选标签列表,
+          sort: 排序, searchOpen: 手机筛选展开, scrollTop: 列表容器.current?.scrollTop ?? 0, history: 历史记录, random: 随机浏览.capture() } : null;
+      const 结果 = await window.omicomic.listDirectory(path);
+      if (request !== 打开阅读请求序号.current || listSeq !== 读取序号.current) return true;
+      if (!结果.ok) return false;
+      const hasSubfolder = 结果.data.items.some(item => item.type === 'folder');
+      const hasBook = 结果.data.items.some(item => item.type === 'archive' || item.type === 'pdf' || item.type === 'epub' || item.type === 'mobi');
+      const hasImage = 结果.data.items.some(item => item.type === 'image');
+      if (hasSubfolder || hasBook || !hasImage) {
+        目录连续列表.sync();
+        await 提交目录结果(结果.data, 当前根目录, 'push', true, motion, 搜索入口, () => request === 打开阅读请求序号.current && listSeq === 读取序号.current);
+        return true;
+      }
+      return false;
     }
     let summary: Pick<缩略图状态,'itemCount'|'childFolderCount'|'folderSummary'> | undefined = 缩略图表[path];
     if (summary?.childFolderCount === undefined) {
@@ -4559,6 +4913,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         设置错误信息("书签页码已超出当前资源页数，已跳转到最后一页。");
       }
       void 保存资源当前进度(结果.data, 起始页);
+      结果.data.openedFromBookmark = true;
       打开阅读器(结果.data, 起始页, 随机模式 ? 创建阅读上下文("bookmarks", 项目.id, 书签阅读队列) : undefined, undefined, motion);
     } catch {
       if (本次打开序号 !== 打开阅读请求序号.current) return;
@@ -5228,6 +5583,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   function 同步应用数据状态(数据: OmiComicAppData): void {
     设置移除索引数量(数据.excludedResourcePaths?.length ?? 0);
     设置根目录列表(数据.library.roots);
+    设置目录封面表(normalizeFolderCovers(数据.library.folderCovers));
     设置最近打开列表(数据.recentOpened);
     设置临时存放列表(数据.temporaryOpened ?? []);
     设置收藏列表(数据.favorites);
@@ -5261,11 +5617,11 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   }
 
   async function 处理刷新按钮(): Promise<void> {
+    if (正在读取 || 正在检查全局无效资源) return;
     设置导航会话(value => value + 1);
     设置可阅读页数表({});
     clearMobileTreeCache();
     invalidateLibraryCatalog(当前根目录 ?? undefined, 当前目录 ? [当前目录.path] : undefined);
-    if (正在读取 || 正在检查全局无效资源) return;
 
     设置错误信息(null);
     设置正在检查全局无效资源(true);
@@ -5624,6 +5980,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           设置当前视图("bookshelf");
         }
         设置加入虚拟文件夹目标(null);
+        设置手机详情菜单(false);
         设置加入书架搜索内容("");
         设置加入书架目标书架栏ID(null);
         打开虚拟文件夹弹窗(null);
@@ -5673,20 +6030,58 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     }
   }
 
-  async function 选择已有虚拟文件夹加入(items: VirtualFolderItemInput[], title: string, anchor?: { x: number; y: number }): Promise<void> {
+  async function 选择已有虚拟文件夹加入(items: VirtualFolderItemInput[], title: string, anchor?: { x: number; y: number }): Promise<boolean> {
+    const candidateItems = items.filter((item) => item.sourceType !== "unknown");
+    if (!candidateItems.length) {
+      设置错误信息("所选文件夹中没有可加入书架的资源。");
+      return false;
+    }
+    const deduped = new Map<string, VirtualFolderItemInput>();
+    let skippedCollection = false;
     try {
-      items = await collectBookshelfItems(items);
+      for (const item of candidateItems) {
+        if (deduped.has(item.resourceKey)) continue;
+        if (item.sourceType !== "folder") {
+          deduped.set(item.resourceKey, item);
+          continue;
+        }
+        const res = await window.omicomic.listDirectory(item.sourcePath);
+        if (!res.ok) {
+          设置错误信息(res.error.message);
+          return false;
+        }
+        const children = res.data.items;
+        const hasImages = children.some((child) => child.type === "image");
+        const hasSubBooksOrFolders = children.some((child) => ["folder", "archive", "pdf", "epub", "mobi"].includes(child.type));
+        if (hasImages && !hasSubBooksOrFolders) {
+          deduped.set(item.resourceKey, item);
+          continue;
+        }
+        if (hasImages && hasSubBooksOrFolders) {
+          const expanded = await collectBookshelfItems([item]);
+          for (const entry of expanded) {
+            if (!deduped.has(entry.resourceKey)) deduped.set(entry.resourceKey, entry);
+          }
+          continue;
+        }
+        if (hasSubBooksOrFolders) skippedCollection = true;
+      }
     } catch (原因) {
       设置错误信息(原因 instanceof Error ? 原因.message : "文件夹读取失败，请重试。");
-      return;
+      return false;
     }
-    if (!items.length) { 设置错误信息("所选文件夹中没有可加入书架的资源。"); return; }
+    const validItems = [...deduped.values()];
+    if (!validItems.length) {
+      设置错误信息(skippedCollection ? "合集文件夹不能直接加入书架，请进入目录选择具体漫画。" : "所选文件夹中没有可加入书架的资源。");
+      return false;
+    }
     const 默认书架栏ID = 当前书架 && 当前书架文件夹列表.length > 0
       ? 当前书架.id
       : 书架列表.find((书架) => 虚拟文件夹列表.some((文件夹) => 文件夹.bookshelfId === 书架.id))?.id ?? 当前书架?.id ?? 书架列表[0]?.id;
     设置加入书架搜索内容("");
     设置加入书架目标书架栏ID(默认书架栏ID ?? null);
-    设置加入虚拟文件夹目标({ items, title, anchor });
+    设置加入虚拟文件夹目标({ items: validItems, title, anchor });
+    return true;
   }
 
   async function 加入到虚拟文件夹(folderId: string, items: VirtualFolderItemInput[]): Promise<void> {
@@ -5697,6 +6092,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     }
     设置虚拟文件夹列表((原列表) => 原列表.map((项目) => 项目.id === folderId ? 结果.data.folder : 项目));
     设置加入虚拟文件夹目标(null);
+    设置手机详情菜单(false);
     设置加入书架搜索内容("");
     设置加入书架目标书架栏ID(null);
     设置最近菜单(null);
@@ -5937,21 +6333,54 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     设置虚拟文件夹资源菜单(null); 设置根目录菜单(null); 设置标签菜单(null);
   }
 
-  function 打开资源详情页面(目标: 资源信息目标, 已转场: unknown = false): void {
+  function 打开资源详情页面(
+    目标: 资源信息目标,
+    已转场: unknown = false,
+    预加载?: {
+      pagesPromise: Promise<操作结果<阅读资源结果>>;
+      thumbPromise?: Promise<操作结果<{ url: string | null }>>;
+      bookmarkPreviewUrl?: string | null;
+      thumbResult?: 操作结果<{ url: string | null }>;
+      pagesResult?: 操作结果<阅读资源结果>;
+    },
+  ): void {
     关闭所有右键菜单();
     if (手机布局 && 已转场 !== true) {
       取消手机后台打开请求();
       const keys = 目标.kind === 'bookmark' ? [目标.item.id] : [目标.input.resourceKey, 目标.localPath, 目标.input.sourcePath];
       const card = [...document.querySelectorAll<HTMLElement>('.page-panel.is-visible .mobile-resource-card')].find(element => keys.includes(element.dataset.selectionKey));
       const rect = card?.querySelector('.resource-preview')?.getBoundingClientRect();
-      const origin = rect && rect.width > 0 && rect.height > 0 ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height, selectionKey: card?.dataset.selectionKey } : undefined;
+      const origin = rect && rect.width > 0 && rect.height > 0 ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height, selectionKey: card?.dataset.selectionKey, bookmark: 目标.kind === "bookmark" } : undefined;
       手机详情封面起点.current = origin;
+      if (目标.kind === 'bookmark') {
+        const bookmarkPagePreviewUrl = 书签预览状态Ref.current[目标.item.id]?.url ?? 书签预览表[目标.item.id]?.url ?? null;
+        const bookmarkPrefetch: NonNullable<typeof 预加载> = {
+          pagesPromise: window.omicomic.getResourcePages({ path: 目标.item.sourcePath, type: 目标.item.sourceType }),
+          thumbPromise: !目标.thumbnailUrl && 支持真实缩略图(目标.fileType)
+            ? getResourceThumbnail({ path: 目标.item.sourcePath, type: 目标.fileType })
+            : undefined,
+          bookmarkPreviewUrl: bookmarkPagePreviewUrl,
+        };
+        void bookmarkPrefetch.thumbPromise?.then((res) => { bookmarkPrefetch.thumbResult = res; }).catch(() => undefined);
+        void bookmarkPrefetch.pagesPromise.then((res) => { bookmarkPrefetch.pagesResult = res; }).catch(() => undefined);
+        void mobileNavigate(() => 打开资源详情页面(目标, true, bookmarkPrefetch), 'detail', undefined, origin, mobileNavigationEpoch(), false);
+        return;
+      }
       void mobileNavigate(() => 打开资源详情页面(目标, true), 'detail', undefined, origin);
       return;
     }
+    const 初始目标 = 目标.kind === 'bookmark' && !目标.thumbnailUrl && 预加载?.thumbResult?.ok && 预加载.thumbResult.data.url
+      ? { ...目标, thumbnailUrl: 预加载.thumbResult.data.url }
+      : 目标;
+    设置详情书签页预览Url(
+      目标.kind === 'bookmark'
+        ? (预加载?.bookmarkPreviewUrl ?? 书签预览状态Ref.current[目标.item.id]?.url ?? 书签预览表[目标.item.id]?.url ?? null)
+        : null,
+    );
     设置完整标签浮层(null);
-    设置资源信息目标(目标);
-    设置资源详情顶部折叠(false);
+    设置资源详情会话序号((v) => v + 1);
+    设置资源信息目标(初始目标);
+    设置资源详情顶部折叠(!手机布局 && 目标.kind === "bookmark");
     设置资源详情编辑模式(false);
     资源详情编辑快照.current = null;
     设置资源详情路径浮层打开(false);
@@ -5982,27 +6411,54 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       设置资源详情加载状态("error");
       return;
     }
-    void window.omicomic.getResourcePages({ path: 路径, type: 类型 })
+    const applyPages = async (结果: 操作结果<阅读资源结果>) => {
+      if (本次加载序号 !== 资源详情加载序号.current) return;
+      if (!结果.ok) {
+        设置资源详情加载状态("error");
+        设置整理错误(结果.error.message);
+        return;
+      }
+      let 预览资源=结果.data;
+      if(['pdf','epub','mobi'].includes(预览资源.sourceType)){
+        const {DocumentSource}=await import('../reader/documentSource');
+        if(本次加载序号!==资源详情加载序号.current)return;
+        const source=new DocumentSource(预览资源,'thumbnail');资源详情文档预览源.current=source;
+        预览资源=await source.open();
+        source.subscribe(({before})=>{if(本次加载序号!==资源详情加载序号.current)return;设置资源详情所选页(index=>{const id=before[index]?.pageId;const next=id?预览资源.pages.findIndex((page:阅读页面项)=>page.pageId===id):index;return Math.max(0,next);});设置资源详情阅读资源({...预览资源});});
+        source.startIndexing();
+        if(本次加载序号!==资源详情加载序号.current)return;
+      }
+      设置资源详情阅读资源(预览资源);
+      设置资源详情所选页((原页) => Math.min(Math.max(原页, 0), (预览资源.sourceType === "epub" || 预览资源.sourceType==="mobi" ? Number.MAX_SAFE_INTEGER : Math.max(0, 预览资源.total - 1))));
+      设置资源详情加载状态("loaded");
+    };
+    if (目标.kind === 'bookmark' && 预加载?.thumbPromise && !预加载.thumbResult) {
+      const targetBookmarkId = 目标.item.id;
+      void 预加载.thumbPromise.then((res) => {
+        if (本次加载序号 !== 资源详情加载序号.current || !res?.ok || !res.data.url) return;
+        const coverUrl = res.data.url;
+        设置资源信息目标((当前目标) => (
+          当前目标 && 当前目标.kind === 'bookmark' && 当前目标.item.id === targetBookmarkId
+            ? { ...当前目标, thumbnailUrl: coverUrl }
+            : 当前目标
+        ));
+      }).catch(() => undefined);
+    }
+    const 预载页清单 = 目标.kind === 'bookmark'
+      && 预加载?.pagesResult?.ok
+      && !['pdf', 'epub', 'mobi'].includes(预加载.pagesResult.data.sourceType)
+      ? 预加载.pagesResult.data
+      : null;
+    if (目标.kind === 'bookmark' && 预载页清单) {
+      设置资源详情阅读资源(预载页清单);
+      设置资源详情所选页(Math.min(Math.max(目标.item.pageIndex, 0), Math.max(0, 预载页清单.total - 1)));
+      设置资源详情加载状态("loaded");
+      return;
+    }
+    const pagesRequest = 预加载?.pagesPromise ?? window.omicomic.getResourcePages({ path: 路径, type: 类型 });
+    void pagesRequest
       .then(async (结果) => {
-        if (本次加载序号 !== 资源详情加载序号.current) return;
-        if (!结果.ok) {
-          设置资源详情加载状态("error");
-          设置整理错误(结果.error.message);
-          return;
-        }
-        let 预览资源=结果.data;
-        if(['pdf','epub','mobi'].includes(预览资源.sourceType)){
-          const {DocumentSource}=await import('../reader/documentSource');
-          if(本次加载序号!==资源详情加载序号.current)return;
-          const source=new DocumentSource(预览资源,'thumbnail');资源详情文档预览源.current=source;
-          预览资源=await source.open();
-          source.subscribe(({before})=>{if(本次加载序号!==资源详情加载序号.current)return;设置资源详情所选页(index=>{const id=before[index]?.pageId;const next=id?预览资源.pages.findIndex(page=>page.pageId===id):index;return Math.max(0,next);});设置资源详情阅读资源({...预览资源});});
-          source.startIndexing();
-          if(本次加载序号!==资源详情加载序号.current)return;
-        }
-        设置资源详情阅读资源(预览资源);
-        设置资源详情所选页((原页) => Math.min(Math.max(原页, 0), (预览资源.sourceType === "epub" || 预览资源.sourceType==="mobi" ? Number.MAX_SAFE_INTEGER : Math.max(0, 预览资源.total - 1))));
-        设置资源详情加载状态("loaded");
+        await applyPages(结果);
       })
       .catch(() => {
         if (本次加载序号 !== 资源详情加载序号.current) return;
@@ -6015,6 +6471,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   function 关闭资源详情页面(已转场: unknown = false): void {
     if (手机布局 && 已转场 !== true) { void mobileNavigate(() => 关闭资源详情页面(true), 'detail-back', undefined, 手机详情封面起点.current); return; }
     if (整理保存中) return;
+    设置详情书签页预览Url(null);
+    if (详情回顶重校验帧Ref.current !== null) {
+      cancelAnimationFrame(详情回顶重校验帧Ref.current);
+      详情回顶重校验帧Ref.current = null;
+    }
+    设置手机详情菜单(false);
     资源详情加载序号.current += 1;
     资源详情文档预览源.current?.dispose();资源详情文档预览源.current=null;
     设置资源信息目标(null);
@@ -6045,6 +6507,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     void 保存资源当前进度(资源详情阅读资源, 起始页);
     打开阅读器({
       ...资源详情阅读资源,
+      ...(资源信息目标?.kind === "bookmark" ? { openedFromBookmark: true } : {}),
       readerInit: { settings: 界面设置快照.current, progress: 阅读进度表[资源详情阅读资源.resourceKey] ?? 资源详情阅读资源.readerInit?.progress ?? null },
       requestedPageId:资源详情阅读资源.pages[起始页]?.pageId,
     }, 起始页, 当前视图 === "recent" ? { source: "recent", currentKey: 资源详情阅读资源.resourceKey, items: [] } : undefined);
@@ -6254,6 +6717,31 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       if (thumb?.itemCount || (thumb?.childFolderCount ?? 0) > 0 || Boolean(thumb?.folderSummary && (thumb.folderSummary.folders > 0 || thumb.folderSummary.books > 0))) return false;
     }
     return true;
+  }
+
+  function 是合集文件夹资源(sourceType: 资源类型, sourcePath: string, view?: 选择视图): boolean {
+    if (sourceType !== "folder" || view === "virtual-folder") return false;
+    const thumb = 缩略图表[sourcePath];
+    return Boolean(
+      thumb?.itemCount
+      || (thumb?.childFolderCount ?? 0) > 0
+      || (thumb?.folderSummary && (thumb.folderSummary.folders > 0 || thumb.folderSummary.books > 0)),
+    );
+  }
+
+  function 过滤可加入书架资源(items: VirtualFolderItemInput[], view?: 选择视图): VirtualFolderItemInput[] {
+    const seen = new Set<string>();
+    const result: VirtualFolderItemInput[] = [];
+    for (const item of items) {
+      if (
+        seen.has(item.resourceKey)
+        || item.sourceType === "unknown"
+        || 是合集文件夹资源(item.sourceType, item.sourcePath, view)
+      ) continue;
+      seen.add(item.resourceKey);
+      result.push(item);
+    }
+    return result;
   }
 
   function 过滤可打标漫画(items: ResourceMetaInput[], view?: 选择视图): ResourceMetaInput[] {
@@ -6960,12 +7448,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     const bytes = thumb?.byteSize ?? (文件.type !== "folder" ? 文件.size : undefined);
     const mobileSize = !bytes ? undefined : bytes < 1024 * 1024 * .1 ? "<0.1MB" : `${Number((bytes / (1024 * 1024)).toFixed(1))}MB`;
     const info: 资源信息目标 | null = collection ? null : bookmark
-      ? { kind: "bookmark", item: bookmark, fileType: 文件.type, thumbnailUrl: thumb?.url }
+      ? { kind: "bookmark", item: bookmark, fileType: 文件.type, thumbnailUrl: 缩略图表[bookmark.sourcePath]?.url ?? null }
       : { kind: "resource", input, fileType: 文件.type, localPath: 文件.path, progressText: pages, thumbnailUrl: thumb?.url };
     return <MobileResourceCard key={key} id={key} index={index} bookmarkId={bookmark?.id} title={bookmark?.bookmarkTitle ?? input.title} type={文件.type}
       layout={手机卡片布局} thumbnail={thumb?.url} tags={tags} bookmarkDate={bookmark ? new Date(bookmark.createdAt).toLocaleDateString("sv-SE") : undefined} pages={collection ? thumb?.itemCount ? `${thumb.itemCount} 项` : "" : mobilePages}
       size={bookmark ? undefined : mobileSize}
-      invalid={路径是否失效(文件.path)} favorite={收藏Key集合.has(input.resourceKey)}
+      invalid={路径是否失效(文件.path)} favorite={收藏Key集合.has(input.resourceKey)} marqueeTitle={手机布局 && 移动端标题滚动}
       onFavorite={collection || bookmark || input.sourceType === "unknown" ? undefined : () => { if (input.sourceType !== "unknown") void 切换收藏({ ...input, sourceType: input.sourceType }); }}
       onInfo={info ? () => 打开资源详情页面(info) : undefined} onOpen={open}
       onHold={() => { if (当前选择视图 && !手机排序中) { 设置手机操作目标({view:当前选择视图,key,input,info}); 设置选择模式(当前选择视图); 设置已选项目Key集合(old=>new Set([...(选择模式===当前选择视图?old:[]),key])); } }}
@@ -6980,7 +7468,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
   function 关闭加入书架选择(): void {
     if (删除确认处理中) return;
-    设置加入虚拟文件夹目标(null);设置加入书架搜索内容("");设置加入书架目标书架栏ID(null);
+    设置加入虚拟文件夹目标(null);设置手机详情菜单(false);设置加入书架搜索内容("");设置加入书架目标书架栏ID(null);
   }
 
   function 渲染加入书架选择器() {
@@ -6994,6 +7482,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   }
 
   async function 打开资源所在目录(input: ResourceMetaInput): Promise<void> {
+    if (资源信息目标) 关闭资源详情页面(true);
     设置手机操作目标(null); 退出选择模式(); 取消手机后台打开请求();
     设置手机筛选展开(false); 设置搜索内容(''); 设置已选标签列表([]);
     if (window.omicomic.openResourceDirectory) {
@@ -7031,13 +7520,14 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         : target.view === "virtual-folder" ? 当前虚拟文件夹?.items.find(item => item.resourceKey === key) : bookmark;
       const file = target.view === "directory" ? 当前目录?.items.find(item => item.id === key) : undefined;
       const input = file ? 获取文件资源元数据输入(file) : item ? {resourceKey:item.resourceKey,sourcePath:item.sourcePath,sourceType:item.sourceType,title:item.title} : null;
-      if (input) target = {...target,key,input,info:bookmark ? {kind:"bookmark",item:bookmark,fileType:bookmark.sourceType,thumbnailUrl:书签预览表[bookmark.id]?.url} : input.sourceType === "folder" && 缩略图表[input.sourcePath]?.itemCount ? null : {kind:"resource",input,fileType:input.sourceType,localPath:input.sourcePath,thumbnailUrl:缩略图表[input.sourcePath]?.url}};
+      if (input) target = {...target,key,input,info:bookmark ? {kind:"bookmark",item:bookmark,fileType:bookmark.sourceType,thumbnailUrl:缩略图表[bookmark.sourcePath]?.url ?? null} : input.sourceType === "folder" && 缩略图表[input.sourcePath]?.itemCount ? null : {kind:"resource",input,fileType:input.sourceType,localPath:input.sourcePath,thumbnailUrl:缩略图表[input.sourcePath]?.url}};
     }
     const close = () => { if (!multi) 设置手机操作目标(null); };
     const resourceInputs = () => multi ? 获取已选资源输入(target.view) : [target.input];
+    const shelfInputs = 过滤可加入书架资源(resourceInputs(), target.view);
     const rename: MobileAction = { label: target.view === "bookmarks" ? "重命名书签" : "重命名", icon: "rename", disabled: count !== 1, onClick: () => { if(target.view === "bookmarks") 设置书签重命名(书签列表.find(item => item.id===target.key) ?? null); else 设置本地文件目标({path:target.input.sourcePath,title:target.input.title,mode:"rename"}); close(); } };
     const info: MobileAction = { label: "信息页", icon: "ⓘ", disabled: !target.info || count !== 1, onClick: () => { if (target.info) 打开资源详情页面(target.info); close(); } };
-    const add: MobileAction = { label: "加入书架", icon: "＋", disabled: count === 0, onClick: () => { 选择已有虚拟文件夹加入(resourceInputs(), count > 1 ? `已选择 ${count} 个资源` : target.input.title); close(); } };
+    const add: MobileAction = { label: "加入书架", icon: "＋", disabled: shelfInputs.length === 0, onClick: () => { void 选择已有虚拟文件夹加入(shelfInputs, shelfInputs.length > 1 ? `已选择 ${shelfInputs.length} 个资源` : shelfInputs[0].title); close(); } };
     const remove: MobileAction = { label: target.view === "bookmarks" ? "删除书签" : target.view === "favorites" ? "删除收藏" : target.view === "recent" ? "删除历史" : "删除", icon: "⌫", disabled: count === 0, onClick: () => {
       if (target.view === "directory") 设置本地文件目标({path:target.input.sourcePath,paths:resourceInputs().map(input => input.sourcePath),title:count > 1 ? `${count} 个资源` : target.input.title,mode:"delete"});
       else if (multi) 请求删除选中(target.view);
@@ -7050,6 +7540,27 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     const floating: MobileAction[] = [];
     const openPath: MobileAction = {label:'打开路径',icon:'open-folder',disabled:count !== 1,onClick:() => { void 打开资源所在目录(target.input); }};
     if (target.view === 'recent') floating.push(openPath);
+    if (target.view === "directory") {
+      const inSubfolder = Boolean(当前目录 && 当前根目录 && normalizeCoverPath(当前目录.path) !== normalizeCoverPath(当前根目录));
+      const currentParentTarget = 当前目录 ? getFolderCoverTarget(目录封面表, 当前目录.path) : undefined;
+      const alreadyParentCover = Boolean(currentParentTarget && normalizeCoverPath(currentParentTarget) === normalizeCoverPath(target.input.sourcePath));
+      if (inSubfolder && target.input.sourceType !== "unknown") {
+        floating.push({
+          label: "设为封面",
+          icon: "▧",
+          disabled: count !== 1 || alreadyParentCover,
+          onClick: () => { if (当前目录) void 更新目录设定封面(当前目录.path, target.input.sourcePath); close(); },
+        });
+      }
+      if (target.input.sourceType === "folder" && Boolean(getFolderCoverTarget(目录封面表, target.input.sourcePath))) {
+        floating.push({
+          label: "重置封面",
+          icon: "reset",
+          disabled: count !== 1,
+          onClick: () => { void 更新目录设定封面(target.input.sourcePath, null); close(); },
+        });
+      }
+    }
     if (["virtual-folder","favorites","bookmarks"].includes(target.view)) {
       floating.push({label:"置顶",icon:"↑",disabled:count === 0,onClick:() => { const keys = 手机当前排序Keys(); const selected = multi ? [...已选项目Key集合] : [target.key]; void 手机保存卡片顺序([...keys.filter(key => selected.includes(key)),...keys.filter(key => !selected.includes(key))]); close(); }},
         {label:手机排序中 ? "完成排序" : "排序",icon:"↕",active:手机排序中,onClick:() => { if (!手机排序中) { 设置选择模式(target.view); 设置已选项目Key集合(new Set(当前选择视图Key列表)); } 设置手机排序中(value => !value); }});
@@ -7057,7 +7568,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     if (target.view === "virtual-folder") floating.push(add,
       {label:"移入书架",icon:"↗",disabled:count === 0,onClick:() => { 打开批量转存到书架弹窗("move",resourceInputs(),target.input.title); close(); }},
       {label:"移出书架",icon:"−",disabled:count === 0,onClick:() => { if (multi) 请求删除选中("virtual-folder"); else 请求右键删除记录("virtual-folder",target.key); close(); }});
-    if (target.view === 'virtual-folder') floating.push(openPath);
+    if (["virtual-folder","favorites","bookmarks"].includes(target.view)) floating.push(openPath);
     if (target.view !== "bookmarks") {
       const taggable = 过滤可打标漫画(resourceInputs(), target.view);
       if (taggable.length > 0) {
@@ -7639,11 +8150,11 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const 正在显示书签 = 当前视图 === "bookmarks";
   const 正在显示虚拟文件夹 = 当前视图 === "virtual-folder";
   const 正在显示非目录视图 = 正在显示最近打开 || 正在显示书架 || 正在显示收藏 || 正在显示书签 || 正在显示虚拟文件夹;
-  const 可以返回 = 当前视图 === "directory" && Boolean(当前目录?.parentPath && 当前根目录 && 当前目录.path !== 当前根目录) && !正在读取;
+  const 可以返回 = 当前视图 === "directory" && Boolean(当前目录?.parentPath && 当前根目录 && 当前目录.path !== 当前根目录) && !显示读取指示;
   const 可以前进 = 历史记录.index >= 0
     && 历史记录.index < 历史记录.entries.length - 1
     && 当前视图 === "directory"
-    && !正在读取;
+    && !显示读取指示;
   const 视图标题 = 正在显示最近打开
     ? 阅读记录标题
     : 正在显示书架
@@ -7743,6 +8254,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     const 当前标签 = 解析标签输入(整理标签输入);
     const 资源Key = 是书签 ? 资源信息目标.item.resourceKey : 资源信息目标.input.resourceKey;
     const 阅读进度 = 阅读进度表[资源Key] ?? null;
+    const 书签定位中 = 手机布局 && 是书签 && 资源详情加载状态 === "loading";
     const 总页数 = 资源详情阅读资源?.total || (是书签 ? 资源信息目标.item.totalPages : 阅读进度?.totalPages ?? 0);
     const 当前页索引 = 是书签
       ? 资源信息目标.item.pageIndex
@@ -7757,10 +8269,60 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     return (
       <section
         ref={资源详情滚动容器}
+        data-detail-kind={是书签 ? "bookmark" : "resource"}
         className={`resource-detail-page ${!手机布局 && 资源详情顶部折叠 ? "is-header-collapsed" : ""}`}
         aria-labelledby="resource-detail-title"
       >
-        {手机布局 && <header className="mobile-detail-toolbar"><button className="mobile-icon-button" aria-label={t("返回资源列表")} onClick={() => void 返回手机上一页()}><MobileIcon name="back"/></button><button className="mobile-icon-button" aria-label={t("详情操作")} onClick={() => 设置手机详情菜单(true)}><MobileIcon name="more"/></button></header>}
+        {手机布局 && (
+          <header className="mobile-detail-toolbar">
+            <button className="mobile-icon-button" aria-label={t("返回资源列表")} onClick={() => void 返回手机上一页()}>
+              <MobileIcon name="back"/>
+            </button>
+            <div className="mobile-detail-toolbar-actions">
+              {详情可收藏 && (
+                <button
+                  type="button"
+                  className={`mobile-icon-button mobile-detail-favorite-button ${详情已收藏 ? "is-active" : ""}`}
+                  aria-label={详情已收藏 ? t("取消收藏") : t("收藏")}
+                  aria-pressed={详情已收藏}
+                  onClick={() => { if (详情收藏输入) void 切换收藏(详情收藏输入); }}
+                >
+                  <MobileIcon name="heart"/>
+                </button>
+              )}
+              <button className="mobile-icon-button" aria-label={t("详情操作")} onClick={() => 设置手机详情菜单(true)}>
+                <MobileIcon name="more"/>
+              </button>
+            </div>
+          </header>
+        )}
+        {手机布局 && 手机详情显示回顶 && (
+          <button
+            type="button"
+            className="mobile-detail-back-to-top"
+            aria-label={t("回到顶部")}
+            onPointerDown={(event) => {
+              if (event.isPrimary === false || (event.pointerType === "mouse" && event.button !== 0)) return;
+              event.stopPropagation();
+              详情回顶按压Ref.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+            }}
+            onPointerUp={(event) => {
+              const press = 详情回顶按压Ref.current;
+              详情回顶按压Ref.current = null;
+              if (!press || press.pointerId !== event.pointerId) return;
+              event.stopPropagation();
+              const dx = Number.isFinite(event.clientX) ? event.clientX - press.x : 0;
+              const dy = Number.isFinite(event.clientY) ? event.clientY - press.y : 0;
+              if (Math.hypot(dx, dy) <= 14) {
+                滚动到详情顶部(true);
+              }
+            }}
+            onPointerCancel={() => { 详情回顶按压Ref.current = null; }}
+            onClick={() => 滚动到详情顶部(false)}
+          >
+            <MobileIcon name="back-to-top"/>
+          </button>
+        )}
         <div className="resource-detail-compact-shell">
           <div className="resource-detail-compact-bar" aria-hidden={!资源详情顶部折叠}>
             <div className="resource-detail-compact-copy">
@@ -7801,7 +8363,21 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             <p className="resource-detail-kicker">
               {是书签 ? t("书签资源") : 信息.label}{手机布局 && 总页数 > 0 ? tr` · 共 ${总页数} ${t(阅读单位)}` : ""}
             </p>
-            <h2 id="resource-detail-title">{标题}</h2>
+            <div className="resource-detail-heading-row">
+              <h2 id="resource-detail-title">{标题}</h2>
+              {!手机布局 && 详情可收藏 && (
+                <button
+                  type="button"
+                  className={`resource-detail-favorite-button ${详情已收藏 ? "is-active" : ""}`}
+                  aria-label={详情已收藏 ? t("取消收藏") : t("收藏")}
+                  aria-pressed={详情已收藏}
+                  title={详情已收藏 ? t("取消收藏") : t("收藏")}
+                  onClick={() => { if (详情收藏输入) void 切换收藏(详情收藏输入); }}
+                >
+                  <MobileIcon name="heart"/>
+                </button>
+              )}
+            </div>
             <div className="resource-detail-reading-launch">
               <div className="resource-detail-reading-status">
                 <div className="resource-detail-progress-copy">
@@ -7868,13 +8444,27 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     <div className="resource-detail-path-popover" role="dialog" aria-label={t("资源路径")}>
                       <span>{t("资源路径")}</span>
                       <p>{路径}</p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          复制路径(路径);
-                          设置资源详情路径浮层打开(false);
-                        }}
-                      >{t("复制路径")}</button>
+                      <div className="resource-detail-path-actions">
+                        <button
+                          type="button"
+                          className="resource-detail-path-open-button"
+                          onClick={() => {
+                            设置资源详情路径浮层打开(false);
+                            if (详情资源输入) {
+                              关闭资源详情页面();
+                              void 打开资源所在目录(详情资源输入);
+                            }
+                          }}
+                        >{t("打开路径")}</button>
+                        <button
+                          type="button"
+                          className="resource-detail-path-copy-button"
+                          onClick={() => {
+                            复制路径(路径);
+                            设置资源详情路径浮层打开(false);
+                          }}
+                        >{t("复制路径")}</button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -7896,7 +8486,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
               aria-label={t("页面缩略图")}
               tabIndex={0}
             >
-              {资源详情加载状态 === "loading" && Array.from({ length: 8 }, (_, 索引) => (
+              {资源详情加载状态 === "loading" && !书签定位中 && Array.from({ length: 8 }, (_, 索引) => (
                 <span className="resource-detail-thumbnail-placeholder" key={索引} aria-hidden="true" />
               ))}
               {资源详情加载状态 === "error" && (
@@ -7908,7 +8498,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
               {资源详情加载状态 === "loaded" && 资源详情阅读资源 && !资源详情文档预览源.current && (类型 === "epub" || 类型==="mobi") && (
                 <div className="resource-detail-preview-empty"><strong>{信息.label}{t(" 文档")}</strong><span>{t("使用上方阅读按钮打开，沿用当前阅读模式。")}</span></div>
               )}
-              {isActive && 资源详情阅读资源 && <ContinuousDetailPreviews key={资源详情阅读资源.resourceKey} ref={资源详情预览导航} documentSource={资源详情文档预览源.current??undefined} container={资源详情预览滚动容器} scrollContainer={手机布局?资源详情滚动容器:undefined} pages={资源详情阅读资源.pages} columns={手机布局?3:获取卡片列数(详情缩略图缩放)} initialIndex={资源详情所选页} selectedIndex={手机布局?资源详情所选页:undefined} onSelect={手机布局?设置资源详情所选页:undefined} onGroupChange={设置资源详情预览页} onOpen={index=>{设置资源详情所选页(index);打开资源详情阅读器(index);}}/>}
+              {isActive && (资源详情阅读资源 || 书签定位中) && <ContinuousDetailPreviews key={`${资源Key}:${资源详情会话序号}`} ref={资源详情预览导航} documentSource={资源详情文档预览源.current??undefined} container={资源详情预览滚动容器} scrollContainer={手机布局?资源详情滚动容器:undefined} pages={资源详情阅读资源?.pages ?? []} pendingCount={书签定位中 ? Math.max(总页数, 资源详情所选页 + 1) : undefined} columns={手机布局?3:获取卡片列数(详情缩略图缩放)} initialIndex={资源详情所选页} selectedFallbackPreviewUrl={是书签 && 资源详情所选页 === 资源信息目标.item.pageIndex?详情书签页预览Url:null} selectedIndex={手机布局||是书签?资源详情所选页:undefined} onSelect={手机布局?设置资源详情所选页:undefined} onGroupChange={设置资源详情预览页} onOpen={index=>{设置资源详情所选页(index);打开资源详情阅读器(index);}}/>}
             </div>
           </section>
 
@@ -7938,7 +8528,14 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         onQuery={value => { 设置当前视图搜索内容(value); 回到第一页(); }}
         onSearch={open => open ? 设置手机筛选展开(true) : 取消当前搜索()} />}
       {书签重命名 && <RenameBookmarkDialog bookmark={书签重命名} onClose={() => 设置书签重命名(null)} onSaved={item => { 设置书签列表(old => old.map(value => value.id===item.id ? item : value)); if(资源信息目标?.kind==='bookmark' && 资源信息目标.item.id===item.id) 设置资源信息目标({...资源信息目标,item}); }}/>}
-      {手机布局 && isActive && 手机详情菜单 && 资源信息目标 && <MobileSheet title={t("漫画操作")} showHeading={false} onClose={() => 设置手机详情菜单(false)}>
+      {手机布局 && isActive && 手机详情菜单 && 资源信息目标 && <MobileSheet title={t("漫画操作")} showHeading={false} overlayClassName={加入虚拟文件夹目标 ? "is-under-stacked-sheet" : ""} beforeClose={() => !删除确认处理中 && !加入虚拟文件夹目标} onClose={() => 设置手机详情菜单(false)}>
+        {详情资源输入 && <button className="mobile-settings-link" onClick={() => {
+          const target = 详情资源输入;
+          void 选择已有虚拟文件夹加入([target], target.title).then((opened) => {
+            if (!opened) 设置手机详情菜单(false);
+          });
+        }}><MobileIcon name="shelf"/>{t("加入书架")}</button>}
+        {详情资源输入 && <button className="mobile-settings-link" onClick={() => { 设置手机详情菜单(false); 关闭资源详情页面(true); void 打开资源所在目录(详情资源输入); }}><MobileIcon name="open-folder"/>{t("打开路径")}</button>}
         <button className="mobile-settings-link" onClick={() => { if(资源信息目标.kind==='bookmark') 设置书签重命名(资源信息目标.item); else 打开详情文件操作("rename"); 设置手机详情菜单(false); }}><MobileIcon name="rename"/>{资源信息目标.kind==='bookmark' ? t("重命名书签") : t("重命名")}</button>
         <button className="mobile-settings-link" onClick={() => { 打开详情文件操作("delete"); 设置手机详情菜单(false); }}><MobileIcon name="delete"/>{t("删除")}</button>
       </MobileSheet>}
@@ -8224,12 +8821,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           </div>
                 <button
                   type="button"
-                  className={`library-refresh-button ${正在读取 || 正在检查全局无效资源 ? "is-refreshing" : ""}`}
-                  disabled={正在读取 || 正在检查全局无效资源}
+                  className={`library-refresh-button ${显示读取指示 || 正在检查全局无效资源 ? "is-refreshing" : ""}`}
+                  disabled={显示读取指示 || 正在检查全局无效资源}
                   onClick={() => void 处理刷新按钮()}
                   title={t("刷新并检测失效资源")}
                   aria-label={t("刷新并检测失效资源")}
-                  aria-busy={正在读取 || 正在检查全局无效资源}
+                  aria-busy={显示读取指示 || 正在检查全局无效资源}
                 >
                   <svg className="navigation-refresh-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
                     <path d="M15.6 7.5A6 6 0 1 0 16 11M15.6 3.8v3.9h-3.9" />
@@ -8240,6 +8837,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
         {资源信息目标 && !手机布局 && <div className="resource-detail-footer">
           <div className="resource-detail-file-actions">
+            {详情资源输入 && <button type="button" className="resource-detail-action" onClick={() => void 选择已有虚拟文件夹加入([详情资源输入], 详情资源输入.title)}><span>{t("加入书架")}</span></button>}
             <button type="button" className="resource-detail-action" onClick={() => 设置当前右侧抽屉('quick-tags')}><span>{t('快速标签')}</span></button>
             <button type="button" className="resource-detail-action" aria-label={t("重命名本地文件")} onClick={() => 打开详情文件操作("rename")}><span>{t("重命名")}</span></button>
             <button type="button" className="resource-detail-action" onClick={() => 打开详情文件操作("delete")}><span>{t("删除…")}</span></button>
@@ -8893,7 +9491,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                           kind: "bookmark",
                           item: 项目,
                           fileType: 文件.type,
-                          thumbnailUrl: 缩略图.url,
+                          thumbnailUrl: 缩略图表[项目.sourcePath]?.url ?? null,
                         })}
                       </span>
 
@@ -9080,7 +9678,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             )
           ) : 目录穿透搜索 && 筛选排序后项目.length === 0 && (目录索引.loading || 目录索引.error) ? (
             <div className="empty-library compact-empty" role="status"><div className="empty-illustration" aria-hidden="true"><AppIcon name="search"/></div><h2>{t(目录索引.error || "正在搜索资源库…")}</h2><p>{t("搜索范围包括当前资源库的全部子目录。")}</p></div>
-          ) : 正在读取 && (!手机布局 || !当前目录) ? (
+          ) : 正在读取 && !当前目录 ? (
             手机布局 ? null : <div className="empty-library compact-empty">
               <div className="loading-mark" aria-hidden="true">…</div>
               <h2>{t("正在读取目录")}</h2>
@@ -9204,6 +9802,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                           src={缩略图.url}
                           alt=""
                           loading="eager"
+                          decoding="sync"
                           draggable={false}
                           onError={() => {
                             设置缩略图表((原表) => ({
@@ -9422,7 +10021,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
               <div className="settings-window-layout">
                 <nav className="settings-category-nav" aria-label={t("设置分类")} role="tablist" aria-orientation="vertical">
-                  {设置分类选项.filter(分类 => !手机布局 || 分类.id !== "progress").map((分类) => {
+                  {设置分类选项.filter(分类 => !手机布局 || (分类.id !== "progress" && 分类.id !== "shortcuts")).map((分类) => {
                     const 是当前分类 = 当前设置分类 === 分类.id;
                     return (
                       <button
@@ -10001,6 +10600,21 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     />
                   </label>
                 </section>
+                {!手机布局 && (
+                  <section
+                    id="settings-section-shortcuts"
+                    className="settings-section"
+                    role="tabpanel"
+                    data-settings-category="shortcuts"
+                    aria-labelledby="settings-category-shortcuts"
+                    hidden={当前设置分类 !== "shortcuts"}
+                  >
+                    <DesktopShortcutSettings
+                      value={桌面快捷键}
+                      onChange={(next) => 保存界面设置({ desktopShortcuts: next })}
+                    />
+                  </section>
+                )}
                 <section id="settings-section-about" className="settings-section" role="tabpanel" data-settings-category="about" aria-labelledby="settings-category-about" hidden={当前设置分类 !== "about"}>
                   <AboutOmiComic active={当前设置分类 === "about"} />
                 </section>
@@ -10252,7 +10866,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
               role="menuitem"
               onClick={() => {
                 const 目标 = 获取目录资源右键整理目标(资源菜单.input, 资源菜单.itemKey);
-                选择已有虚拟文件夹加入(目标.items, 目标.title, { x: 资源菜单.x, y: 资源菜单.y });
+                const 可加入 = 过滤可加入书架资源(目标.items, "directory");
+                if (可加入.length === 0) {
+                  设置错误信息("合集文件夹不能直接加入书架，请进入目录选择具体漫画。");
+                } else {
+                  void 选择已有虚拟文件夹加入(可加入, 可加入.length > 1 ? `已选择 ${可加入.length} 个资源` : 可加入[0].title, { x: 资源菜单.x, y: 资源菜单.y });
+                }
                 设置资源菜单(null);
               }}
             >{t("加入书架")}</button>
@@ -10285,6 +10904,44 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
             <div className="context-menu-separator" role="separator" />
             </>}
             {渲染菜单选择文件(() => 设置资源菜单(null))}
+            {(() => {
+              const 可设为上级封面 = Boolean(
+                当前目录
+                && 当前根目录
+                && normalizeCoverPath(当前目录.path) !== normalizeCoverPath(当前根目录)
+                && 资源菜单.fileType !== "unknown",
+              );
+              const 当前上级目标 = 可设为上级封面 && 当前目录 ? getFolderCoverTarget(目录封面表, 当前目录.path) : undefined;
+              const 已是上级封面 = Boolean(当前上级目标 && normalizeCoverPath(当前上级目标) === normalizeCoverPath(资源菜单.localPath));
+              const 有自定义目录封面 = 资源菜单.fileType === "folder" && Boolean(getFolderCoverTarget(目录封面表, 资源菜单.localPath));
+              if (!可设为上级封面 && !有自定义目录封面) return null;
+              return (
+                <>
+                  <div className="context-menu-separator" role="separator" />
+                  {可设为上级封面 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={已是上级封面}
+                      onClick={() => {
+                        if (当前目录) void 更新目录设定封面(当前目录.path, 资源菜单.localPath);
+                        设置资源菜单(null);
+                      }}
+                    >{t("设为封面")}</button>
+                  )}
+                  {有自定义目录封面 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        void 更新目录设定封面(资源菜单.localPath, null);
+                        设置资源菜单(null);
+                      }}
+                    >{t("清除设定封面")}</button>
+                  )}
+                </>
+              );
+            })()}
             <div className="context-menu-separator" role="separator" />
             <button type="button" role="menuitem" onClick={() => { 设置本地文件目标({ path: 资源菜单.localPath, title: 资源菜单.input.title, mode: "rename" }); 设置资源菜单(null); }}>{t("重命名本地文件")}</button>
             <div className="context-menu-separator" role="separator" />
@@ -10836,7 +11493,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   kind: "bookmark",
                   item: 书签菜单.项目,
                   fileType: 书签菜单.项目.sourceType,
-                  thumbnailUrl: 书签预览表[书签菜单.项目.id]?.url ?? 书签菜单.项目.thumbnailUrl ?? null,
+                  thumbnailUrl: 缩略图表[书签菜单.项目.sourcePath]?.url ?? null,
                 });
                 设置书签菜单(null);
               }}
@@ -11054,7 +11711,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           </ModalOverlay>
         )}
         {加入虚拟文件夹目标 && (!手机布局 || isActive) && (手机布局 ? (
-          <MobileSheet title={t("加入书架")} onClose={关闭加入书架选择} beforeClose={()=>!删除确认处理中}>
+          <MobileSheet title={t("加入书架")} onClose={关闭加入书架选择} onDismissStart={() => 设置手机详情菜单(false)} beforeClose={()=>!删除确认处理中}>
             {渲染加入书架选择器()}
           </MobileSheet>
         ) : (

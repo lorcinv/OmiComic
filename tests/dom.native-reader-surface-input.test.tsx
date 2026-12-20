@@ -240,7 +240,15 @@ it('sends every mounted panorama slot without expanding clipped coverage and dis
     minDelta:-740,maxDelta:115,vertical:true,rtl:false,syncAck:8,strip:[{url:'a',alpha:.5},{url:'offscreen',alpha:.5}]}});
   expect(geometry().slots).toHaveLength(1);expect(geometry().expected).toHaveLength(1);
   const strip=stage.querySelector<HTMLElement>('.is-panorama-strip')!;
+  const cold=document.createElement('figure');
+  cold.className='reader-page-frame';
+  cold.innerHTML='<div class="reader-page-loading"></div>';
+  cold.getBoundingClientRect=()=>new DOMRect(10,900,480,650);
+  await mutations(()=>strip.append(cold));nextFrame();
+  expect(geometry().nativePanorama.missingPages).toEqual([[10,900,490,1550]]);
+  expect(geometry().expected).toHaveLength(1);
   await mutations(()=>strip.replaceChildren());nextFrame();
+  expect(geometry().nativePanorama.missingPages).toEqual([]);
   expect(geometry().nativePanorama).toMatchObject({enabled:true,strip:[]});
   const pending=document.createElement('figure');
   await mutations(()=>strip.append(pending));nextFrame();
@@ -258,4 +266,48 @@ it('sends every mounted panorama slot without expanding clipped coverage and dis
   await mutations(()=>{dialog.open=true;document.body.append(dialog);});nextFrame();
   expect(geometry().nativePanorama.enabled).toBe(false);
   dialog.remove();
+});
+
+it('keeps the logical body key while a native URL is pending',async()=>{
+  function Strip(){
+    const stage=useRef<HTMLDivElement>(null);
+    useNativeReaderSurface(stage,17,true,true,false,undefined,{enabled:true,vertical:false,rtl:false,anchorKey:'book',
+      pages:()=>[{index:2,workKey:'p2',kind:'image'}],
+      bounds:()=>({enabled:true,minDelta:-500,maxDelta:0,syncAck:0})});
+    return <div ref={stage} className="reader-stage is-panorama"><div className="reader-page-spread is-panorama-strip">
+      <figure className="reader-page-frame" data-reader-page-index="2" data-native-work-key="p2"><div className="reader-page-loading"/></figure>
+    </div></div>;
+  }
+  const view=render(<Strip/>);nextFrame();
+  expect(geometry().nativePanorama).toMatchObject({keyedBodies:true,strip:[{workKey:'p2',url:''}],missingPages:[]});
+  await mutations(()=>{view.container.querySelector('figure')!.innerHTML='<span data-native-image="a"/>';});nextFrame();
+  expect(geometry().nativePanorama.strip).toMatchObject([{workKey:'p2',url:'a'}]);
+});
+
+it('keeps nativePanorama enabled when zoomed and emits cross-axis pan bounds',async()=>{
+  function ZoomedPanorama(){
+    const stage=useRef<HTMLDivElement>(null);
+    useNativeReaderSurface(stage,18,true,true,false,undefined,{enabled:true,vertical:true,rtl:false,anchorKey:'book:vertical:500x500:2',
+      bounds:()=>({enabled:true,minDelta:-1400,maxDelta:200,minCross:-250,maxCross:250,syncAck:3})});
+    return <div className="reader-layout"><div ref={stage} className="reader-stage is-panorama" data-reader-zoom="2">
+      <div className="reader-page-spread is-panorama-strip"><span data-native-image="a"/></div>
+    </div></div>;
+  }
+  render(<ZoomedPanorama/>);
+  nextFrame();
+  expect(geometry().nativePanorama).toMatchObject({enabled:true,minDelta:-1400,maxDelta:200,minCross:-250,maxCross:250,syncAck:3});
+});
+
+it('keeps unknown keyed pages in nativePanorama strip instead of missingPages',async()=>{
+  function UnknownStrip(){
+    const stage=useRef<HTMLDivElement>(null);
+    useNativeReaderSurface(stage,19,true,true,false,undefined,{enabled:true,vertical:true,rtl:false,anchorKey:'book-unknown',
+      pages:()=>[{index:5,workKey:'p5',kind:'unknown'}],
+      bounds:()=>({enabled:true,minDelta:-500,maxDelta:0,syncAck:0})});
+    return <div ref={stage} className="reader-stage is-panorama"><div className="reader-page-spread is-panorama-strip">
+      <figure className="reader-page-frame" data-reader-page-index="5" data-native-work-key="p5"><div className="reader-page-loading"/></figure>
+    </div></div>;
+  }
+  render(<UnknownStrip/>);nextFrame();
+  expect(geometry().nativePanorama).toMatchObject({keyedBodies:true,strip:[{workKey:'p5',url:''}],missingPages:[]});
 });

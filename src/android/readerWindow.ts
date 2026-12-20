@@ -1,13 +1,15 @@
 /** Android's native body cache must lead the drag direction. Visible bodies are
  * independently pinned by the native renderer, including a page behind us. */
 export function nativeReaderBodyCapacity(limit:number,states:Iterable<{native?:boolean;decodedBytes?:number;nativeCacheLimitBytes?:number}>){
-  let largest=4*1024*1024,deviceLimit=Infinity;
+  let total=0,count=0,deviceLimit=Infinity;
   for(const state of states)if(state.native){
-    largest=Math.max(largest,state.decodedBytes||16*1024*1024);
+    total+=state.decodedBytes||16*1024*1024;
+    count++;
     const ceiling=state.nativeCacheLimitBytes;
     if(ceiling!==undefined&&Number.isFinite(ceiling)&&ceiling>=0)deviceLimit=Math.min(deviceLimit,ceiling);
   }
-  return Math.max(2,Math.min(48,Math.floor(Math.min(limit,deviceLimit)/largest)));
+  const perPage=Math.max(4*1024*1024,count>0?total/count:4*1024*1024);
+  return Math.max(2,Math.min(48,Math.floor(Math.min(limit,deviceLimit)/perPage)));
 }
 export function nativePanoramaWindow(indices:number[],center:number,direction:number,capacity=48,behind=2){
   const sign=direction<0?-1:1;

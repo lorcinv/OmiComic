@@ -154,6 +154,98 @@ public class ReaderMotionTest {
     Shadows.shadowOf(Looper.getMainLooper()).idle();
   }
   private List<?> slots()throws Exception{return (List<?>)get(get(surface,"current"),"slots");}
+  @Test public void stopZoomAtEdgeYieldsFirstOutwardDragEvenBeforeAck()throws Exception{
+    pager();
+    JSONObject config=new JSONObject().put("anchorKey","book").put("enabled",true)
+      .put("safeArea",new JSONArray(new int[]{0,0,width,height}))
+      .put("minDx",-100).put("maxDx",100).put("minDy",-200).put("maxDy",200);
+    submit(frame("base",0,0,false).put("nativeZoomPan",config));
+    set(surface,"zoomPanBase",get(surface,"current"));
+    set(surface,"zoomPanFlinging",true);
+    set(surface,"zoomPanOffsetX",-100);
+    assertFalse(touch(true,ACTION_DOWN,200,200));
+    assertFalse((boolean)get(surface,"zoomPanFlinging"));
+    assertTrue(payload.getBoolean("settling"));
+    assertEquals(-100,payload.getDouble("dxCssPx"),.01);
+    assertFalse(touch(true,ACTION_MOVE,100,200));
+    assertFalse(surface.draggingZoomPan());
+    assertFalse(touch(true,ACTION_DOWN,200,200));
+    assertTrue(touch(true,ACTION_MOVE,280,200));
+    assertTrue(surface.draggingZoomPan());
+  }
+  @Test public void zoomTurnKeepsBothGroupsRigidAcrossLatePanAcks()throws Exception{
+    pager();
+    JSONArray area=new JSONArray(new int[]{0,0,width,height});
+    JSONObject side=new JSONObject().put("kind","native").put("direction",1).put("key","next")
+      .put("token",1).put("zoom",3).put("panX",400).put("panY",0).put("minY",-400).put("maxY",400)
+      .put("slots",new JSONArray().put(new JSONObject().put("url","a").put("rect",new JSONArray(new int[]{0,0,1200,1800}))));
+    JSONObject config=new JSONObject().put("anchorKey","book").put("enabled",true).put("safeArea",area)
+      .put("minDx",-100).put("maxDx",100).put("minDy",-200).put("maxDy",200)
+      .put("turn",new JSONObject().put("safeArea",area).put("right",side));
+    JSONObject data=frame("base",-700,0,false).put("pageKey","start").put("nativeZoomPan",config);
+    submit(data);
+    set(surface,"zoomPanBase",get(surface,"current"));
+    set(surface,"zoomPanFlinging",true);
+    set(surface,"zoomPanOffsetX",-100);
+    set(surface,"zoomPanOffsetY",-50);
+    assertFalse(touch(true,ACTION_DOWN,300,200));
+    assertTrue(touch(true,ACTION_MOVE,155,200));
+    assertNull(get(surface,"zoomPanBase"));
+    assertTrue((boolean)get(surface,"swipeDragging"));
+    int offset=(int)get(surface,"swipeOffsetPx");
+    assertEquals(-127,offset);
+    drawWhileLocked();
+    Bitmap before=screen.copy(Bitmap.Config.ARGB_8888,false);
+    submit(data.put("zoomPanSyncAck",payload.getLong("syncSeq")));
+    assertTrue(before.sameAs(screen));
+    assertEquals(Color.WHITE,screen.getPixel(350,200));
+    assertNotEquals(Color.WHITE,screen.getPixel(80,200));
+    touch(false,ACTION_UP,155,200);
+    for(int i=0;i<30&&get(surface,"swipeBase")!=null;i++)tick();
+    assertEquals("native-swipe-commit",events.get(events.size()-1));
+    assertEquals(400,payload.getDouble("panX"),0);
+    assertEquals(-50,payload.getDouble("panY"),0);
+  }
+  @Test public void entryPoseRequiresPaintedSameSessionAndPreservesProjection()throws Exception{
+    pager();
+    JSONObject frame=frame("base",0,0,false).put("zoom",1);
+    JSONArray rect=new JSONArray(new int[]{0,8,390,593});
+    frame.getJSONArray("slots").getJSONObject(0).put("rect",rect);
+    frame.put("expected",new JSONArray().put(rect));
+    invoke(surface,"applyFrame",new Class[]{JSONObject.class},frame);
+    assertNull(surface.entryPages(1));
+    draw();
+    assertNull(surface.entryPages(2));
+    assertEquals(585,surface.entryPages(1).getJSONObject(0).getInt("height"));
+    assertEquals(Color.RED,screen.getPixel(100,10));
+    assertEquals(Color.BLUE,screen.getPixel(100,590));
+    Bitmap before=screen.copy(Bitmap.Config.ARGB_8888,false);
+    submit(frame.put("panorama",true));
+    assertTrue(before.sameAs(screen));
+  }
+  @Test public void panoramaAnchorsInsideTallPageWhenItsHeightChanges()throws Exception{
+    pager();submit(panorama(true,0,0));
+    touch(true,ACTION_DOWN,200,480);
+    assertTrue(touch(true,ACTION_MOVE,200,240));
+    JSONObject resized=panorama(true,-240,payload.getLong("syncSeq"));
+    JSONArray strip=resized.getJSONObject("nativePanorama").getJSONArray("strip");
+    strip.getJSONObject(0).put("rect",new JSONArray(new int[]{0,-240,400,560}));
+    strip.getJSONObject(1).put("rect",new JSONArray(new int[]{0,560,400,1160}));
+    submit(resized);
+    // 540/600 under the centre before reflow must remain 720/800 afterwards.
+    assertEquals(-180,get(surface,"panoramaOffsetPx"));
+  }
+  @Test public void panoramaDragDoesNotRebindEachSample()throws Exception{
+    pager();submit(panorama(true,0,0));
+    touch(true,ACTION_DOWN,200,480);
+    assertTrue(touch(true,ACTION_MOVE,200,410));
+    for(int i=0;i<20;i++){
+      touch(false,ACTION_MOVE,200,407-i*3);
+      tick();
+      assertEquals(-73-i*3,get(surface,"panoramaOffsetPx"));
+    }
+    assertEquals(1,get(surface,"panoramaBinds"));
+  }
   private JSONObject panorama(boolean vertical,int shift,long ack)throws Exception{
     JSONObject data=frame("base",0,0,true).put("zoom",1).put("panoramaSyncAck",ack);
     int x=vertical?0:shift,y=vertical?shift:0;
@@ -165,6 +257,76 @@ public class ReaderMotionTest {
     return data.put("nativePanorama",new JSONObject().put("enabled",true).put("vertical",vertical)
       .put("safeArea",new JSONArray(new int[]{0,30,400,580})).put("anchorKey","book").put("syncAck",ack)
       .put("minDelta",-1200-shift).put("maxDelta",-shift).put("strip",strip));
+  }
+  @Test public void nativeRunwayStopsAtMissingBodyAndAlwaysSendsSettlement()throws Exception{
+    pager();
+    JSONObject frame=panorama(true,0,0);
+    frame.getJSONObject("nativePanorama").getJSONArray("strip").put(
+      new JSONObject().put("url","b").put("rect",new JSONArray(new int[]{0,1200,400,1800})));
+    submit(frame);
+    touch(true,ACTION_DOWN,200,480);
+    assertTrue(touch(true,ACTION_MOVE,200,250));
+    set(surface,"panoramaFlinging",true);
+    set(surface,"panoramaSpeed",-1d);
+    set(surface,"panoramaOffsetPx",-300);
+    set(surface,"lastSyncTime",SystemClock.uptimeMillis()-200);
+    events.clear();
+    invoke(surface,"syncPanorama",new Class[]{boolean.class},false);
+    assertTrue(events.isEmpty());
+    Object config=get(get(surface,"panoramaBase"),"panoramaConfig");
+    List slots=(List)get(get(config,"strip"),"slots");
+    set(slots.get(1),"drawBitmap",null);
+    invoke(surface,"syncPanorama",new Class[]{boolean.class},false);
+    assertEquals(1,events.size());
+    invoke(surface,"syncPanorama",new Class[]{boolean.class},true);
+    assertTrue(payload.getBoolean("settling"));
+  }
+  @Test public void firstMoveUsesPreparedStripWithoutCacheLock()throws Exception{
+    pager();
+    JSONObject frame=panorama(false,0,0);
+    frame.getJSONObject("nativePanorama").put("preparedMotion",true);
+    submit(frame);
+    touch(true,ACTION_DOWN,390,100);
+    Object lock=get(surface,"cacheLock");
+    CountDownLatch held=new CountDownLatch(1),done=new CountDownLatch(1);
+    FutureTask<Boolean> probe=new FutureTask<>(()->{
+      synchronized(lock){held.countDown();return done.await(2,TimeUnit.SECONDS);}
+    });
+    new Thread(probe).start();
+    assertTrue(held.await(2,TimeUnit.SECONDS));
+    try{
+      touch(true,ACTION_MOVE,300,100);draw();
+      assertEquals(Color.WHITE,screen.getPixel(320,100));
+      touch(false,ACTION_MOVE,280,100);draw();
+      assertEquals(Color.WHITE,screen.getPixel(300,100));
+    }finally{done.countDown();}
+    assertTrue("first MOVE blocked on cacheLock",probe.get());
+    touch(false,ACTION_CANCEL,280,100);
+    submit(panorama(false,-110,payload.getLong("syncSeq")));
+    assertNull(get(surface,"panoramaBase"));
+  }
+  @Test public void firstMoveWithColdSlotDoesNotBlockOnCacheLock()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    cache.remove("a");
+    JSONObject frame=panorama(false,0,0);
+    frame.getJSONObject("nativePanorama").put("preparedMotion",true);
+    submit(frame);
+    touch(true,ACTION_DOWN,390,100);
+    Object lock=get(surface,"cacheLock");
+    CountDownLatch held=new CountDownLatch(1),done=new CountDownLatch(1);
+    FutureTask<Boolean> probe=new FutureTask<>(()->{
+      synchronized(lock){held.countDown();return done.await(2,TimeUnit.SECONDS);}
+    });
+    new Thread(probe).start();
+    assertTrue(held.await(2,TimeUnit.SECONDS));
+    try{
+      touch(true,ACTION_MOVE,300,100);draw();
+      assertEquals(Color.GREEN,screen.getPixel(320,100));
+      touch(false,ACTION_MOVE,70,100);draw();
+      assertEquals(Color.GREEN,screen.getPixel(320,100));
+    }finally{done.countDown();}
+    assertTrue("cold prepared MOVE blocked on cacheLock",probe.get());
   }
   private void drawWhileLocked()throws Exception{
     Object lock=get(surface,"cacheLock");
@@ -200,7 +362,7 @@ public class ReaderMotionTest {
     touch(false,ACTION_UP,200,210);
     assertEquals(-70,get(surface,"panoramaOffsetPx"));
     assertTrue((boolean)get(surface,"panoramaFlinging"));
-    double speed=(double)get(surface,"panoramaSpeed"),tau=240+160*Math.min(1,Math.abs(speed)/4);
+    double speed=(double)get(surface,"panoramaSpeed"),tau=360+260*Math.min(1,Math.abs(speed)/4);
     SystemClock.sleep(16);
     drawWhileLocked();
     int pose=(int)get(surface,"panoramaOffsetPx");
@@ -246,6 +408,188 @@ public class ReaderMotionTest {
       submit(data.put("panoramaSyncAck",payload.getLong("syncSeq")));
     }
   }
+  @Test public void combinedA1A2A3MotionBindGuardAndRecover()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Object ahead=cache.remove("a");
+    Map keys=(Map)get(surface,"pageKeys");
+    keys.put("a","page-2");
+    cache.put("a",ahead);
+    JSONObject data=panorama(false,0,0);
+    JSONObject strip=data.getJSONObject("nativePanorama")
+      .put("keyedBodies",true).put("guardPose",true).put("preparedMotion",true).put("moreAfter",true);
+    strip.getJSONArray("strip").getJSONObject(1).put("url","").put("workKey","page-2");
+    submit(data);
+    // 1. Prepared keyed slot resolves via workKey during submit, so first MOVE skips cacheLock.
+    touch(true,ACTION_DOWN,390,100);
+    Object lock=get(surface,"cacheLock");
+    CountDownLatch held=new CountDownLatch(1),done=new CountDownLatch(1);
+    FutureTask<Boolean> probe=new FutureTask<>(()->{
+      synchronized(lock){held.countDown();return done.await(2,TimeUnit.SECONDS);}
+    });
+    new Thread(probe).start();
+    assertTrue(held.await(2,TimeUnit.SECONDS));
+    try{
+      touch(true,ACTION_MOVE,300,100);draw();
+      assertEquals(Color.WHITE,screen.getPixel(320,100));
+    }finally{done.countDown();}
+    assertTrue("combined A1+A2+A3 first MOVE blocked on cacheLock",probe.get());
+    touch(false,ACTION_CANCEL,300,100);flushPosts();
+    // Exhaust guard retries (6 * 500ms) -> cleanly resets panoramaBase instead of wedging.
+    for(int i=0;i<6;i++){
+      Shadows.shadowOf(Looper.getMainLooper()).idleFor(500,TimeUnit.MILLISECONDS);
+      flushPosts();
+    }
+    assertNull(get(surface,"panoramaBase"));
+
+    // 2. Cold keyed slot does not accumulate ghost travel and immediately binds on publish.
+    cache.remove("a");
+    JSONObject cold=panorama(false,0,0);
+    cold.getJSONObject("nativePanorama")
+      .put("keyedBodies",true).put("guardPose",true).put("preparedMotion",true);
+    cold.getJSONObject("nativePanorama").getJSONArray("strip").getJSONObject(1).put("url","").put("workKey","page-2");
+    submit(cold);
+    touch(true,ACTION_DOWN,390,100);
+    touch(true,ACTION_MOVE,70,100);draw();
+    assertEquals(Color.GREEN,screen.getPixel(300,100));
+    cache.put("a",ahead);
+    invoke(surface,"refreshPixels",new Class[]{ahead.getClass()},ahead);draw();
+    assertEquals(Color.GREEN,screen.getPixel(300,100));
+    touch(false,ACTION_MOVE,50,100);draw();
+    assertEquals(Color.WHITE,screen.getPixel(390,100));
+  }
+  @Test public void keyedBodyPublishesWithoutWebReply()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Object ahead=cache.remove("a");
+    JSONObject data=panorama(false,0,0);
+    JSONObject strip=data.getJSONObject("nativePanorama").put("keyedBodies",true);
+    strip.getJSONArray("strip").getJSONObject(1).put("url","").put("workKey","page-2");
+    submit(data);
+    touch(true,ACTION_DOWN,390,100);
+    touch(true,ACTION_MOVE,70,100);draw();
+    assertEquals(Color.GREEN,screen.getPixel(300,100));
+    Map keys=(Map)get(surface,"pageKeys");
+    cache.put("a",ahead);keys.put("a","wrong");
+    invoke(surface,"refreshPixels",new Class[]{ahead.getClass()},ahead);draw();
+    assertEquals(Color.GREEN,screen.getPixel(300,100));
+    keys.put("a","page-2");
+    invoke(surface,"refreshPixels",new Class[]{ahead.getClass()},ahead);draw();
+    assertEquals(Color.WHITE,screen.getPixel(300,100));
+    assertEquals(Color.GREEN,screen.getPixel(20,100));
+  }
+  @Test public void keyedBodyIgnoresPreviewAndStaleGenerationOnBind()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Object ahead=cache.remove("a");
+    Field previewField=ahead.getClass().getDeclaredField("preview");
+    previewField.setAccessible(true);
+    previewField.setBoolean(ahead,true);
+    cache.put("a",ahead);
+    Map keys=(Map)get(surface,"pageKeys");
+    keys.put("a","page-2");
+    JSONObject data=panorama(false,0,0);
+    JSONObject strip=data.getJSONObject("nativePanorama").put("keyedBodies",true);
+    strip.getJSONArray("strip").getJSONObject(1).put("url","").put("workKey","page-2");
+    submit(data);
+    touch(true,ACTION_DOWN,390,100);
+    touch(true,ACTION_MOVE,70,100);draw();
+    assertEquals(Color.GREEN,screen.getPixel(300,100));
+    previewField.setBoolean(ahead,false);
+    Class<?> pendingType=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$PendingRaster");
+    Constructor<?> pCtor=pendingType.getDeclaredConstructor(long.class,long.class);
+    pCtor.setAccessible(true);
+    Object staleReq=pCtor.newInstance(999L,0L);
+    Field keyField=pendingType.getDeclaredField("key");
+    keyField.setAccessible(true);
+    keyField.set(staleReq,"page-2");
+    Field reqField=ahead.getClass().getDeclaredField("request");
+    reqField.setAccessible(true);
+    reqField.set(ahead,staleReq);
+    set(surface,"panoramaLastBindOffset",Integer.MIN_VALUE);
+    invoke(surface,"bindPanoramaPixels",new Class[]{});draw();
+    assertEquals(Color.GREEN,screen.getPixel(300,100));
+    Object validReq=pCtor.newInstance(get(surface,"generation"),0L);
+    keyField.set(validReq,"page-2");
+    reqField.set(ahead,validReq);
+    set(surface,"panoramaLastBindOffset",Integer.MIN_VALUE);
+    invoke(surface,"bindPanoramaPixels",new Class[]{});draw();
+    assertEquals(Color.WHITE,screen.getPixel(300,100));
+  }
+  @Test public void guardedFrontierReversesAndSurvivesLostAck()throws Exception{
+    pager();
+    JSONObject data=panorama(false,0,0);
+    data.getJSONObject("nativePanorama").put("guardPose",true).put("moreAfter",true);
+    submit(data);
+    touch(true,ACTION_DOWN,390,100);
+    touch(true,ACTION_MOVE,-170,100);draw();
+    assertEquals(Color.WHITE,screen.getPixel(399,100));
+    touch(false,ACTION_MOVE,-150,100);draw();
+    assertEquals(Color.GREEN,screen.getPixel(10,100));
+    assertEquals(Color.WHITE,screen.getPixel(21,100));
+    touch(false,ACTION_CANCEL,-150,100);flushPosts();
+    long lost=payload.getLong("syncSeq");
+    Shadows.shadowOf(Looper.getMainLooper()).idleFor(499,TimeUnit.MILLISECONDS);draw();
+    assertEquals(Color.WHITE,screen.getPixel(300,100));
+    Shadows.shadowOf(Looper.getMainLooper()).idleFor(1,TimeUnit.MILLISECONDS);draw();
+    assertEquals(Color.WHITE,screen.getPixel(300,100));
+    long retry1=payload.getLong("syncSeq");
+    assertTrue(retry1>lost);
+    flushPosts();
+    Shadows.shadowOf(Looper.getMainLooper()).idleFor(500,TimeUnit.MILLISECONDS);draw();
+    assertEquals(Color.WHITE,screen.getPixel(300,100));
+    assertTrue(payload.getLong("syncSeq")>retry1);
+    submit(data.put("panoramaSyncAck",lost));
+    assertEquals(Color.WHITE,screen.getPixel(300,100));
+    JSONObject ready=panorama(false,-380,payload.getLong("syncSeq"));
+    ready.getJSONObject("nativePanorama").put("guardPose",true).put("moreAfter",true);
+    ready.getJSONArray("slots").put(ready.getJSONObject("nativePanorama").getJSONArray("strip").getJSONObject(1));
+    JSONObject wrong=new JSONObject(ready.toString());
+    wrong.getJSONObject("nativePanorama").getJSONArray("strip").getJSONObject(1).put("url","b");
+    submit(wrong);
+    assertNotNull(get(surface,"panoramaBase"));
+    assertEquals(Color.WHITE,screen.getPixel(300,100));
+    submit(ready);
+    assertNull(get(surface,"panoramaBase"));
+    assertEquals(Color.WHITE,screen.getPixel(300,100));
+  }
+  @Test public void guardedColdBodyDoesNotAccumulateTravel()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Object ahead=cache.remove("a");
+    JSONObject data=panorama(false,0,0);
+    data.getJSONObject("nativePanorama").put("guardPose",true);
+    submit(data);
+    touch(true,ACTION_DOWN,390,100);
+    touch(true,ACTION_MOVE,70,100);draw();
+    cache.put("a",ahead);
+    invoke(surface,"refreshPixels",new Class[]{});draw();
+    assertEquals(Color.GREEN,screen.getPixel(300,100));
+    touch(false,ACTION_MOVE,50,100);draw();
+    assertEquals(Color.WHITE,screen.getPixel(390,100));
+  }
+  @Test public void guardedPureCrossAxisReportsTravelWithoutMainDelta()throws Exception{
+    pager();
+    JSONObject data=panorama(false,0,0).put("zoom",2);
+    data.getJSONObject("nativePanorama").put("guardPose",true).put("minCross",-300).put("maxCross",300);
+    submit(data);
+    touch(true,ACTION_DOWN,200,400);
+    touch(true,ACTION_MOVE,200,220);draw();
+    assertEquals(0,payload.getDouble("deltaCssPx"),0);
+    assertEquals(-180,payload.getDouble("crossDeltaCssPx"),0);
+    assertEquals(Color.BLUE,screen.getPixel(100,200));
+  }
+  @Test public void guardedVerticalPureCrossAxisReportsTravelWithoutMainDelta()throws Exception{
+    pager();
+    JSONObject data=panorama(true,0,0).put("zoom",2);
+    data.getJSONObject("nativePanorama").put("guardPose",true).put("minCross",-300).put("maxCross",300);
+    submit(data);
+    touch(true,ACTION_DOWN,300,200);
+    touch(true,ACTION_MOVE,100,200);draw();
+    assertEquals(0,payload.getDouble("deltaCssPx"),0);
+    assertEquals(-200,payload.getDouble("crossDeltaCssPx"),0);
+    assertEquals(Color.GREEN,screen.getPixel(180,200));
+  }
   @Test public void droppedPanoramaSettleAckExpiresAt500ms()throws Exception{
     pager();submit(panorama(true,0,0));
     assertFalse(touch(true,ACTION_DOWN,100,300));
@@ -285,7 +629,9 @@ public class ReaderMotionTest {
     assertEquals(2,events.size());
     assertEquals(-160,payload.getDouble("deltaCssPx"),0);
     draw();
-    assertEquals(get(surface,"background"),screen.getPixel(200,100));
+    assertEquals(Color.RED,screen.getPixel(100,100));
+    assertEquals(Color.GREEN,screen.getPixel(300,100));
+    assertEquals(-320,get(surface,"panoramaOffsetPx"));
     cache.put("a",ahead);
     invoke(surface,"refreshPixels",new Class[]{});
     draw();
@@ -299,6 +645,120 @@ public class ReaderMotionTest {
     assertTrue(payload.getBoolean("settling"));
     assertFalse((boolean)get(surface,"panoramaFlinging"));
     assertEquals(0,payload.getDouble("deltaCssPx"),0);
+  }
+  private static void assertCyan(int pixel){
+    // Lossy WebP and JPEG conversion may differ by a few channel values.
+    assertTrue(Integer.toHexString(pixel),Color.alpha(pixel)==255&&Color.red(pixel)<8&&Color.green(pixel)>247&&Color.blue(pixel)>247);
+  }
+  // Controlled late publication, not a decode-speed benchmark. Exercise the
+  // production draw path with sampled CBZ entries on three physical canvases.
+  @Test public void coldPanoramaCanvasMatrix()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Constructor<?> ctor=cache.get("base").getClass().getDeclaredConstructor(String.class,Bitmap.class,int.class,int.class,int.class,int.class);
+    ctor.setAccessible(true);
+    for(int[] size:new int[][]{{2160,3840},{3840,5760},{4096,6144}}){
+      for(Bitmap.CompressFormat format:new Bitmap.CompressFormat[]{Bitmap.CompressFormat.JPEG,Bitmap.CompressFormat.PNG,Bitmap.CompressFormat.WEBP}){
+        Bitmap source=Bitmap.createBitmap(size[0],size[1],Bitmap.Config.ARGB_8888);
+        source.eraseColor(Color.CYAN);
+        java.io.ByteArrayOutputStream cbz=new java.io.ByteArrayOutputStream();
+        try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(cbz)){
+          zip.putNextEntry(new java.util.zip.ZipEntry("001."+format.name().toLowerCase(Locale.ROOT)));
+          assertTrue(source.compress(format,90,zip));
+        }finally{source.recycle();}
+        Bitmap body;
+        try(java.util.zip.ZipInputStream zip=new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(cbz.toByteArray()))){
+          assertNotNull(zip.getNextEntry());
+          byte[] bytes=zip.readAllBytes();
+          BitmapFactory.Options opts=new BitmapFactory.Options();
+          opts.inJustDecodeBounds=true;
+          BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+          assertEquals(size[0],opts.outWidth);assertEquals(size[1],opts.outHeight);
+          opts.inJustDecodeBounds=false;opts.inSampleSize=4;
+          body=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+        }
+        assertNotNull(body);
+        Object page=ctor.newInstance("a",body,size[0],size[1],4,1);
+        for(int[] device:new int[][]{{1080,2400,420},{1440,3200,560},{2160,3840,640}}){
+          width=device[0];height=device[1];
+          surface.layout(0,0,width,height);
+          screen.recycle();
+          screen=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+          screen.setDensity(device[2]);
+          for(int round=0;round<3;round++){
+            cache.remove("a");
+            JSONObject data=panorama(false,0,0);
+            JSONObject cfg=data.getJSONObject("nativePanorama");
+            JSONArray first=new JSONArray(new int[]{0,0,width,height});
+            data.getJSONArray("slots").getJSONObject(0).put("rect",first);
+            data.put("expected",new JSONArray().put(first));
+            cfg.put("safeArea",first).put("minDelta",-width);
+            cfg.getJSONArray("strip").getJSONObject(0).put("rect",first);
+            cfg.getJSONArray("strip").getJSONObject(1).put("rect",new JSONArray(new int[]{width,0,width*2,height}));
+            submit(data);
+            touch(true,ACTION_DOWN,width*.9f,height*.5f);
+            assertTrue(touch(true,ACTION_MOVE,width*.1f,height*.5f));
+            draw();
+            assertEquals(Color.GREEN,screen.getPixel(width*3/4,height/4));
+            assertNotEquals(get(surface,"background"),screen.getPixel(width/2,height/2));
+            cache.put("a",page);
+            invoke(surface,"refreshPixels",new Class[]{});
+            draw();
+            assertCyan(screen.getPixel(width/2,height/2));
+            touch(false,ACTION_MOVE,width*.6f,height*.5f);
+            draw();
+            assertEquals(Color.GREEN,screen.getPixel(width/2,height/4));
+            assertCyan(screen.getPixel(width*9/10,height/4));
+            invoke(surface,"resetSwipe",new Class[]{});
+          }
+        }
+      }
+    }
+  }
+  @Test public void rtlColdEdgeSurvivesRebaseUntilPublication()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Object page=cache.remove("a");
+    for(int shift:new int[]{0,320}){
+      JSONObject data=panorama(false,shift,shift==0?0:payload.getLong("syncSeq"));
+      JSONObject cfg=data.getJSONObject("nativePanorama");
+      cfg.put("rtl",true).put("minDelta",-shift).put("maxDelta",400-shift);
+      cfg.getJSONArray("strip").getJSONObject(1).put("rect",new JSONArray(new int[]{shift-400,0,shift,600}));
+      submit(data);
+      if(shift==0){
+        touch(true,ACTION_DOWN,10,100);
+        assertTrue(touch(true,ACTION_MOVE,330,100));
+      }
+      draw();
+      assertEquals(Color.RED,screen.getPixel(100,100));
+      assertEquals(Color.GREEN,screen.getPixel(300,100));
+    }
+    cache.put("a",page);
+    invoke(surface,"refreshPixels",new Class[]{});
+    draw();
+    assertEquals(Color.WHITE,screen.getPixel(100,100));
+    assertEquals(Color.RED,screen.getPixel(350,100));
+  }
+  @Test public void verticalLoadingPlaceholderKeepsRealMarginsAndStopsAtThePageEdge()throws Exception{
+    pager();
+    JSONObject data=panorama(true,0,0);
+    JSONObject config=data.getJSONObject("nativePanorama");
+    config.getJSONArray("strip").remove(1);
+    JSONArray rect=new JSONArray(new int[]{40,0,360,750});
+    config.getJSONArray("strip").getJSONObject(0).put("rect",rect);
+    data.getJSONArray("slots").getJSONObject(0).put("rect",rect);
+    data.put("expected",new JSONArray().put(rect));
+    config.put("missingPages",new JSONArray().put(new JSONArray(new int[]{40,750,360,1500})));
+    submit(data);
+    touch(true,ACTION_DOWN,200,550);
+    assertTrue(touch(true,ACTION_MOVE,200,80));
+    drawWhileLocked();
+    assertEquals(-150f,(Float)get(surface,"panoramaShown"),0);
+    assertEquals(get(surface,"background"),screen.getPixel(10,400));
+    assertEquals(Color.BLUE,screen.getPixel(100,590));
+    touch(false,ACTION_MOVE,200,500);
+    draw();
+    assertEquals(-50f,(Float)get(surface,"panoramaShown"),0);
   }
   @Test public void horizontalFlingRetainsPixelsAcrossAnEmptyColdStrip()throws Exception{
     pager();
@@ -349,8 +809,8 @@ public class ReaderMotionTest {
     draw();
     assertNull(get(surface,"panoramaBase"));
     assertEquals(1,slots().size());
-    assertEquals(Color.GREEN,screen.getPixel(35,100));
-    assertNotEquals(Color.WHITE,screen.getPixel(200,100));
+    assertEquals(Color.RED,screen.getPixel(35,100));
+    assertEquals(Color.GREEN,screen.getPixel(300,100));
     assertNotNull(get(surface,"pendingFrame"));
     ((Map)get(surface,"cache")).put("a",page);
     partial.getJSONArray("slots").put(edge);
@@ -413,7 +873,7 @@ public class ReaderMotionTest {
     set(surface,"releaseVelocity",0f);
     invoke(surface,"startSettle",new Class[]{});
     int slow=scroller.getDuration();
-    assertEquals(326,slow);
+    assertEquals(574,slow);
     for(float speed:new float[]{2000,24000}){
       set(surface,"releaseVelocity",speed);
       invoke(surface,"startSettle",new Class[]{});
@@ -514,13 +974,13 @@ public class ReaderMotionTest {
     set(surface,"releaseVelocity",-6000f);
     invoke(surface,"startSettle",new Class[]{});
     android.widget.Scroller scroller=(android.widget.Scroller)get(surface,"scroller");
-    assertEquals(217,scroller.getDuration());
+    assertEquals(240,scroller.getDuration());
     SystemClock.sleep(17);
     assertEquals(-140,get(surface,"swipeOffsetPx"));
     draw();
     int first=-(Integer)get(surface,"swipeOffsetPx")-140;
-    assertEquals(260*(1-Math.pow(1-17d/217,5)),first,1);
-    SystemClock.sleep(220);
+    assertEquals(260*(1-Math.pow(1-17d/240,5)),first,1);
+    SystemClock.sleep(250);
     draw();
     assertEquals(-400,get(surface,"swipeOffsetPx"));
     assertTrue(events.isEmpty());
@@ -535,7 +995,7 @@ public class ReaderMotionTest {
     drag(100);
     assertTrue(touch(false,ACTION_UP,200-(Float)get(surface,"slopPx"),200));
     int previous=100,lastStep=300;
-    for(int i=0;i<30&&events.isEmpty();i++){
+    for(int i=0;i<42&&events.isEmpty();i++){
       tick();
       int position=events.isEmpty()?-(Integer)get(surface,"swipeOffsetPx"):400;
       int step=position-previous;
@@ -659,7 +1119,7 @@ public class ReaderMotionTest {
     }
   }
   private void settle()throws Exception{
-    for(int i=0;i<26&&get(surface,"swipeBase")!=null;i++)tick();
+    for(int i=0;i<42&&get(surface,"swipeBase")!=null;i++)tick();
     assertNull(get(surface,"swipeBase"));
     assertNull(get(surface,"swipeNeighbour"));
     assertFalse(surface.trackingSwipe());
@@ -945,8 +1405,8 @@ public class ReaderMotionTest {
       int sample=Library.bodyReads==1?4:2;
       assertEquals(sample,get(raster,"sample"));
       Bitmap bitmap=(Bitmap)get(raster,"bitmap");
-      assertEquals(Library.bodyReads==1?1057:1920,bitmap.getWidth());
-      assertEquals(Library.bodyReads==1?1512:2748,bitmap.getHeight());
+      assertEquals(Library.bodyReads==1?960:1920,bitmap.getWidth());
+      assertEquals(Library.bodyReads==1?1374:2748,bitmap.getHeight());
       assertEquals(bitmap.getAllocationByteCount(),info.getLong("decodedBytes"));
       if("width".equals(axis))assertEquals(2,sample);
     }
@@ -1386,5 +1846,615 @@ public class ReaderMotionTest {
     assertTrue(cache.containsKey(url));
     Bitmap loaded=(Bitmap)get(cache.get(url),"bitmap");
     assertTrue("Expected contain-fitted supersampled body height <= 1050, got "+loaded.getHeight(),loaded.getHeight()<=1050);
+  }
+  @Test public void zoomedPanoramaDragAndFlingMovesBothAxesLockFreeAndRebasesCleanly()throws Exception{
+    start("base");
+    double[] sentMain={0},sentCross={0};
+    surface.setSwipeListener((name,data)->{
+      events.add(name);payload=data;
+      if("native-panorama-sync".equals(name)&&!data.optBoolean("motionOnly")){
+        sentMain[0]+=data.optDouble("deltaCssPx",0);
+        sentCross[0]+=data.optDouble("crossDeltaCssPx",0);
+      }
+    });
+    JSONObject data=panorama(true,0,0).put("zoom",2.5);
+    JSONArray rect=new JSONArray(new int[]{-200,-300,600,900});
+    JSONArray strip=data.getJSONObject("nativePanorama").getJSONArray("strip");
+    strip.getJSONObject(0).put("rect",rect);
+    data.put("slots",new JSONArray().put(new JSONObject().put("url","base").put("rect",rect).put("alpha",1)))
+      .put("expected",new JSONArray().put(rect));
+    data.getJSONObject("nativePanorama").put("minCross",-200).put("maxCross",200);
+    submit(data);
+    assertFalse(touch(true,ACTION_DOWN,200,400));
+    assertTrue(touch(true,ACTION_MOVE,120,260));
+    assertEquals(-140,get(surface,"panoramaOffsetPx"));
+    assertEquals(-80,get(surface,"panoramaCrossOffsetPx"));
+    drawWhileLocked();
+    assertTrue(touch(false,ACTION_MOVE,80,180));
+    touch(false,ACTION_UP,80,180);
+    assertTrue((boolean)get(surface,"panoramaFlinging"));
+    int dragY=(int)get(surface,"panoramaOffsetPx"),dragX=(int)get(surface,"panoramaCrossOffsetPx");
+    SystemClock.sleep(16);
+    drawWhileLocked();
+    assertTrue((int)get(surface,"panoramaOffsetPx")<dragY);
+    assertTrue((int)get(surface,"panoramaCrossOffsetPx")<dragX);
+    invoke(surface,"settlePanorama",new Class[]{});
+    assertEquals("native-panorama-sync",events.get(events.size()-1));
+    assertTrue(payload.getBoolean("settling"));
+    int settledMain=(int)Math.round(sentMain[0]),settledCross=(int)Math.round(sentCross[0]);
+    assertEquals(get(surface,"panoramaOffsetPx"),settledMain);
+    assertEquals(get(surface,"panoramaCrossOffsetPx"),settledCross);
+    JSONObject rebased=panorama(true,settledMain,payload.getLong("syncSeq")).put("zoom",2.5);
+    JSONArray rRect=new JSONArray(new int[]{-200+settledCross,-300+settledMain,600+settledCross,900+settledMain});
+    rebased.getJSONObject("nativePanorama").put("minCross",-200-settledCross).put("maxCross",200-settledCross)
+      .getJSONArray("strip").getJSONObject(0).put("rect",rRect);
+    rebased.put("slots",new JSONArray().put(new JSONObject().put("url","base").put("rect",rRect).put("alpha",1)))
+      .put("expected",new JSONArray().put(rRect));
+    submit(rebased);
+    assertNull(get(surface,"panoramaBase"));
+    assertEquals(0,get(surface,"panoramaCrossOffsetPx"));
+  }
+  @Test public void zoomPanDrawsLockFreeWithBoundTilesAndAvoidsMidMotionSync()throws Exception{
+    start("base");
+    surface.setSwipeListener((name,data)->{events.add(name);payload=data;});
+    JSONObject config=new JSONObject().put("anchorKey","book").put("enabled",true)
+      .put("safeArea",new JSONArray(new int[]{0,0,width,height}))
+      .put("minDx",-200).put("maxDx",200).put("minDy",-300).put("maxDy",300);
+    submit(frame("base",-width,-(width*4.5f-height)/2,false).put("nativeZoomPan",config));
+    completeDetail();
+    assertFalse(touch(true,ACTION_DOWN,200,300));
+    assertTrue(touch(true,ACTION_MOVE,140,220));
+    assertTrue(surface.draggingZoomPan());
+    assertTrue(events.isEmpty());
+    drawWhileLocked();
+    touch(false,ACTION_MOVE,100,160);
+    touch(false,ACTION_UP,100,160);
+    assertTrue((boolean)get(surface,"zoomPanFlinging"));
+    double beforePos=(double)get(surface,"zoomPanPosX");
+    set(surface,"zoomPanPrevVsyncNanos",SystemClock.elapsedRealtimeNanos()+1_000_000_000L);
+    drawWhileLocked();
+    assertEquals(beforePos,(double)get(surface,"zoomPanPosX"),0.0001);
+    set(surface,"zoomPanPrevVsyncNanos",SystemClock.elapsedRealtimeNanos());
+    SystemClock.sleep(16);
+    drawWhileLocked();
+    assertTrue((double)get(surface,"zoomPanPosX")<beforePos);
+    invoke(surface,"settleZoomPan",new Class[]{});
+    assertEquals("native-zoom-pan-sync",events.get(events.size()-1));
+    assertTrue(payload.getBoolean("settling"));
+  }
+  @Test public void finalGuardAcceptsSubTwoCssPxRounding()throws Exception{
+    pager();
+    JSONObject data=panorama(false,0,0);
+    data.getJSONObject("nativePanorama").put("guardPose",true).put("moreAfter",true);
+    submit(data);
+    touch(true,ACTION_DOWN,390,100);
+    touch(true,ACTION_MOVE,290,100);draw();
+    touch(false,ACTION_CANCEL,290,100);flushPosts();
+    long seq=payload.getLong("syncSeq");
+    int offset=(int)get(surface,"panoramaOffsetPx");
+    JSONObject settled=panorama(false,offset+1,seq);
+    settled.getJSONObject("nativePanorama").put("guardPose",true).put("moreAfter",true);
+    submit(settled);
+    assertNull("finalGuard rejected a 1px rounding difference",get(surface,"panoramaBase"));
+  }
+  @Test public void panoramaSettleTimeoutPreservesDisplayedPose()throws Exception{
+    pager();submit(panorama(true,0,0));
+    Object initial=get(surface,"current");
+    assertFalse(touch(true,ACTION_DOWN,100,300));
+    assertTrue(touch(true,ACTION_MOVE,100,200));draw();
+    touch(false,ACTION_CANCEL,100,200);flushPosts();
+    Shadows.shadowOf(Looper.getMainLooper()).idleFor(500,TimeUnit.MILLISECONDS);
+    assertNull(get(surface,"panoramaBase"));
+    assertNotSame("timeout reverted to stale pre-swipe current frame",initial,get(surface,"current"));
+    assertFalse(((List<?>)get(get(surface,"current"),"slots")).isEmpty());
+  }
+  @Test public void emptyPanoramaFrameUpdatesConfigWhileRetainingPixels()throws Exception{
+    pager();submit(panorama(false,0,0));
+    Object cur=get(surface,"current");
+    Object origCfg=get(cur,"panoramaConfig");
+    List<?> originalSlots=new ArrayList<>((List<?>)get(cur,"slots"));
+    JSONObject empty=panorama(false,-200,0);
+    empty.put("slots",new JSONArray());
+    submit(empty);
+    assertSame(cur,get(surface,"current"));
+    assertEquals(originalSlots,get(cur,"slots"));
+    assertNotSame("empty frame must update drag geometry",origCfg,get(cur,"panoramaConfig"));
+    Object pendingCfg=get(cur,"panoramaConfig");
+    JSONObject moved=panorama(false,-300,0);
+    moved.getJSONArray("slots").getJSONObject(0).put("url","missing-body");
+    submit(moved);
+    assertSame("uncommitted pending frame overwrote current panoramaConfig",pendingCfg,get(cur,"panoramaConfig"));
+  }
+  @Test public void refreshPixelsClearsColdInBandWhenPublished()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Object ahead=cache.remove("a");
+    JSONObject data=panorama(false,0,0);
+    data.getJSONObject("nativePanorama").put("guardPose",true).put("preparedMotion",true);
+    submit(data);
+    touch(true,ACTION_DOWN,390,100);
+    touch(true,ACTION_MOVE,70,100);draw();
+    Object base=get(surface,"panoramaBase");
+    Object cfg=get(base,"panoramaConfig");
+    assertTrue((boolean)get(cfg,"coldInBand"));
+    cache.put("a",ahead);
+    invoke(surface,"refreshPixels",new Class[]{ahead.getClass()},ahead);
+    assertFalse("publishing the missing body did not clear coldInBand",(boolean)get(cfg,"coldInBand"));
+  }
+  @Test public void guardedFlingPreservesVelocityAcrossTemporaryColdHoldAndCoastsOnPublish()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Object ahead=cache.remove("a");
+    JSONObject data=panorama(false,0,0);
+    data.getJSONObject("nativePanorama").put("guardPose",true).put("moreAfter",true);
+    submit(data);
+    touch(true,ACTION_DOWN,390,100);
+    touch(true,ACTION_MOVE,230,100);
+    touch(false,ACTION_MOVE,80,100);draw();
+    int clamped=(int)get(surface,"panoramaOffsetPx");
+    touch(false,ACTION_UP,80,100);
+    assertTrue("fling should stay active while clamped", (boolean)get(surface,"panoramaFlinging"));
+    SystemClock.sleep(16);
+    drawWhileLocked();
+    assertTrue("fling should keep momentum across cold clamp", (boolean)get(surface,"panoramaFlinging"));
+    assertTrue("panoramaSpeed was zeroed during temporary clamp", (double)get(surface,"panoramaSpeed")<0);
+    cache.put("a",ahead);
+    invoke(surface,"refreshPixels",new Class[]{ahead.getClass()},ahead);
+    SystemClock.sleep(16);
+    drawWhileLocked();
+    SystemClock.sleep(16);
+    drawWhileLocked();
+    assertTrue("fling failed to coast after body published", (int)get(surface,"panoramaOffsetPx")<clamped);
+  }
+  @Test public void preparedMotionWithColdInBandStillTriggersBindOnFirstMove()throws Exception{
+    pager();
+    ((Map)get(surface,"cache")).remove("a");
+    JSONObject data=panorama(false,0,0);
+    data.getJSONObject("nativePanorama").put("guardPose",true).put("preparedMotion",true);
+    submit(data);
+    Object curCfg=get(get(surface,"current"),"panoramaConfig");
+    assertTrue((boolean)get(curCfg,"coldInBand"));
+    touch(true,ACTION_DOWN,390,100);
+    assertTrue(touch(true,ACTION_MOVE,340,100));
+    assertEquals("coldInBand preparedMotion skipped bind trigger",Integer.MIN_VALUE,(int)get(surface,"panoramaLastBindOffset"));
+  }
+  @Test public void fastFlingProactivelySyncsBeforeReachingFrontMin()throws Exception{
+    pager();
+    JSONObject data=panorama(false,0,0);
+    data.getJSONObject("nativePanorama").put("guardPose",true).put("moreAfter",true).put("minDelta",-2000);
+    submit(data);
+    touch(true,ACTION_DOWN,350,100);
+    assertTrue(touch(true,ACTION_MOVE,300,100));
+    Object cfg=get(get(surface,"panoramaBase"),"panoramaConfig");
+    set(surface,"panoramaFlinging",true);
+    set(surface,"panoramaSpeed",-1.5d);
+    set(surface,"panoramaTau",500d);
+    set(surface,"panoramaOffsetPx",-50);
+    boolean hasRunway=(boolean)invoke(surface,"panoramaHasRunway",new Class[]{cfg.getClass()},cfg);
+    assertFalse("expected proactive sync before fast fling reaches frontMin",hasRunway);
+  }
+  @Test public void slowDragAbsorbsCapacitiveMicroJitterWithoutCreepAndReversesCleanly()throws Exception{
+    pager();
+    submit(panorama(false,0,0));
+    touch(true,ACTION_DOWN,350,100);
+    assertTrue(touch(true,ACTION_MOVE,300,100));
+    assertEquals(-50,(int)get(surface,"panoramaOffsetPx"));
+    touch(false,ACTION_MOVE,301.5f,100);
+    assertEquals(-50,(int)get(surface,"panoramaOffsetPx"));
+    touch(false,ACTION_MOVE,300.0f,100);
+    assertEquals(-50,(int)get(surface,"panoramaOffsetPx"));
+    touch(false,ACTION_MOVE,301.2f,100);
+    assertEquals(-50,(int)get(surface,"panoramaOffsetPx"));
+    touch(false,ACTION_MOVE,300.0f,100);
+    assertEquals(-50,(int)get(surface,"panoramaOffsetPx"));
+    touch(false,ACTION_MOVE,297.0f,100);
+    assertEquals(-53,(int)get(surface,"panoramaOffsetPx"));
+    touch(false,ACTION_MOVE,317.0f,100);
+    assertEquals(-33,(int)get(surface,"panoramaOffsetPx"));
+  }
+  @Test public void panoramaDecelerationTailTapersSmoothlyAndStopsAtCutoff()throws Exception{
+    pager();
+    JSONObject data=panorama(false,0,0).put("viewportWidth",200);
+    data.getJSONObject("nativePanorama").put("allowColdScroll",true).put("minDelta",-10000).put("maxDelta",10000);
+    submit(data);
+    touch(true,ACTION_DOWN,350,100);
+    assertTrue(touch(true,ACTION_MOVE,290,100));
+    Object config=get(get(surface,"panoramaBase"),"panoramaConfig");
+    double factor=((Number)get(config,"factor")).doubleValue(),tau=620.0;
+    set(surface,"panoramaDragging",false);set(surface,"panoramaFlinging",true);set(surface,"panoramaTau",tau);
+    for(double speed:new double[]{0.8,0.45,0.449,0.2,0.046}){
+      double position=-100.25,velocity=-speed*factor;
+      set(surface,"panoramaPosition",position);set(surface,"panoramaOffsetPx",-100);
+      set(surface,"panoramaSpeed",velocity);set(surface,"panoramaCrossSpeed",0d);
+      set(surface,"panoramaPrevVsyncNanos",SystemClock.elapsedRealtimeNanos());
+      SystemClock.sleep(16);draw();
+      double after=(double)get(surface,"panoramaSpeed");
+      if(speed>=0.45){
+        assertEquals("fast glide keeps the full tau",velocity*Math.exp(-16/tau),after,1e-9);
+      }else{
+        assertTrue("tail must decay faster than full tau",Math.abs(after)<Math.abs(velocity*Math.exp(-16/tau)));
+      }
+      // Exact exponential integration preserves distance as tau tapers too.
+      double u=Math.min(1,speed/0.45),effective=180+(tau-180)*u*u;
+      assertEquals(position+velocity*effective*(1-Math.exp(-16/effective)),(double)get(surface,"panoramaPosition"),1e-7);
+      assertEquals(tau,(double)get(surface,"panoramaTau"),0);
+      assertEquals(Math.round((double)get(surface,"panoramaPosition")),(float)get(surface,"panoramaShown"),0);
+    }
+    set(surface,"panoramaSpeed",-0.044*factor);set(surface,"panoramaCrossSpeed",0d);
+    set(surface,"panoramaPrevVsyncNanos",SystemClock.elapsedRealtimeNanos());
+    SystemClock.sleep(16);draw();flushPosts();
+    assertFalse("sub-cutoff tail must settle",(boolean)get(surface,"panoramaFlinging"));
+  }
+
+  @Test public void panoramaTextureWarmthCoversTwentyFourBodiesWithoutExpandingOrdinaryRank()throws Exception{
+    pager();
+    assertEquals(2,((ReaderWorkQueue)get(surface,"previewWork")).getCorePoolSize());
+    assertEquals(2,((ReaderWorkQueue)get(surface,"previewWork")).getMaximumPoolSize());
+    Object template=((Map)get(surface,"cache")).get("base");
+    Constructor<?> rasterCtor=template.getClass().getDeclaredConstructor(String.class,Bitmap.class,int.class,int.class,int.class,int.class);
+    rasterCtor.setAccessible(true);
+    Bitmap bitmap=Bitmap.createBitmap(8,12,Bitmap.Config.ARGB_8888);
+    Object raster=rasterCtor.newInstance("distant-body",bitmap,8,12,1,1);
+    Class<?> requestType=Class.forName(NativeReaderSurface.class.getName()+"$PendingRaster");
+    Constructor<?> requestCtor=requestType.getDeclaredConstructor(long.class,long.class);requestCtor.setAccessible(true);
+    Object request=requestCtor.newInstance((long)get(surface,"generation"),-1L);
+    set(request,"key","distant-key");set(raster,"request",request);
+    Map ranks=(Map)get(surface,"workingKeys");
+    ((Set)get(surface,"focusedKeys")).add("current-key");
+    try{
+      for(int rank:new int[]{2,3,23}){
+        ranks.put("distant-key",rank);set(raster,"textureWarmRequested",false);
+        invoke(surface,"prepareRasterTexture",new Class[]{raster.getClass()},raster);
+        assertEquals("ordinary body rank "+rank,rank<3,(boolean)get(raster,"textureWarmRequested"));
+      }
+      submit(panorama(true,0,0));
+      for(int rank:new int[]{3,22,23,24}){
+        ranks.put("distant-key",rank);set(raster,"textureWarmRequested",false);
+        invoke(surface,"prepareRasterTexture",new Class[]{raster.getClass()},raster);
+        assertEquals("panorama body rank "+rank,rank<24,(boolean)get(raster,"textureWarmRequested"));
+      }
+      ranks.put("distant-key",1);set(raster,"textureWarmRequested",false);
+      set(request,"generation",(long)get(surface,"generation")+1);
+      invoke(surface,"prepareRasterTexture",new Class[]{raster.getClass()},raster);
+      assertFalse("stale body must not upload",(boolean)get(raster,"textureWarmRequested"));
+    }finally{bitmap.recycle();}
+  }
+
+  @Test public void panoramaBodyDecodeCompletesWhileTextureWorkerIsBusy()throws Exception{
+    start("base");
+    java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+    javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(400,600,java.awt.image.BufferedImage.TYPE_BYTE_GRAY),"jpeg",bytes);
+    Library.encoded=bytes.toByteArray();
+    ExecutorService textures=(ExecutorService)get(surface,"textureWarm");
+    CountDownLatch entered=new CountDownLatch(1),resume=new CountDownLatch(1);
+    textures.execute(()->{entered.countDown();try{resume.await(8,TimeUnit.SECONDS);}catch(InterruptedException ignored){Thread.currentThread().interrupt();}});
+    assertTrue(entered.await(2,TimeUnit.SECONDS));
+    try{
+      CompletableFuture<JSONObject> reply=new CompletableFuture<>();
+      surface.prepare(new JSONObject().put("session",1).put("url","async-panorama").put("width",400).put("height",600).put("fitAxis","width"),
+        (value,error)->{if(error!=null)reply.completeExceptionally(error);else reply.complete(value);});
+      reply.get(5,TimeUnit.SECONDS);
+      Object raster=((Map)get(surface,"cache")).get("async-panorama");
+      assertNotNull(raster);
+      assertFalse("texture upload ran on the decode lane",(boolean)get(raster,"textureWarmRequested"));
+      resume.countDown();textures.submit(()->{}).get(3,TimeUnit.SECONDS);
+      assertTrue((boolean)get(raster,"textureWarmRequested"));
+    }finally{resume.countDown();}
+  }
+
+  @Test public void panoramaDragAndFlingDrawIntegerPixelGridWhileKeepingSubpixelPosition()throws Exception{
+    pager();
+    submit(panorama(false,0,0));
+    touch(true,ACTION_DOWN,350,100);
+    assertTrue(touch(true,ACTION_MOVE,299.6f,100));
+    draw();
+    assertEquals(-50.0f,(float)get(surface,"panoramaShown"),0.001f);
+    assertEquals(-50.4,(double)get(surface,"panoramaPosition"),0.001);
+    set(surface,"panoramaDragging",false);
+    set(surface,"panoramaFlinging",true);
+    set(surface,"panoramaSpeed",0d);
+    draw();
+    assertEquals(-50.0f,(float)get(surface,"panoramaShown"),0.001f);
+    assertEquals(-50.4,(double)get(surface,"panoramaPosition"),0.001);
+  }
+  @Test public void keyedPanoramaRebaseMatchesByWorkKeyWithoutEmptyUrlCollision()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Object ahead=cache.remove("a");
+    JSONObject data=panorama(true,0,0);
+    JSONObject cfg=data.getJSONObject("nativePanorama").put("keyedBodies",true);
+    JSONArray strip=cfg.getJSONArray("strip");
+    strip.getJSONObject(0).put("workKey","page-0");
+    strip.getJSONObject(1).put("url","").put("workKey","page-1");
+    strip.put(new JSONObject().put("url","").put("workKey","page-2").put("rect",new JSONArray(new int[]{0,1200,400,1800})));
+    submit(data);
+    touch(true,ACTION_DOWN,200,480);
+    assertTrue(touch(true,ACTION_MOVE,200,260));
+    int moved=(int)get(surface,"panoramaOffsetPx");
+    assertEquals(-220,moved);
+    long seq=payload.getLong("syncSeq");
+    Map keys=(Map)get(surface,"pageKeys");
+    cache.put("a",ahead);
+    keys.put("a","page-1");
+    invoke(surface,"refreshPixels",new Class[]{ahead.getClass()},ahead);
+    draw();
+    assertEquals(Color.WHITE,screen.getPixel(200,450));
+    // Send a rebased keyed strip where both page-1 and page-2 still have url="".
+    JSONObject next=panorama(true,moved,seq);
+    JSONObject nextCfg=next.getJSONObject("nativePanorama").put("keyedBodies",true);
+    JSONArray nextStrip=nextCfg.getJSONArray("strip");
+    nextStrip.getJSONObject(0).put("workKey","page-0");
+    nextStrip.getJSONObject(1).put("url","").put("workKey","page-1");
+    nextStrip.put(new JSONObject().put("url","").put("workKey","page-2").put("rect",new JSONArray(new int[]{0,1200+moved,400,1800+moved})));
+    submit(next);
+    assertEquals(0,get(surface,"panoramaOffsetPx"));
+    Object base=get(surface,"panoramaBase");
+    Object baseCfg=get(base,"panoramaConfig");
+    List<?> slots=(List<?>)get(get(baseCfg,"strip"),"slots");
+    assertNotNull("page-1 should keep its bound raster on keyed rebase",get(slots.get(1),"raster"));
+    assertNull("page-2 must not steal page-1 raster via empty url key",get(slots.get(2),"raster"));
+    assertEquals(Color.WHITE,screen.getPixel(200,450));
+  }
+  @Test public void highSpeedFlingStacksMomentumUsesExtendedTauAndGlidesOverColdSlot()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    cache.remove("a");
+    JSONObject data=panorama(false,0,0);
+    JSONObject cfg=data.getJSONObject("nativePanorama").put("guardPose",true).put("moreAfter",true).put("minDelta",-1600);
+    cfg.getJSONArray("strip").put(new JSONObject().put("url","b").put("rect",new JSONArray(new int[]{800,0,1200,600})));
+    submit(data);
+    events.clear();
+    touch(true,ACTION_DOWN,390,100);
+    assertTrue(touch(true,ACTION_MOVE,250,100));
+    touch(false,ACTION_MOVE,110,100);
+    touch(false,ACTION_UP,110,100);
+    assertTrue((boolean)get(surface,"panoramaFlinging"));
+    assertTrue((boolean)get(surface,"panoramaFastGlide"));
+    double firstSpeed=(double)get(surface,"panoramaSpeed");
+    double firstTau=(double)get(surface,"panoramaTau");
+    assertTrue("expected fast flick speed > 4, got "+firstSpeed,Math.abs(firstSpeed)>4.0);
+    assertTrue("expected extended tau > 620, got "+firstTau,firstTau>620.0);
+    assertTrue("expected proactive intentCssPx at ACTION_UP",events.contains("native-panorama-sync")&&payload.optBoolean("motionOnly")&&payload.optDouble("intentCssPx",0)<0);
+    SystemClock.sleep(16);
+    drawWhileLocked();
+    assertTrue("fast glide should move past cold slot instead of freezing at 0",(int)get(surface,"panoramaOffsetPx")<0);
+    assertTrue("expected placeholder glide state",(boolean)get(surface,"panoramaGlided"));
+    List<?> fbSlots=(List<?>)get(get(surface,"panoramaFallback"),"slots");
+    for(Object s:fbSlots)assertNotNull("fallback must only hold real bitmaps",get(s,"drawBitmap"));
+    // Catch and flick again in same direction -> stacks velocity above single-flick speed.
+    assertTrue(touch(true,ACTION_DOWN,390,100));
+    touch(false,ACTION_MOVE,250,100);
+    touch(false,ACTION_MOVE,110,100);
+    touch(false,ACTION_UP,110,100);
+    double stackedSpeed=(double)get(surface,"panoramaSpeed");
+    assertTrue("expected stacked speed "+stackedSpeed+" faster than single "+firstSpeed,Math.abs(stackedSpeed)>Math.abs(firstSpeed));
+    SystemClock.sleep(16);
+    drawWhileLocked();
+    assertTrue("stacked fling should move past cold slot",(int)get(surface,"panoramaOffsetPx")<-50);
+    // Catch and reverse (staying inside maxDelta=0) -> clears caught momentum instead of adding it back.
+    assertTrue(touch(true,ACTION_DOWN,100,100));
+    touch(false,ACTION_MOVE,140,100);
+    touch(false,ACTION_UP,140,100);
+    assertTrue("reverse flick should have positive speed",(double)get(surface,"panoramaSpeed")>0);
+    // Catch and hold motionless -> stops cleanly with zero carry-over.
+    assertTrue(touch(true,ACTION_DOWN,200,100));
+    time+=160;
+    touch(false,ACTION_UP,200,100);
+    assertFalse((boolean)get(surface,"panoramaFlinging"));
+    assertEquals(0d,(double)get(surface,"panoramaSpeed"),0.0001);
+  }
+  @Test public void keyedWarmExtraPrewarmsUpcomingTextureByWorkKey()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Map keys=(Map)get(surface,"pageKeys");
+    Object upcoming=cache.get("b");
+    set(upcoming,"textureWarmRequested",false);
+    keys.put("b","page-3");
+    JSONObject data=panorama(true,0,0);
+    JSONArray strip=data.getJSONObject("nativePanorama").put("keyedBodies",true).getJSONArray("strip");
+    strip.put(new JSONObject().put("url","").put("workKey","page-3").put("rect",new JSONArray(new int[]{0,1800,400,2400})));
+    submit(data);
+    set(surface,"panoramaBase",get(surface,"current"));
+    set(surface,"panoramaLastDelta",-20f);
+    set(surface,"panoramaOffsetPx",0);
+    invoke(surface,"bindPanoramaPixels",new Class[]{});
+    assertTrue("expected warmExtra keyed slot to trigger texture prewarm",(boolean)get(upcoming,"textureWarmRequested"));
+    Object baseCfg=get(get(surface,"panoramaBase"),"panoramaConfig");
+    List<?> slots=(List<?>)get(get(baseCfg,"strip"),"slots");
+    assertEquals("warmExtra must not mutate slot url","",get(slots.get(2),"url"));
+  }
+  @Test public void panoramaLargeImageDecodesAtOneToOneWithoutMipmapAndPreservesOrdinarySupersample()throws Exception{
+    start("base");
+    set(surface,"budget",200L*1024*1024);
+    surface.layout(0,0,1080,2400);
+    // Test A: 2500x3600 JPEG in panorama (fitAxis="width") drops to sample=2 (1250x1800) with no mipmap.
+    java.io.ByteArrayOutputStream bigA=new java.io.ByteArrayOutputStream();
+    javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(2500,3600,java.awt.image.BufferedImage.TYPE_BYTE_GRAY),"jpeg",bigA);
+    Library.encoded=bigA.toByteArray();
+    CompletableFuture<JSONObject> replyA=new CompletableFuture<>();
+    surface.prepare(new JSONObject().put("session",1).put("url","pano2500").put("width",1080).put("height",2400).put("fitAxis","width"),
+      (value,error)->{if(error!=null)replyA.completeExceptionally(error);else replyA.complete(value);});
+    replyA.get(8,TimeUnit.SECONDS);
+    Object rasterA=((Map)get(surface,"cache")).get("pano2500");
+    Bitmap bmpA=(Bitmap)get(rasterA,"bitmap");
+    assertEquals(2,get(rasterA,"sample"));
+    assertEquals(1250,bmpA.getWidth());
+    assertEquals(1800,bmpA.getHeight());
+    assertFalse("expected 1:1 panorama bitmap to skip mipmap",bmpA.hasMipMap());
+
+    // Test B: 2000x3000 JPEG in panorama fits cleanly to 1080x1620 via exactBody with no mipmap.
+    java.io.ByteArrayOutputStream bigB=new java.io.ByteArrayOutputStream();
+    javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(2000,3000,java.awt.image.BufferedImage.TYPE_BYTE_GRAY),"jpeg",bigB);
+    Library.encoded=bigB.toByteArray();
+    CompletableFuture<JSONObject> replyB=new CompletableFuture<>();
+    surface.prepare(new JSONObject().put("session",1).put("url","pano2000").put("width",1080).put("height",2400).put("fitAxis","width"),
+      (value,error)->{if(error!=null)replyB.completeExceptionally(error);else replyB.complete(value);});
+    replyB.get(8,TimeUnit.SECONDS);
+    Bitmap bmpB=(Bitmap)get(((Map)get(surface,"cache")).get("pano2000"),"bitmap");
+    assertEquals(1080,bmpB.getWidth());
+    assertEquals(1620,bmpB.getHeight());
+    assertFalse("expected fitted 1:1 panorama bitmap to skip mipmap",bmpB.hasMipMap());
+
+    // Test C: ordinary single-page mode (contain=true, no fitAxis) preserves 1.4x supersampling and mipmap.
+    CompletableFuture<JSONObject> replyC=new CompletableFuture<>();
+    surface.prepare(new JSONObject().put("session",1).put("url","single2000").put("width",1080).put("height",2400).put("contain",true),
+      (value,error)->{if(error!=null)replyC.completeExceptionally(error);else replyC.complete(value);});
+    replyC.get(8,TimeUnit.SECONDS);
+    Bitmap bmpC=(Bitmap)get(((Map)get(surface,"cache")).get("single2000"),"bitmap");
+    assertTrue("expected ordinary single-page width >= 1500, got "+bmpC.getWidth(),bmpC.getWidth()>=1500);
+    assertTrue("expected ordinary single-page bitmap to retain mipmap",bmpC.hasMipMap());
+  }
+  @Test public void allowColdScrollKeepsSyncingAndPreservesDragAfterColdSettle()throws Exception{
+    pager();
+    ((Map)get(surface,"cache")).remove("a");
+    JSONObject data=panorama(false,0,0);
+    data.getJSONObject("nativePanorama").put("guardPose",true).put("allowColdScroll",true).put("moreAfter",true);
+    submit(data);
+    touch(true,ACTION_DOWN,350,100);
+    assertTrue(touch(true,ACTION_MOVE,-130,100));
+    draw();
+    Object config=get(get(surface,"panoramaBase"),"panoramaConfig");
+    assertFalse("cold slots must request real viewport syncs",(boolean)invoke(surface,"panoramaHasRunway",new Class[]{config.getClass()},config));
+    set(surface,"lastSyncTime",SystemClock.uptimeMillis()-40);
+    invoke(surface,"syncPanorama",new Class[]{boolean.class},false);
+    assertFalse(payload.optBoolean("motionOnly"));
+    assertTrue("cold sync lost its actual travel",payload.getDouble("deltaCssPx")<0);
+    int offset=(int)get(surface,"panoramaOffsetPx");
+    touch(false,ACTION_CANCEL,-130,100);
+    ((List<?>)get(get(surface,"panoramaFallback"),"slots")).clear();
+    JSONObject landed=panorama(false,offset,payload.getLong("syncSeq")).put("slots",new JSONArray());
+    landed.getJSONObject("nativePanorama").put("guardPose",true).put("allowColdScroll",true).put("moreAfter",true);
+    submit(landed);
+    assertNull("cold final ACK must settle immediately",get(surface,"panoramaBase"));
+    Object current=get(surface,"current");
+    assertTrue(((List<?>)get(current,"slots")).isEmpty());
+    assertTrue((boolean)invoke(surface,"panoramaEnabled",new Class[]{current.getClass()},current));
+    draw();
+    assertFalse(touch(true,ACTION_DOWN,300,100));
+    assertTrue("next drag must work without the settle timeout",touch(true,ACTION_MOVE,260,100));
+  }
+  @Test public void panoramaDiagonalThumbDragInterceptsWhileSteepCrossCancels()throws Exception{
+    pager();
+    float slop=(float)get(surface,"slopPx"),density=(float)get(surface,"density");
+    for(boolean vertical:new boolean[]{false,true}){
+      invoke(surface,"resetPanorama",new Class[]{});
+      submit(panorama(vertical,0,0));
+      assertFalse(touch(true,ACTION_DOWN,200,200));
+      assertFalse(touch(true,ACTION_MOVE,vertical?200-slop*1.1f:199,vertical?199:200-slop*1.1f));
+      assertTrue("a small thumb arc must remain a candidate",(boolean)get(surface,"panoramaCandidate"));
+      assertTrue(touch(true,ACTION_MOVE,200-slop*1.2f,200-slop*1.2f));
+      assertTrue((boolean)get(surface,"panoramaDragging"));
+      invoke(surface,"resetPanorama",new Class[]{});
+      submit(panorama(vertical,0,0));
+      assertFalse(touch(true,ACTION_DOWN,200,200));
+      float cross=Math.max(24f*density,slop*2.5f)+1;
+      assertFalse(touch(true,ACTION_MOVE,vertical?200-cross:199,vertical?199:200-cross));
+      assertFalse("a steep perpendicular swipe must cancel",(boolean)get(surface,"panoramaCandidate"));
+      assertFalse(touch(true,ACTION_MOVE,100,100));
+    }
+  }
+  @Test public void emptyPanoramaFallbackAndFirstFrameKeepDragConfig()throws Exception{
+    pager();
+    set(surface,"current",null);
+    JSONObject empty=panorama(false,0,0).put("slots",new JSONArray());
+    submit(empty);
+    Object current=get(surface,"current"),config=get(current,"panoramaConfig");
+    assertTrue((boolean)invoke(surface,"panoramaEnabled",new Class[]{current.getClass()},current));
+    set(surface,"panoramaBase",current);
+    invoke(surface,"promotePanoramaFallback",new Class[]{});
+    assertSame(config,get(get(surface,"current"),"panoramaConfig"));
+    set(surface,"current",null);
+    invoke(surface,"promotePanoramaFallback",new Class[]{});
+    assertSame(config,get(get(surface,"current"),"panoramaConfig"));
+    draw();
+  }
+  @Test public void keyedPanoramaPromotesVisibleAndDirectionalAheadWithoutDomRoundTrip()throws Exception{
+    pager();
+    JSONObject data=panorama(false,0,0);
+    JSONArray strip=data.getJSONObject("nativePanorama").put("keyedBodies",true).getJSONArray("strip");
+    strip.getJSONObject(0).put("workKey","page-0");
+    strip.getJSONObject(1).put("workKey","page-1");
+    for(int i=2;i<6;i++)strip.put(new JSONObject().put("url","").put("workKey","page-"+i)
+      .put("rect",new JSONArray(new int[]{i*400,0,(i+1)*400,600})));
+    submit(data);
+    set(surface,"panoramaBase",get(surface,"current"));
+    set(surface,"panoramaLastDelta",-20f);
+    set(surface,"panoramaOffsetPx",-650);
+    invoke(surface,"bindPanoramaPixels",new Class[]{});
+    assertEquals(new HashSet<>(Arrays.asList("page-1","page-2")),get(surface,"visibleKeys"));
+    assertEquals(new HashSet<>(Arrays.asList("page-1","page-2","page-3","page-4","page-5")),get(surface,"focusedKeys"));
+    set(surface,"panoramaLastDelta",20f);
+    invoke(surface,"bindPanoramaPixels",new Class[]{});
+    assertEquals(new HashSet<>(Arrays.asList("page-0","page-1","page-2")),get(surface,"focusedKeys"));
+  }
+  @Test public void keyedPublishedBodyBindsAnEmptyUrlWhileWaitingForSettlement()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    Object ahead=cache.remove("a");
+    JSONObject data=panorama(false,0,0);
+    JSONArray strip=data.getJSONObject("nativePanorama").put("keyedBodies",true).getJSONArray("strip");
+    strip.getJSONObject(0).put("workKey","page-0");
+    strip.getJSONObject(1).put("url","").put("workKey","page-1");
+    submit(data);
+    set(surface,"panoramaBase",get(surface,"current"));
+    set(surface,"panoramaOffsetPx",-220);
+    set(surface,"panoramaLastDelta",-20f);
+    invoke(surface,"bindPanoramaPixels",new Class[]{});
+    Object config=get(get(surface,"panoramaBase"),"panoramaConfig");
+    assertTrue((boolean)get(config,"coldInBand"));
+    Class<?> requestType=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$PendingRaster");
+    Constructor<?> ctor=requestType.getDeclaredConstructor(long.class,long.class);ctor.setAccessible(true);
+    Object request=ctor.newInstance((long)get(surface,"generation"),0L);
+    set(request,"key","page-1");set(ahead,"request",request);
+    cache.put("a",ahead);
+    // The work key is available before the URL registration reaches the DOM.
+    invoke(surface,"refreshPixels",new Class[]{ahead.getClass()},ahead);
+    Object slot=((List<?>)get(get(config,"strip"),"slots")).get(1);
+    assertEquals("a",get(slot,"url"));
+    assertSame(ahead,get(slot,"raster"));
+    assertNotNull(get(slot,"drawBitmap"));
+    assertFalse((boolean)get(config,"coldInBand"));
+    draw();assertEquals(Color.WHITE,screen.getPixel(300,100));
+  }
+  @Test public void allowColdScrollDragsAndDeceleratesPastColdSlotWithoutAirWall()throws Exception{
+    pager();
+    Map cache=(Map)get(surface,"cache");
+    cache.remove("a");
+    JSONObject data=panorama(false,0,0);
+    JSONObject cfg=data.getJSONObject("nativePanorama")
+      .put("guardPose",true).put("allowColdScroll",true).put("moreAfter",true).put("minDelta",-1600);
+    cfg.getJSONArray("strip").put(new JSONObject().put("url","b").put("rect",new JSONArray(new int[]{800,0,1200,600})));
+    submit(data);
+    // 1. Slow drag past 0 directly across the cold slot without an air-wall stop.
+    touch(true,ACTION_DOWN,350,100);
+    assertTrue(touch(true,ACTION_MOVE,270,100));
+    draw();
+    int afterDrag=(int)get(surface,"panoramaOffsetPx");
+    assertTrue("drag should pass cold slot past 0, got "+afterDrag,afterDrag<0);
+    assertEquals((float)afterDrag,(float)get(surface,"panoramaShown"),0.001f);
+    assertTrue("expected placeholder glide state during cold drag",(boolean)get(surface,"panoramaGlided"));
+    List<?> fbSlots=(List<?>)get(get(surface,"panoramaFallback"),"slots");
+    for(Object s:fbSlots)assertNotNull("fallback must only hold real bitmaps",get(s,"drawBitmap"));
+    // 2. Medium fling (speed < 4.5) keeps gliding across the cold slot.
+    set(surface,"panoramaDragging",false);
+    set(surface,"panoramaFlinging",true);
+    set(surface,"panoramaFastGlide",false);
+    set(surface,"panoramaSpeed",-2.5d);
+    set(surface,"panoramaTau",480d);
+    set(surface,"panoramaPrevVsyncNanos",SystemClock.elapsedRealtimeNanos()-16_000_000L);
+    drawWhileLocked();
+    int afterMedium=(int)get(surface,"panoramaOffsetPx");
+    assertTrue("medium fling should coast past "+afterDrag+", got "+afterMedium,afterMedium<afterDrag);
+    assertEquals((float)afterMedium,(float)get(surface,"panoramaShown"),0.001f);
+    // 3. Slowing deceleration (< 1.5) continues coasting without snapping into a cold-slot stop.
+    set(surface,"panoramaFastGlide",false);
+    set(surface,"panoramaSpeed",-0.8d);
+    set(surface,"panoramaPrevVsyncNanos",SystemClock.elapsedRealtimeNanos()-16_000_000L);
+    drawWhileLocked();
+    int afterSlow=(int)get(surface,"panoramaOffsetPx");
+    assertTrue("decelerating fling should coast past "+afterMedium+", got "+afterSlow,afterSlow<afterMedium);
+    assertEquals((float)afterSlow,(float)get(surface,"panoramaShown"),0.001f);
+    List<?> fbSlotsAfter=(List<?>)get(get(surface,"panoramaFallback"),"slots");
+    for(Object s:fbSlotsAfter)assertNotNull("fallback must only hold real bitmaps after fling",get(s,"drawBitmap"));
   }
 }

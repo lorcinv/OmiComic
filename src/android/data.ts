@@ -5,6 +5,7 @@ import { androidNotify, type NativeCall } from "./bridge";
 import { sanitizeAndroidChapter } from "./epub";
 import { version as packageVersion } from "../../package.json";
 import { DEFAULT_DESKTOP_PREVIEW_WIDTH, DEFAULT_MOBILE_PREVIEW_WIDTH, normalizeDesktopPreviewWidth, normalizeMobilePreviewWidth, normalizePanoramaPageStep, normalizeAutoRead, normalizeGlobalAutoRead, bookmarkMatches, normalizePageSort, pageIdentity, resolvePageIndex, sortReaderPages } from '../../electron/shared/readerPreferences';
+import { normalizeDesktopShortcuts } from '../../electron/shared/desktopShortcuts';
 import { backupFilename, createDataBackup, parseDataBackup, mergeBackup, autoMatchBackupLocations, type DataImportPreview } from '../../electron/shared/dataBackup';
 import { mobileTypography } from '../../electron/shared/desktopTypography';
 import { normalizeThemePreferences } from '../../electron/shared/colorTheme';
@@ -12,6 +13,7 @@ import { normalizeStartupPage } from '../../electron/shared/startupPage';
 import { normalizeReadCompleteThreshold } from '../library/readProgress';
 import { compareDirectoryNames } from '../library/directoryOrder';
 import { firstComicArchivePage, type ComicArchivePage } from '../../electron/shared/comicPageSort';
+import { isDirectChildPath, normalizeFolderCovers, setFolderCoverEntry, subtreeCoverSignature, subtreeFolderCovers } from '../../electron/shared/folderCovers';
 
 type AndroidThumbnail = 缩略图结果 & {
   coverCandidates?: string[]; coverCandidatesAreImages?: boolean; coverSelection?: string;
@@ -27,7 +29,7 @@ const defaults: AppSettings = {
   mobileHidePreviewOnRailClick: false,
   mobileReaderAutoHide: true,
   mobileReaderDoubleTapZoom: true,
-  mobileLibraryLayout: "grid", mobileGridColumns: 2, mobileListCoverSize: 82, readerVolumeKeys: false, readerVolumeKeysReversed: false, mobilePanoramaTapPaging:false,
+  mobileLibraryLayout: "grid", mobileGridColumns: 2, mobileListCoverSize: 82, mobileTitleMarquee: false, desktopShortcuts: {}, readerVolumeKeys: false, readerVolumeKeysReversed: false, mobilePanoramaTapPaging:false,
   colorTheme: "mist", followSystemTheme: false, dayColorTheme: "mist", cardSize: "medium", cardScale: 100, detailThumbnailScale: 100,
   pageSize: 50, sortMode: "name-asc", sortDirection: "asc", folderFirst: true,
   hideBookshelfItemsInLibrary: true, readCompleteThreshold: 100, showProgressBar: true, showProgressText: true,
@@ -75,6 +77,8 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
   data.settings.desktopPreviewWidth = normalizeDesktopPreviewWidth(data.settings.desktopPreviewWidth);
   data.settings.desktopHidePreviewOnRailClick = data.settings.desktopHidePreviewOnRailClick === true;
   data.settings.mobileHidePreviewOnRailClick = data.settings.mobileHidePreviewOnRailClick === true;
+  data.settings.mobileTitleMarquee = data.settings.mobileTitleMarquee === true;
+  data.settings.desktopShortcuts = normalizeDesktopShortcuts(data.settings.desktopShortcuts);
   data.settings.readerVolumePanoramaPages = normalizePanoramaPageStep(data.settings.readerVolumePanoramaPages);
   data.settings.readerAutoRead = normalizeGlobalAutoRead(stored?.settings?.readerAutoRead, Object.values(data.readingProgress));
   Object.assign(data.settings, normalizeThemePreferences(data.settings));
@@ -90,6 +94,7 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     data.settings.sortMode = (validSorts.has(rawSort) ? rawSort : "name-asc") as AppSettings['sortMode'];
     data.settings.readCompleteThreshold = normalizeReadCompleteThreshold(data.settings.readCompleteThreshold);
   }
+  data.library.folderCovers = normalizeFolderCovers(data.library.folderCovers);
   // Preserve existing direct-file references when upgrading to history-only storage.
   for (const item of data.temporaryOpened) {
     if (!data.recentOpened.some(recent => recent.resourceKey === item.resourceKey)
@@ -198,6 +203,7 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
       settings.readCompleteThreshold = normalizeReadCompleteThreshold(settings.readCompleteThreshold);
       settings.mobilePreviewWidth = normalizeMobilePreviewWidth(settings.mobilePreviewWidth);
       settings.desktopPreviewWidth = normalizeDesktopPreviewWidth(settings.desktopPreviewWidth);
+      settings.desktopShortcuts = normalizeDesktopShortcuts(settings.desktopShortcuts);
       settings.readerVolumePanoramaPages = normalizePanoramaPageStep(settings.readerVolumePanoramaPages);
       settings.readerAutoRead = normalizeAutoRead(settings.readerAutoRead);
       const startupPage = normalizeStartupPage(settings.startupPage);
@@ -214,15 +220,42 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     removeLibraryRoot: path => write(d => { Object.assign(d,updateResourceRecords(d,path)); return d; }),
     reorderLibraryRoots: keys => write(d => (d.library.roots = reorder(d.library.roots,keys,i => i.path))),
     updateLibraryState: input => write(d => { Object.assign(d.library,input); return null; }),
+    setFolderCover: input => write(async d => {
+      if (input.targetPath !== null && !isDirectChildPath(input.folderPath, input.targetPath)) {
+        throw new Error("封面目标必须是当前文件夹的直接子项。");
+      }
+      d.library.folderCovers = setFolderCoverEntry(d.library.folderCovers, input.folderPath, input.targetPath);
+      await native("saveData", { data: d });
+      await native("invalidateFolderCovers", { path: input.folderPath });
+      return { ...d.library.folderCovers };
+    }, false),
     getReadingProgress: key => read(() => data.readingProgress[key] ?? null),
-    saveReadingProgress: input => write(d => {
+    saveReadingProgress: ({ preservePageProgress, ...input }) => write(d => {
       const totalPages = Math.max(1,Math.floor(input.totalPages));
-      const currentPageIndex = Math.min(totalPages-1,Math.max(0,Math.floor(input.currentPageIndex)));
+      const now = Date.now();
       const old = d.readingProgress[input.resourceKey];
+      if (preservePageProgress) {
+        d.removedRecentResourceKeys=d.removedRecentResourceKeys.filter(k=>k!==input.resourceKey);
+        if (old) {
+          const clampedOldIndex = Math.min(totalPages-1,Math.max(0,Math.floor(old.currentPageIndex)));
+          const p = {...old,sourcePath:input.sourcePath,sourceType:input.sourceType,title:input.title,totalPages,currentPageIndex:clampedOldIndex,updatedAt:now};
+          d.readingProgress[p.resourceKey]=p;
+          d.recentOpened=[p,...d.recentOpened.filter(i=>i.resourceKey!==p.resourceKey)].slice(0,d.settings.recentOpenedLimit);
+          d.temporaryOpened=d.temporaryOpened.map(i=>i.resourceKey===p.resourceKey?p:i);
+          return p;
+        }
+        const existingRecent=d.recentOpened.find(i=>i.resourceKey===input.resourceKey)??d.temporaryOpened.find(i=>i.resourceKey===input.resourceKey);
+        const recentIndex=existingRecent?Math.min(totalPages-1,Math.max(0,Math.floor(existingRecent.currentPageIndex))):0;
+        const recentItem={resourceKey:input.resourceKey,sourcePath:input.sourcePath,sourceType:input.sourceType,title:input.title,currentPageIndex:recentIndex,totalPages,updatedAt:now};
+        d.recentOpened=[recentItem,...d.recentOpened.filter(i=>i.resourceKey!==recentItem.resourceKey)].slice(0,d.settings.recentOpenedLimit);
+        d.temporaryOpened=d.temporaryOpened.map(i=>i.resourceKey===recentItem.resourceKey?recentItem:i);
+        return {...input,currentPageIndex:recentIndex,totalPages,percent:0,completed:false,hasStartedReading:false,firstReadAt:now,updatedAt:now};
+      }
+      const currentPageIndex = Math.min(totalPages-1,Math.max(0,Math.floor(input.currentPageIndex)));
       const readerViewState=input.readerViewState??old?.readerViewState;
       const position=sourcePageProgress(currentPageIndex,totalPages,readerViewState);
       const p = {...input,totalPages,currentPageIndex,...position,
-        hasStartedReading:!!(old?.hasStartedReading||input.hasStartedReading||currentPageIndex>0||position.completed),firstReadAt:old?.firstReadAt??input.firstReadAt??Date.now(),updatedAt:Date.now(),readerViewState};
+        hasStartedReading:!!(old?.hasStartedReading||input.hasStartedReading||currentPageIndex>0||position.completed),firstReadAt:old?.firstReadAt??input.firstReadAt??now,updatedAt:now,readerViewState};
       d.readingProgress[p.resourceKey]=p;
       d.recentOpened=[p,...d.recentOpened.filter(i=>i.resourceKey!==p.resourceKey)].slice(0,d.settings.recentOpenedLimit);
       d.temporaryOpened=d.temporaryOpened.map(i=>i.resourceKey===p.resourceKey?p:i);
@@ -285,7 +318,20 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     moveVirtualFolderItem: input=>write(d=>{if(input.fromFolderId===input.toFolderId)throw new Error("请选择其他书架。");const count=addItems(folder(d,input.toFolderId),[input.item]);removeItems(folder(d,input.fromFolderId),[input.item.resourceKey]);return {virtualFolders:d.virtualFolders,targetAlreadyHad:!count,addedToTarget:!!count};}),
     moveVirtualFolderItems: input=>write(d=>{if(input.fromFolderId===input.toFolderId)throw new Error("请选择其他书架。");const count=addItems(folder(d,input.toFolderId),input.items);removeItems(folder(d,input.fromFolderId),input.items.map(i=>i.resourceKey));return {virtualFolders:d.virtualFolders,targetAlreadyHadCount:input.items.length-count,addedCount:count,movedCount:input.items.length};}),
     getBookmarks: ()=>read(()=>data.bookmarks),
-    toggleBookmark: input=>write(d=>{const old=d.bookmarks.find(i=>i.resourceKey===input.resourceKey&&bookmarkMatches(i,input.pageIndex,input.pageId));if(old){d.bookmarks=d.bookmarks.filter(i=>i!==old);return {bookmarked:false};}const item={...input,id:crypto.randomUUID(),createdAt:Date.now(),updatedAt:Date.now(),sortIndex:d.bookmarks.length};d.bookmarks.push(item);return {bookmarked:true,bookmark:item};}),
+    toggleBookmark: async input=>{
+      const result=await write(d=>{
+        const old=d.bookmarks.find(i=>i.resourceKey===input.resourceKey&&bookmarkMatches(i,input.pageIndex,input.pageId));
+        if(old){d.bookmarks=d.bookmarks.filter(i=>i!==old);return {bookmarked:false};}
+        const item={...input,id:crypto.randomUUID(),createdAt:Date.now(),updatedAt:Date.now(),sortIndex:d.bookmarks.length};
+        d.bookmarks.push(item);
+        return {bookmarked:true,bookmark:item};
+      });
+      if(result.ok&&result.data.bookmarked&&['folder','image','archive'].includes(input.sourceType)){
+        // Save a derivative while the reader still owns this page's pixels.
+        void call('getBookmarkPagePreview',{...input,warmOnly:true});
+      }
+      return result;
+    },
     updateBookmarkMeta: (id,input)=>write(d=>{const i=d.bookmarks.find(i=>i.id===id);if(!i)throw new Error("书签已不存在。");if(input.note!==undefined)i.note=input.note;if(input.tags!==undefined)i.tags=tags(input.tags);if(input.bookmarkTitle!==undefined)i.bookmarkTitle=input.bookmarkTitle.trim().slice(0,180)||undefined;i.updatedAt=Date.now();return i;}),
     reorderBookmarks: keys=>write(d=>(d.bookmarks=reorder(d.bookmarks,keys,i=>i.id))),
     removeBookmark: id=>write(d=>{d.bookmarks=d.bookmarks.filter(i=>i.id!==id);return null;}),
@@ -324,13 +370,20 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
     }),
     getPageImage: input=>call("getPageImage",input),
     getThumbnail: async input=>{
-      let result = await call<AndroidThumbnail>('getThumbnail', input);
+      const coverPayload = input.type === "folder"
+        ? {
+            folderCovers: subtreeFolderCovers(data.library.folderCovers, input.path),
+            folderCoversSig: subtreeCoverSignature(data.library.folderCovers, input.path),
+          }
+        : {};
+      const request = { ...input, ...coverPayload };
+      let result = await call<AndroidThumbnail>('getThumbnail', request);
       if (result.ok && result.data.coverCandidates?.length) {
         const { coverCandidates, coverCandidatesAreImages, coverSelection } = result.data;
         const coverName = coverCandidatesAreImages
           ? sortReaderPages(coverCandidates.map((name, index) => ({ name, index, type: 'folder-image', sourcePath: input.path })), 'name-asc')[0].name
           : coverCandidates.sort(compareDirectoryNames)[0];
-        result = await call<AndroidThumbnail>('getThumbnail', { ...input, coverName, coverSelection });
+        result = await call<AndroidThumbnail>('getThumbnail', { ...request, coverName, coverSelection });
         // A refresh can replace a scan while its selection is crossing the bridge.
         if (result.ok && result.data.coverCandidates) return ok({ url: null, pending: true });
       }

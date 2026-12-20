@@ -7,7 +7,7 @@ if (typeof document !== 'undefined') {
     if (document.documentElement.dataset.platform !== 'android' || event.button !== 0 || !event.isPrimary) return;
     clear();
     const button=(event.target as Element)?.closest<HTMLElement>('button:not(:disabled),.mobile-resource-card');
-    if (!button || button.closest('.reader-progress-rail,.mobile-sheet-grab-area')) return;
+    if (!button || button.closest('.reader-progress-rail,.mobile-sheet-grab-area,.resource-detail-thumbnail-grid')) return;
     pressed=button; origin={id:event.pointerId,x:event.clientX,y:event.clientY}; button.dataset.omiPressed='true';
   }, true);
   document.addEventListener('pointermove', event => { if(origin?.id===event.pointerId && Math.hypot(event.clientX-origin.x,event.clientY-origin.y)>10)clear(); }, true);

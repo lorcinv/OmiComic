@@ -230,6 +230,7 @@ export interface OmiComicAppData {
     roots: LibraryRoot[];
     lastActiveRootPath?: string;
     lastCurrentPath?: string;
+    folderCovers?: Record<string, string>;
   };
   settings: AppSettings;
   readingProgress: Record<string, ReadingProgress>;
@@ -408,9 +409,11 @@ contextBridge.exposeInMainWorld("omicomic", {
     lastCurrentPath?: string;
   }): Promise<操作结果<null>> =>
     ipcRenderer.invoke("数据:更新资源库状态", 输入),
+  setFolderCover: (输入: { folderPath: string; targetPath: string | null }): Promise<操作结果<Record<string, string>>> =>
+    ipcRenderer.invoke("数据:设置目录封面", 输入),
   getReadingProgress: (resourceKey: string): Promise<操作结果<ReadingProgress | null>> =>
     ipcRenderer.invoke("数据:获取阅读进度", resourceKey),
-  saveReadingProgress: (输入: ReadingProgress): Promise<操作结果<ReadingProgress>> =>
+  saveReadingProgress: (输入: ReadingProgress & { preservePageProgress?: boolean }): Promise<操作结果<ReadingProgress>> =>
     ipcRenderer.invoke("数据:保存阅读进度", 输入),
   getRecentOpened: (): Promise<操作结果<RecentOpenedItem[]>> =>
     ipcRenderer.invoke("数据:获取最近打开"),

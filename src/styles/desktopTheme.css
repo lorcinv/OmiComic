@@ -57,7 +57,7 @@
 
 [data-omi-layout="desktop"] .library-controls .selection-toolbar button { color: var(--控件文字); }
 
-[data-omi-layout="desktop"] :is(.library-controls, .reader-toolbar, .reader-footer, .reader-display-sidebar) :is(button, summary, .glass-select-trigger):is(.is-active, [aria-pressed="true"], [aria-selected="true"]):not(:disabled, .reader-direction-toggle, .reader-flow-toggle, .reader-page-count-toggle, .read-status-segment-btn),
+[data-omi-layout="desktop"] :is(.library-controls, .reader-toolbar, .reader-footer, .reader-display-sidebar) :is(button, summary, .glass-select-trigger):is(.is-active, [aria-pressed="true"], [aria-selected="true"]):not(:disabled, .reader-direction-toggle, .reader-flow-toggle, .reader-page-count-toggle, .reader-bookmark-button, .read-status-segment-btn),
 [data-omi-layout="desktop"] button:is(.primary-action, .resource-detail-read-button):not(:disabled) {
   border-color: transparent;
   color: var(--强调文字);
@@ -178,9 +178,25 @@
   position: absolute;
   left: 0; right: 140px; top: 0;
   height: var(--window-controls-height);
-  z-index: 90;
+  z-index: 95;
   app-region: drag;
   -webkit-app-region: drag;
+}
+[data-omi-layout="desktop"] .resource-detail-page.is-header-collapsed .resource-detail-compact-shell,
+[data-omi-layout="desktop"] .resource-detail-page.is-header-collapsed .resource-detail-compact-bar {
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+[data-omi-layout="desktop"] .resource-detail-page.is-header-collapsed .resource-detail-compact-copy {
+  justify-items: start;
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+[data-omi-layout="desktop"] .resource-detail-page.is-header-collapsed .resource-detail-compact-copy > strong,
+[data-omi-layout="desktop"] .resource-detail-page.is-header-collapsed .resource-detail-compact-copy > span {
+  max-width: 100%;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
 }
 
 [data-omi-layout="desktop"] .desktop-detail-metadata {
@@ -239,21 +255,25 @@
 [data-omi-layout="desktop"] .navigation-actions { border-color: transparent; }
 [data-omi-layout="desktop"] .navigation-divider { background: color-mix(in srgb, var(--次文字) 20%, transparent); }
 
-/* Tint reading controls from the toolbar surface. Direction state colors only its arrow. */
+/* Tint reading controls from the toolbar surface. Direction and bookmark states color only their glyph. */
 [data-omi-layout="desktop"]:is([data-color-theme="nord"], [data-color-theme="sand"], [data-color-theme="night"]) {
   --reader-button-fill: color-mix(in srgb, var(--控件边框) 24%, var(--背景色));
   --reader-button-border: color-mix(in srgb, var(--控件边框) 36%, var(--背景色));
   --reader-button-hover: color-mix(in srgb, var(--控件边框) 48%, var(--背景色));
 }
 [data-omi-layout="desktop"] :is(.reader-toolbar, .reader-footer, .reader-tool-panel) :is(button, .glass-select-trigger):not(:disabled, .is-active, [aria-pressed="true"], [aria-selected="true"]),
-[data-omi-layout="desktop"] .reader-toolbar button:is(.reader-direction-toggle,.reader-flow-toggle,.reader-page-count-toggle):not(:disabled) {
+[data-omi-layout="desktop"] .reader-toolbar button:is(.reader-direction-toggle,.reader-flow-toggle,.reader-page-count-toggle,.reader-bookmark-button):not(:disabled) {
   background: var(--reader-button-fill, color-mix(in srgb, var(--控件边框) 36%, var(--背景色)));
   border: 1px solid var(--reader-button-border, color-mix(in srgb, var(--控件边框) 52%, var(--背景色)));
   color: var(--控件文字);
 }
 [data-omi-layout="desktop"] :is(.reader-toolbar, .reader-footer, .reader-tool-panel) :is(button, .glass-select-trigger):hover:not(:disabled, .is-active, [aria-pressed="true"], [aria-selected="true"]),
-[data-omi-layout="desktop"] .reader-toolbar button:is(.reader-direction-toggle,.reader-flow-toggle,.reader-page-count-toggle):hover:not(:disabled) {
+[data-omi-layout="desktop"] .reader-toolbar button:is(.reader-direction-toggle,.reader-flow-toggle,.reader-page-count-toggle,.reader-bookmark-button):hover:not(:disabled) {
   background: var(--reader-button-hover, color-mix(in srgb, var(--控件边框) 62%, var(--背景色)));
+}
+[data-omi-layout="desktop"] .reader-toolbar .reader-bookmark-button.is-active .reader-bookmark-icon {
+  fill: var(--强调色);
+  stroke: var(--强调色);
 }
 
 /* Flat detail surfaces: no shaded backdrop or ornamental action borders. */

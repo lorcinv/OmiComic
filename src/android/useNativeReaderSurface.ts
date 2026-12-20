@@ -1,5 +1,5 @@
 import { fitSpread, rotatedBoundingSize, type PageSize } from "../reader/layout";
-import { useReducer, useRef, useLayoutEffect, type RefObject } from 'react';
+import { useCallback, useReducer, useRef, useLayoutEffect, type RefObject } from 'react';
 import type { AppSettings } from '../types';
 import type { ImageAdjustments } from '../../electron/shared/readerPreferences';
 import { androidNotify, hasAndroidRenderer } from './bridge';
@@ -14,7 +14,7 @@ type SwipeSide = {kind:'web'} | {kind:'boundary';direction:1|-1} | {
 };
 type SwipeConfig = {
   pageKey:string;enabled:boolean;count:number;viewport:PageSize;mode:Parameters<typeof fitSpread>[2];
-  rotation?:number;nextRotation?:number;
+  rotation?:number;nextRotation?:number;panY?:number;
   current?:SwipePage[];left?:SwipeSide;right?:SwipeSide;left2?:SwipeSide;right2?:SwipeSide;
   pendingTarget?:SwipeSide;
   pageToken?:number;commitAck?:number;retainedFor?:string;
@@ -74,8 +74,13 @@ function restingSide(side:SwipeSide|undefined,config:SwipeConfig,x:number,y:numb
 }
 
 type PanoramaConfig = {
+  pages?:()=>Array<{index:number;workKey:string;kind:string;half?:string}>;
   enabled:boolean;vertical:boolean;rtl:boolean;anchorKey:string;gestureArea?:{current:number[]|undefined};
-  bounds:()=>{minDelta:number;maxDelta:number;syncAck:number;enabled:boolean};
+  bounds:()=>{minDelta:number;maxDelta:number;minCross?:number;maxCross?:number;syncAck:number;enabled:boolean};
+};
+type ZoomPanConfig = {
+  enabled:boolean;anchorKey:string;
+  bounds:()=>{minDx:number;maxDx:number;minDy:number;maxDy:number;syncAck:number;enabled:boolean};
 };
 const dialogSelector='dialog[open],[role="dialog"]:not([aria-hidden="true"]):not([hidden])';
 function safeArea(scene:Element|null|undefined,clip:DOMRect,styleFor:(node:Element)=>CSSStyleDeclaration,
@@ -92,6 +97,31 @@ function safeArea(scene:Element|null|undefined,clip:DOMRect,styleFor:(node:Eleme
     else right=Math.min(right,r.left);
   });
   return [left,top,right,bottom];
+}
+
+// Fit before zooming, then anchor the incoming spread to the physical edge.
+// The same translation is committed back to React at landing.
+function zoomSide(side:SwipeSide|undefined,config:SwipeConfig,clip:DOMRect,x:number,y:number,zoom:number,sign:number){
+  if(side?.kind!=='native'||!side.pages.length)return undefined;
+  const {pages,...target}=side;
+  const sizes=fitSpread(pages.map(p=>({width:p.half?p.width/2:p.width,height:p.height})),config.viewport,config.mode);
+  const w=sizes.reduce((sum,s)=>sum+s.width,0),h=Math.max(...sizes.map(s=>s.height));
+  const cx=x+Math.max(w,config.viewport.width)/2,cy=y+Math.max(h,config.viewport.height)/2;
+  const shiftX=cx-clip.left-clip.width/2,shiftY=cy-clip.top-clip.height/2;
+  const edgeX=(w*zoom-clip.width)/2,edgeY=(h*zoom-clip.height)/2;
+  const panX=sign>0?Math.max(0,edgeX-shiftX):Math.min(0,-edgeX-shiftX);
+  const minY=Math.min(0,-edgeY-shiftY),maxY=Math.max(0,edgeY-shiftY);
+  const panY=Math.max(minY,Math.min(maxY,config.panY??0));
+  let left=cx+panX-w*zoom/2;
+  const slots=pages.map(({url,half},i)=>{
+    const width=sizes[i].width*zoom,height=sizes[i].height*zoom,top=cy+panY-height/2;
+    const dpr=window.devicePixelRatio||1;
+    const rect=nativeRasterRectangle({left:half==='R'?left-width:left,top,width:half?2*width:width,height},dpr);
+    const crop=half?nativeRasterRectangle({left,top,width,height},dpr):undefined;
+    left+=width;
+    return {url,rect,clip:crop,half,joinPrevious:i>0&&!half&&!pages[i-1].half||undefined};
+  });
+  return {...target,slots,zoom,panX,panY,minY,maxY,sourceY:config.panY??0};
 }
 
 function swipeGeometry(config:SwipeConfig, stage:HTMLElement, scene:Element|null|undefined, clip:DOMRect,
@@ -165,27 +195,28 @@ export function useNativeReaderSession(session:number, enabled:boolean, active:b
   },[session]);
 }
 
-export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, session:number, enabled:boolean, active:boolean, previewsOpen=false, swipe?:SwipeConfig, panorama?:PanoramaConfig) {
+export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, session:number, enabled:boolean, active:boolean, previewsOpen=false, swipe?:SwipeConfig, panorama?:PanoramaConfig, zoomPan?:ZoomPanConfig) {
   const swipeRef=useRef(swipe),refresh=useRef<()=>void>();
   // Batch the forced paint with navigation. An RAF before React commits must
   // never acknowledge a new token with the previous page's geometry.
   const [revision,forceRefresh]=useReducer((value:number)=>value+1,0);
   const force=useRef<()=>void>();
   const panoramaRef=useRef(panorama);
+  const zoomPanRef=useRef(zoomPan);
   const hasSwipe=!!swipe,swipeKey=swipe?.enabled===false
     ? swipe.pageKey+':off:'+swipe.commitAck+':'+swipe.retainedFor+':'+(swipe.rotation??0) : JSON.stringify(swipe);
   // A pending half may become ready without changing pageKey or commitAck.
   const pendingKey=swipe?.pendingTarget && JSON.stringify([swipe.pendingTarget,swipe.viewport,swipe.mode,swipe.nextRotation??0]);
-  useLayoutEffect(()=>{swipeRef.current=swipe;panoramaRef.current=panorama;refresh.current?.();},[swipeKey,pendingKey,panorama]);
+  useLayoutEffect(()=>{swipeRef.current=swipe;panoramaRef.current=panorama;zoomPanRef.current=zoomPan;refresh.current?.();},[swipeKey,pendingKey,panorama,zoomPan]);
   useLayoutEffect(()=>{force.current?.();},[revision]);
   useLayoutEffect(()=>{
     if(!enabled||!active)return;
-    let frame=0,last='',dirty=true,settleFrames=2;
+    let frame=0,last='',dirty=true,settleFrames=2,lastZoomAnimToken='';
     const element=stage.current;
     const scene=element?.closest('.reader-layout') ?? element?.parentElement;
     const mark=()=>{dirty=true;settleFrames=2;};
     refresh.current=mark;
-    force.current=()=>{last='';mark();};
+    force.current=()=>{last='';dirty=true;if(!element?.classList.contains('is-panorama'))settleFrames=2;};
     const resize=new ResizeObserver(mark);
     const resizeSelector='.reader-page-spread,[data-native-image]';
     let observed=new Set<Element>();
@@ -197,6 +228,11 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
       observed=next;
     };
     const observer=new MutationObserver(records=>{
+      if(element?.classList.contains('is-panorama')&&records.every(record=>
+        record.type==='attributes'&&record.attributeName==='style'&&record.target instanceof Element
+        &&Boolean(record.target.closest('.reader-progress-track,.reader-progress-fill,.reader-footer-status,.reader-page-counter'))
+        &&!record.target.matches('.reader-footer,.reader-toolbar')
+      ))return;
       mark();
       const changed=records.some(record=>{
         if(record.type==='attributes')return record.attributeName==='data-native-image';
@@ -205,7 +241,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
       });
       if(changed)observeLayout();
     });
-    if(scene)observer.observe(scene,{attributes:true,childList:true,subtree:true,attributeFilter:['style','class','hidden','aria-hidden','width','height','data-native-image','data-native-preview','data-native-work-key','data-reader-page-crop','data-reader-zoom','data-reader-rotation','data-reader-restoring','data-reader-scrubbing','data-reader-scrub-target','data-reader-entry-pending','data-viewport-ready','data-panorama-jump-phase','data-panorama-entry-phase','data-panorama-jump-direction','data-panorama-transition-role','data-swipe-active']});
+    if(scene)observer.observe(scene,{attributes:true,childList:true,subtree:true,attributeFilter:['style','class','hidden','aria-hidden','width','height','data-native-image','data-native-preview','data-native-work-key','data-reader-page-crop','data-reader-zoom','data-reader-zoom-anim','data-reader-rotation','data-reader-restoring','data-reader-scrubbing','data-reader-scrub-target','data-reader-entry-pending','data-viewport-ready','data-panorama-jump-phase','data-panorama-entry-phase','data-panorama-jump-direction','data-panorama-transition-role','data-swipe-active','data-mobile-swiping']});
     const overlays=new MutationObserver(records=>{
       if(records.some(record=>record.target===document.body||
         [...record.addedNodes,...record.removedNodes,record.target].some(node=>node instanceof Element&&node.matches('dialog,[role="dialog"]'))))mark();
@@ -227,11 +263,115 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         const styles=new Map<Element,CSSStyleDeclaration>(),rects=new Map<Element,DOMRect>([[element,clip]]);
         const styleFor=(node:Element)=>{let value=styles.get(node);if(!value){value=getComputedStyle(node);styles.set(node,value);}return value;};
         const rectFor=(node:Element)=>{let value=rects.get(node);if(!value){value=node.getBoundingClientRect();rects.set(node,value);}return value;};
+        const modal=scene?.querySelector('.mobile-sheet-overlay,.reader-tool-panel') || document.querySelector(dialogSelector);
+        const zoom=Number(element.dataset.readerZoom)||1;
+        const stripRectByNode=new Map<HTMLElement,{rect:number[];joinPrevious?:boolean;prevNode?:HTMLElement}>();
+        let nativePanorama;
+        const missingPages:number[][]=[];
+        if(panoramaRef.current&&element.classList.contains('is-panorama')){
+          const {enabled,vertical,rtl,anchorKey,bounds,gestureArea}=panoramaRef.current;
+          const state=bounds();
+          const dpr=window.devicePixelRatio||1;
+          type StripItem={node?:HTMLElement;workKey?:string;url:string;r:DOMRect;rect:number[];alpha:number;cropRect?:number[];half?:string;joinPrevious?:boolean;prevNode?:HTMLElement};
+          const readyItems:StripItem[]=[];
+          for(const node of element.querySelectorAll<HTMLElement>('.reader-page-spread.is-panorama-strip [data-native-image]')){
+            const r=rectFor(node);
+            if(r.width<=0||r.height<=0||styleFor(node).visibility==='hidden')continue;
+            let alpha=1;
+            for(let parent:HTMLElement|null=node;parent&&parent!==element;parent=parent.parentElement)alpha*=Number(styleFor(parent).opacity||1);
+            const crop=node.closest<HTMLElement>('[data-reader-page-crop]');
+            readyItems.push({node,url:node.dataset.nativeImage!,r,rect:nativeRasterRectangle(r,dpr),alpha,
+              ...(crop?{cropRect:nativeRasterRectangle(rectFor(crop),dpr),half:crop.dataset.readerPageCrop}:{})});
+          }
+          const pages=panoramaRef.current.pages?.();
+          let webOwned=false;
+          const orderedItems:StripItem[]=[];
+          if(pages){
+            const frames=new Map<number,HTMLElement>();
+            for(const frame of element.querySelectorAll<HTMLElement>('.is-panorama-strip [data-reader-page-index]'))
+              frames.set(Number(frame.dataset.readerPageIndex),frame);
+            const readyByFrame=new Map(readyItems.map(entry=>[entry.node!.closest('[data-reader-page-index]'),entry]));
+            for(const page of pages){
+              const frame=frames.get(page.index);
+              if(!frame || styleFor(frame).visibility==='hidden')continue;
+              // One gesture owner for a mixed strip. Do not clamp forever at
+              // the boundary of a Web-only animation or a retry control.
+              if(page.kind==='web'||page.kind==='error'){webOwned=true;continue;}
+              const body=readyByFrame.get(frame);
+              if(body){orderedItems.push({...body,workKey:page.workKey});continue;}
+              if((page.kind!=='image'&&page.kind!=='unknown')||page.half||!page.workKey)continue;
+              const box=rectFor(frame);
+              if(box.width>0&&box.height>0)orderedItems.push({workKey:page.workKey,url:'',r:box,rect:nativeRasterRectangle(box,dpr),alpha:1});
+            }
+          }else{
+            orderedItems.push(...readyItems);
+          }
+          if(orderedItems.length>1){
+            const center=vertical?clip.top+clip.height/2:clip.left+clip.width/2;
+            let anchorIdx=0,bestDist=Infinity;
+            for(let i=0;i<orderedItems.length;i++){
+              const r=orderedItems[i].r;
+              const d=Math.abs((vertical?r.top+r.height/2:r.left+r.width/2)-center);
+              if(d<bestDist){bestDist=d;anchorIdx=i;}
+            }
+            for(let i=anchorIdx+1;i<orderedItems.length;i++){
+              const prev=orderedItems[i-1],curr=orderedItems[i];
+              if(prev.cropRect||curr.cropRect)continue;
+              if(vertical){
+                if(Math.abs(curr.r.top-prev.r.bottom)<=1.5&&Math.abs(curr.r.left-prev.r.left)<=1.5){
+                  const edge=prev.rect[3];curr.rect[3]+=edge-curr.rect[1];curr.rect[1]=edge;
+                }
+              }else{
+                if(Math.abs(curr.r.left-prev.r.right)<=1.5&&Math.abs(curr.r.top-prev.r.top)<=1.5){
+                  const edge=prev.rect[2];curr.rect[2]+=edge-curr.rect[0];curr.rect[0]=edge;
+                }else if(Math.abs(prev.r.left-curr.r.right)<=1.5&&Math.abs(curr.r.top-prev.r.top)<=1.5){
+                  const edge=prev.rect[0];curr.rect[0]+=edge-curr.rect[2];curr.rect[2]=edge;
+                }
+              }
+            }
+            for(let i=anchorIdx-1;i>=0;i--){
+              const curr=orderedItems[i],next=orderedItems[i+1];
+              if(curr.cropRect||next.cropRect)continue;
+              if(vertical){
+                if(Math.abs(curr.r.bottom-next.r.top)<=1.5&&Math.abs(curr.r.left-next.r.left)<=1.5){
+                  const edge=next.rect[1];curr.rect[1]+=edge-curr.rect[3];curr.rect[3]=edge;
+                }
+              }else{
+                if(Math.abs(curr.r.right-next.r.left)<=1.5&&Math.abs(curr.r.top-next.r.top)<=1.5){
+                  const edge=next.rect[0];curr.rect[0]+=edge-curr.rect[2];curr.rect[2]=edge;
+                }else if(Math.abs(curr.r.left-next.r.right)<=1.5&&Math.abs(curr.r.top-next.r.top)<=1.5){
+                  const edge=next.rect[2];curr.rect[2]+=edge-curr.rect[0];curr.rect[0]=edge;
+                }
+              }
+            }
+            for(let i=1;i<orderedItems.length;i++){
+              const prev=orderedItems[i-1],curr=orderedItems[i];
+              if(prev.node&&curr.node&&!prev.cropRect&&!curr.cropRect&&(vertical
+                ?(Math.abs(curr.r.top-prev.r.bottom)<=1.5&&Math.abs(curr.r.left-prev.r.left)<=1.5)
+                :((Math.abs(curr.r.left-prev.r.right)<=1.5||Math.abs(prev.r.left-curr.r.right)<=1.5)&&Math.abs(curr.r.top-prev.r.top)<=1.5))){
+                curr.joinPrevious=true;
+                curr.prevNode=prev.node;
+              }
+            }
+          }
+          const strip:Array<{workKey?:string;url:string;rect:number[];alpha:number;clip?:number[];half?:string;joinPrevious?:boolean}>=[];
+          for(const entry of orderedItems){
+            if(entry.node)stripRectByNode.set(entry.node,{rect:entry.rect,joinPrevious:entry.joinPrevious,prevNode:entry.prevNode});
+            strip.push({...(entry.workKey?{workKey:entry.workKey}:{}),url:entry.url,rect:entry.rect,alpha:entry.alpha,...(entry.cropRect?{clip:entry.cropRect,half:entry.half}:{}),...(entry.joinPrevious?{joinPrevious:true}:{})});
+          }
+          nativePanorama={...state,...(pages?{keyedBodies:true,pages}:{}),vertical,rtl,anchorKey,strip,missingPages,safeArea:safeArea(scene,clip,styleFor,rectFor,vertical),
+            enabled:!webOwned&&enabled&&state.enabled&&!!element.querySelector('.reader-page-spread.is-panorama-strip')&&!modal&&!previewsOpen
+              &&!element.matches('[data-reader-restoring],[data-reader-scrubbing],[data-panorama-jump-phase],[data-panorama-entry-phase]')};
+          if(gestureArea)gestureArea.current=nativePanorama.enabled?nativePanorama.safeArea:undefined;
+        }
         const scrubTarget=element.dataset.readerScrubTarget;
-        const slots:Array<{url:string;rect:number[];alpha:number;clip?:number[];half?:string;target?:boolean;anchor?:number[];joinPrevious?:boolean}>=[];
+        const slots:Array<{url:string;rect:number[];alpha:number;clip?:number[];half?:string;target?:boolean;anchor?:number[];joinPrevious?:boolean;joinAxis?:'x'|'y'}>=[];
+        const describedStrip=nativePanorama?.keyedBodies ? nativePanorama.strip : undefined;
+        const reportMissingPages=nativePanorama?.enabled;
         const expected:number[][]=[];
         const rotation=element.classList.contains('is-panorama')?0:(Number(element.dataset.readerRotation)||0);
         const rotated=Math.abs(rotation)>0.001;
+        const verticalStrip=element.classList.contains('is-panorama')&&element.classList.contains('is-flow-vertical');
         const spreadNode=element.querySelector<HTMLElement>('.reader-page-spread');
         const spreadBox=spreadNode?rectFor(spreadNode):null;
         const pivot=spreadBox
@@ -241,10 +381,10 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         const nodes=element.querySelectorAll<HTMLElement>('[data-native-image]');
         let previousPage:HTMLElement|undefined;
         let previousVisible=false;
-        const groupSelector='.reader-page-spread.is-double-page,.reader-swipe-group';
+        const groupSelector='.reader-page-spread.is-double-page,.reader-page-spread.is-panorama-strip,.reader-swipe-group';
         for(const node of nodes){
           const r=rectFor(node);
-          if(!rotated&&r.width>0&&r.right<=clip.left&&r.bottom>clip.top&&r.top<clip.bottom){
+          if(!rotated&&r.width>0&&r.height>0&&(verticalStrip?(r.bottom<=clip.top&&r.right>clip.left&&r.left<clip.right):(r.right<=clip.left&&r.bottom>clip.top&&r.top<clip.bottom))){
             previousPage=node.closest('[data-reader-page-crop],[aria-hidden="true"]')?undefined:node;
             previousVisible=false;
             continue;
@@ -261,24 +401,48 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
           let alpha=1;
           for(let parent:HTMLElement|null=node;parent&&parent!==element;parent=parent.parentElement)alpha*=Number(styleFor(parent).opacity);
           if(alpha>0){
+            const crop=node.closest<HTMLElement>('[data-reader-page-crop]');
+            const stripEntry=stripRectByNode.get(node);
+            if(stripEntry&&!crop){
+              const rect=[...stripEntry.rect];
+              const joinPrevious=Boolean(previousVisible&&stripEntry.joinPrevious&&previousPage===stripEntry.prevNode);
+              previousPage=node;
+              previousVisible=true;
+              const key=node.closest<HTMLElement>('[data-native-work-key]')?.dataset.nativeWorkKey;
+              slots.push({url:node.dataset.nativeImage!,rect,alpha,...(joinPrevious?{joinPrevious:true,joinAxis:(verticalStrip?'y':'x') as 'x'|'y'}:{}),...(scrubTarget && key===scrubTarget ? {target:true} : {})});
+              expected.push(rect);
+              if(key)visible.add(key);
+              continue;
+            }
             const rect=nativeRasterRectangle(r,window.devicePixelRatio||1);
-            const crop=node.closest<HTMLElement>('[data-reader-page-crop]'),cropRect=crop?nativeRasterRectangle(rectFor(crop),window.devicePixelRatio||1):undefined;
-            // Keep the pair linked even when the CSS edges already match.
-            // Android scales this geometry again using the actual view width.
+            const cropRect=crop?nativeRasterRectangle(rectFor(crop),window.devicePixelRatio||1):undefined;
+            // Keep adjacent spread and panorama pages joined at the exact physical edge.
             const group=node.closest(groupSelector);
-            const adjacent=previousPage&&!crop&&group&&previousPage.closest(groupSelector)===group
-              &&(parseFloat(styleFor(group).columnGap)||0)<=.5&&Math.abs(rectFor(previousPage).right-r.left)<=1.5;
-            const joinPrevious=!!adjacent&&previousVisible;
+            const previousGroup=previousPage?.closest(groupSelector);
+            const verticalTouch=Boolean(verticalStrip&&previousPage&&!crop&&group&&previousGroup===group
+              &&(parseFloat(styleFor(group).rowGap)||0)<=.5&&Math.abs(rectFor(previousPage).bottom-r.top)<=1.5);
+            const horizontalTouch=Boolean(!verticalStrip&&previousPage&&!crop&&group&&previousGroup===group
+              &&(parseFloat(styleFor(group).columnGap)||0)<=.5&&Math.abs(rectFor(previousPage).right-r.left)<=1.5);
+            const adjacent=verticalTouch||horizontalTouch;
+            const joinPrevious=adjacent&&previousVisible;
+            const joinAxis: 'x'|'y'|undefined = adjacent?(verticalTouch?'y':'x'):undefined;
             const anchor=adjacent&&!previousVisible?nativeRasterRectangle(rectFor(previousPage!),window.devicePixelRatio||1):undefined;
             if(adjacent){
-              const edge=(anchor??slots[slots.length-1].rect)[2];
-              rect[2]+=edge-rect[0];
-              rect[0]=edge;
+              const prevRect=anchor??slots[slots.length-1].rect;
+              if(verticalTouch){
+                const edge=prevRect[3];
+                rect[3]+=edge-rect[1];
+                rect[1]=edge;
+              }else{
+                const edge=prevRect[2];
+                rect[2]+=edge-rect[0];
+                rect[0]=edge;
+              }
             }
             previousPage=crop?undefined:node;
             previousVisible=true;
             const key=node.closest<HTMLElement>('[data-native-work-key]')?.dataset.nativeWorkKey;
-            slots.push({url:node.dataset.nativeImage!,rect,alpha,anchor,joinPrevious:joinPrevious||undefined,...(cropRect?{clip:cropRect,half:crop!.dataset.readerPageCrop}:{}),
+            slots.push({url:node.dataset.nativeImage!,rect,alpha,anchor,joinPrevious:joinPrevious||undefined,...(joinAxis?{joinAxis}:{}),...(cropRect?{clip:cropRect,half:crop!.dataset.readerPageCrop}:{}),
               ...(scrubTarget && key===scrubTarget ? {target:true} : {})});
             expected.push(cropRect??rect);
             if(key)visible.add(key);
@@ -289,9 +453,11 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         element.querySelectorAll<HTMLElement>('.reader-page-loading').forEach(node=>{
           const page=node.closest<HTMLElement>('.reader-page-frame');if(!page)return;
           const r=rectFor(page),vr=rotated?rotatedRectBounds(r,pivot,rotation):r;
-          if(r.width>0&&r.height>0&&vr.right>clip.left&&vr.left<clip.right&&vr.bottom>clip.top&&vr.top<clip.bottom&&styleFor(page).visibility!=='hidden'){expected.push(nativeRasterRectangle(r,window.devicePixelRatio||1));if(page.dataset.nativeWorkKey)visible.add(page.dataset.nativeWorkKey);}
+          if(r.width<=0||r.height<=0||styleFor(page).visibility==='hidden')return;
+          const bounds=nativeRasterRectangle(r,window.devicePixelRatio||1);
+          if(reportMissingPages&&!describedStrip?.some(slot=>slot.workKey && slot.workKey===page.dataset.nativeWorkKey))missingPages.push(bounds);
+          if(vr.right>clip.left&&vr.left<clip.right&&vr.bottom>clip.top&&vr.top<clip.bottom){expected.push(bounds);if(page.dataset.nativeWorkKey)visible.add(page.dataset.nativeWorkKey);}
         });
-        const modal=scene?.querySelector('.mobile-sheet-overlay,.reader-tool-panel') || document.querySelector(dialogSelector);
         const previews:Array<{url:string;rect:number[];clip:number[]}>=[];
         if(previewsOpen)scene?.querySelectorAll<HTMLElement>('[data-native-preview]').forEach(node=>{
           const r=rectFor(node),railNode=node.closest('.mobile-reader-filmstrip'),rail=railNode?rectFor(railNode):undefined;
@@ -306,10 +472,9 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
           }
           previews.push({url:node.dataset.nativePreview!,rect:nativeRasterRectangle(r,window.devicePixelRatio||1),clip:rectangle(new DOMRect(left,top,right-left,bottom-top))});
         });
-        const zoom=Number(element.dataset.readerZoom)||1;
         const config=swipeRef.current;
-        const nativeSwipe=config&&swipeGeometry(config,element,scene,clip,styleFor,rectFor,
-          slots.length===config.count&&slots.length===expected.length&&slots.every(slot=>slot.alpha===1),slots);
+        const nativeSwipe=config?swipeGeometry(config,element,scene,clip,styleFor,rectFor,
+          slots.length===config.count&&slots.length===expected.length&&slots.every(slot=>slot.alpha===1),slots):undefined;
         let pendingSlots;
         if(config?.retainedFor&&config.pendingTarget){
           const style=styleFor(element);
@@ -317,32 +482,40 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
             clip.top+element.clientTop+(parseFloat(style.paddingTop)||0));
           if(side&&'slots' in side)pendingSlots=side.slots;
         }
-        let nativePanorama;
-        if(panoramaRef.current&&element.classList.contains('is-panorama')){
-          const {enabled,vertical,rtl,anchorKey,bounds,gestureArea}=panoramaRef.current;
+        let nativeZoomPan;
+        if(zoomPanRef.current&&!element.classList.contains('is-panorama')&&zoom>1.001){
+          const {enabled:zpEnabled,anchorKey,bounds}=zoomPanRef.current;
           const state=bounds();
-          const strip=[];
-          for(const node of element.querySelectorAll<HTMLElement>('.reader-page-spread.is-panorama-strip [data-native-image]')){
-            const r=rectFor(node);
-            if(r.width<=0||r.height<=0||styleFor(node).visibility==='hidden')continue;
-            let alpha=1;
-            for(let parent:HTMLElement|null=node;parent&&parent!==element;parent=parent.parentElement)alpha*=Number(styleFor(parent).opacity||1);
-            const crop=node.closest<HTMLElement>('[data-reader-page-crop]');
-            strip.push({url:node.dataset.nativeImage!,rect:nativeRasterRectangle(r,window.devicePixelRatio||1),alpha,
-              ...(crop?{clip:nativeRasterRectangle(rectFor(crop),window.devicePixelRatio||1),half:crop.dataset.readerPageCrop}:{})});
-          }
-          nativePanorama={...state,vertical,rtl,anchorKey,strip,safeArea:safeArea(scene,clip,styleFor,rectFor,vertical),
-            enabled:enabled&&state.enabled&&!!element.querySelector('.reader-page-spread.is-panorama-strip')&&!modal&&!previewsOpen&&zoom<=1.001
-              &&!element.matches('[data-reader-restoring],[data-reader-scrubbing],[data-panorama-jump-phase],[data-panorama-entry-phase]')};
-          if(gestureArea)gestureArea.current=nativePanorama.enabled?nativePanorama.safeArea:undefined;
+          nativeZoomPan={...state,anchorKey,safeArea:safeArea(scene,clip,styleFor,rectFor),
+            enabled:zpEnabled&&state.enabled&&!modal&&!previewsOpen&&slots.length>0&&expected.length===slots.length
+              &&!element.hasAttribute('data-reader-restoring')&&!element.hasAttribute('data-reader-scrubbing')
+              &&element.dataset.mobileSwiping!=='true'};
         }
-        const message={session,pendingSlots,nativePanorama,panoramaSyncAck:nativePanorama?.syncAck,commitAck:config?.commitAck??0,retainedFor:config?.retainedFor,pageKey:config?.pageKey,nativeSwipe,viewportWidth:window.innerWidth,clip:rectangle(clip),rotation,rotationPivot:[roundCssPx(pivot.x),roundCssPx(pivot.y)],slots,expected,visible:[...visible],previews,nativeExpected:expected.length>0,loading:expected.length>slots.length,panorama:element.classList.contains('is-panorama'),scrubbing:element.hasAttribute('data-reader-scrubbing'),zoom,restoring:element.hasAttribute('data-reader-restoring')};
-        const key=JSON.stringify(message);if(key!==last){last=key;androidNotify('readerFrame',{...message,sequence:++geometrySequence});}
+        const zoomAnimToken=element.dataset.readerZoomAnim??'';
+        let zoomAnim:{id:number;duration:number;restoring:boolean}|undefined;
+        if(zoomAnimToken&&zoomAnimToken!==lastZoomAnimToken){
+          const parts=zoomAnimToken.split(':');
+          const id=Number(parts[0]),duration=Number(parts[1]),restoring=parts[2]==='1';
+          if(Number.isSafeInteger(id)&&id>0&&Number.isFinite(duration)&&duration>0)zoomAnim={id,duration,restoring};
+        }
+        if(nativeZoomPan?.enabled&&config?.enabled&&!rotated){
+          const style=styleFor(element);
+          const x=clip.left+element.clientLeft+(parseFloat(style.paddingLeft)||0)-element.scrollLeft;
+          const y=clip.top+element.clientTop+(parseFloat(style.paddingTop)||0)-element.scrollTop;
+          Object.assign(nativeZoomPan,{turn:{pageToken:config.pageToken,safeArea:nativeZoomPan.safeArea,
+            left:zoomSide(config.left,config,clip,x,y,zoom,-1),
+            right:zoomSide(config.right,config,clip,x,y,zoom,1)}});
+        }
+        const message={session,pendingSlots,nativePanorama,panoramaSyncAck:nativePanorama?.syncAck,nativeZoomPan,zoomPanSyncAck:nativeZoomPan?.syncAck,zoomAnim,commitAck:config?.commitAck??0,retainedFor:config?.retainedFor,pageKey:config?.pageKey,nativeSwipe,viewportWidth:window.innerWidth,clip:rectangle(clip),rotation,rotationPivot:[roundCssPx(pivot.x),roundCssPx(pivot.y)],slots,expected,visible:[...visible],previews,nativeExpected:expected.length>0,loading:expected.length>slots.length,panorama:element.classList.contains('is-panorama'),panoramaVertical:verticalStrip,scrubbing:element.hasAttribute('data-reader-scrubbing'),zoom,restoring:element.hasAttribute('data-reader-restoring')};
+        const key=JSON.stringify(message);if(key!==last){last=key;if(zoomAnimToken&&zoomAnim)lastZoomAnimToken=zoomAnimToken;androidNotify('readerFrame',{...message,sequence:++geometrySequence});}
       }
       frame=requestAnimationFrame(paint);
     };
     paint();
     return()=>{if(panoramaRef.current?.gestureArea)panoramaRef.current.gestureArea.current=undefined;force.current=undefined;refresh.current=undefined;cancelAnimationFrame(frame);observer.disconnect();overlays.disconnect();resize.disconnect();element?.removeEventListener('scroll',mark);scene?.removeEventListener('scroll',mark,true);window.removeEventListener('resize',mark);window.visualViewport?.removeEventListener('resize',mark);};
   },[session,enabled,active,stage,previewsOpen,hasSwipe]);
-  return forceRefresh;
+  return useCallback((immediate=false)=>{
+    if(immediate)force.current?.();
+    else forceRefresh();
+  },[]);
 }

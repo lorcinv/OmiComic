@@ -3,10 +3,12 @@ import { pagePreview } from './services/pagePreviewService';
 import { scanLibraryCatalog, scanLibraryCatalogBatch, configureLibraryCatalog, observeCatalogDirectory, cancelLibraryCatalogScans } from './services/libraryCatalog';
 import { foregroundWork, setReaderDecoding } from './services/foregroundWork';
 import { scanDirectory, listDirectoryImages } from "./services/directoryService";
+import { compareWindowsNatural } from "./shared/windowsNaturalSort";
 import { normalizePageSort, pageIdentity, resolvePageIndex, sortReaderPages, type PageSort } from "./shared/readerPreferences";
 import { 切换阅读页面顺序 } from "./services/appDataService";
 import { registerDocumentIpc } from "./services/documentService";
 import { warmThumbnailDecoder } from './services/thumbnailDecoder';
+import { appendCrashDiagnostic, createCrashRecoveryTracker, isRecoverableRenderGone } from './services/windowRecovery';
 import { app, BrowserWindow, dialog, ipcMain, shell, nativeImage, Menu, protocol } from "electron";
 import { prepareDesktopImage, readCachedDesktopArchiveBytes, registerDesktopImageProtocol } from './services/desktopImageService';
 import { statSignature } from './services/storedZipReader';
@@ -71,12 +73,15 @@ import {
   更新书签整理信息,
   更新设置,
   更新资源库状态,
+  获取目录封面表,
+  设置目录封面,
   type AppSettings,
   type BookmarkItem,
   type FavoriteItem,
   type ReadingProgress,
 } from "./services/appDataService";
-import { 获取缩略图, clearThumbnailCache } from "./services/thumbnailService";
+import { 获取缩略图, clearThumbnailCache, invalidateFolderCoverCache } from "./services/thumbnailService";
+import { isDirectChildPath } from "./shared/folderCovers";
 import { configureThumbnailDiskCache } from './services/thumbnailDiskCache';
 import { getHomeArtwork, importHomeArtwork, resetHomeArtwork, saveHomeArtwork } from './services/homeArtworkService';
 import { registerDataBackupIpc } from './services/dataBackupService';
@@ -93,7 +98,6 @@ if (后台验证) app.setPath("userData", path.resolve(process.env.OMICOMIC_TEST
 const 已授权根目录 = new Set<string>();
 const 图片扩展名 = new Set(["jpg", "jpeg", "png", "apng", "webp", "bmp", "gif"]);
 const 压缩包扩展名 = new Set(["zip", "cbz", "rar", "cbr", "7z", "cb7"]);
-const 自然排序器 = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 let 当前阅读器会话Id = 0;
 const readerImageRequests = new ReaderImageRequests();
 const 待打开外部文件: string[] = [];
@@ -364,6 +368,22 @@ function 创建页面DataUrl(图片数据: Buffer, 显示名称: string): string
   return `data:${媒体类型};base64,${图片数据.toString("base64")}`;
 }
 
+function 缩小书签预览回退(图片数据: Buffer, 显示名称: string): string {
+  const 原图 = nativeImage.createFromBuffer(图片数据);
+  if (!原图.isEmpty()) {
+    const 尺寸 = 原图.getSize();
+    const 最大边 = Math.max(尺寸.width, 尺寸.height);
+    const 输出图 = 最大边 > 360
+      ? 原图.resize({
+          width: Math.max(1, Math.round(尺寸.width * (360 / 最大边))),
+          height: Math.max(1, Math.round(尺寸.height * (360 / 最大边))),
+          quality: "good",
+        })
+      : 原图;
+    return 输出图.toDataURL();
+  }
+  return 创建页面DataUrl(图片数据, 显示名称);
+}
 
 async function 读取文件夹书签页预览(输入: 书签页预览输入, 来源路径: string): Promise<string> {
   const 图片目录 = 输入.sourceType === "folder" ? 来源路径 : path.dirname(来源路径);
@@ -371,30 +391,82 @@ async function 读取文件夹书签页预览(输入: 书签页预览输入, 来
     throw new Error("PATH_NOT_ALLOWED");
   }
 
-  const 目录项 = await 文件系统.readdir(图片目录, { withFileTypes: true });
-  const 图片名称 = 目录项
-    .filter((项目) => 项目.isFile() && 是支持的图片(项目.name))
-    .map((项目) => 项目.name)
-    .sort((左侧, 右侧) => 自然排序器.compare(左侧, 右侧));
+  let 目标名称 = "";
+  let 目标路径 = "";
+  let 文件状态: Awaited<ReturnType<typeof 文件系统.stat>> | null = null;
 
-  if (图片名称.length === 0) {
-    throw new Error("NO_BOOKMARK_IMAGES");
+  if (
+    typeof 输入.pageName === "string"
+    && 输入.pageName.length > 0
+    && !输入.pageName.includes("/")
+    && !输入.pageName.includes("\\")
+    && 输入.pageName !== "."
+    && 输入.pageName !== ".."
+    && 是支持的图片(输入.pageName)
+  ) {
+    const 候选路径 = path.join(图片目录, 输入.pageName);
+    if (path.dirname(候选路径) === 图片目录 && await 是已授权实际路径(候选路径)) {
+      try {
+        const 候选状态 = await 文件系统.stat(候选路径);
+        if (候选状态.isFile()) {
+          目标名称 = 输入.pageName;
+          目标路径 = 候选路径;
+          文件状态 = 候选状态;
+        }
+      } catch {
+        // Fall back to directory listing if the bookmarked filename moved or changed.
+      }
+    }
   }
 
-  const 按名称匹配索引 = 输入.pageName
-    ? 图片名称.findIndex((名称) => 名称 === 输入.pageName)
-    : -1;
-  const 目标索引 = 按名称匹配索引 >= 0
-    ? 按名称匹配索引
-    : Math.floor(输入.pageIndex);
-  if (!Number.isFinite(目标索引) || 目标索引 < 0 || 目标索引 >= 图片名称.length) {
-    throw new Error("BOOKMARK_PAGE_OUT_OF_RANGE");
+  if (!文件状态) {
+    const 目录项 = await 文件系统.readdir(图片目录, { withFileTypes: true });
+    const 图片名称 = 目录项
+      .filter((项目) => 项目.isFile() && 是支持的图片(项目.name))
+      .map((项目) => 项目.name)
+      .sort(compareWindowsNatural);
+
+    if (图片名称.length === 0) {
+      throw new Error("NO_BOOKMARK_IMAGES");
+    }
+
+    const 按名称匹配索引 = 输入.pageName
+      ? 图片名称.findIndex((名称) => 名称 === 输入.pageName)
+      : -1;
+    const 目标索引 = 按名称匹配索引 >= 0
+      ? 按名称匹配索引
+      : Math.floor(输入.pageIndex);
+    if (!Number.isFinite(目标索引) || 目标索引 < 0 || 目标索引 >= 图片名称.length) {
+      throw new Error("BOOKMARK_PAGE_OUT_OF_RANGE");
+    }
+
+    目标名称 = 图片名称[目标索引];
+    目标路径 = path.join(图片目录, 目标名称);
+    if (!(await 是已授权实际路径(目标路径))) {
+      throw new Error("PATH_NOT_ALLOWED");
+    }
+    文件状态 = await 文件系统.stat(目标路径);
   }
 
-  const 目标名称 = 图片名称[目标索引];
-  const 目标路径 = path.join(图片目录, 目标名称);
-  const 图片数据 = await 文件系统.readFile(目标路径);
-  return 创建页面DataUrl(图片数据, 目标名称);
+  if (文件状态.size > 256 * 1024 * 1024) {
+    throw new Error("IMAGE_TOO_LARGE");
+  }
+
+  try {
+    const data = await pagePreview(
+      JSON.stringify([目标路径, statSignature(文件状态)]),
+      目标路径,
+      读取图片像素尺寸,
+    );
+    return data.url;
+  } catch (错误) {
+    const 错误消息 = 错误 instanceof Error ? 错误.message : "";
+    if (错误消息 === "PREVIEW_TOO_LARGE" || 错误消息 === "IMAGE_TOO_LARGE" || 错误消息 === "PATH_NOT_ALLOWED") {
+      throw 错误;
+    }
+    const 图片数据 = await 文件系统.readFile(目标路径);
+    return 缩小书签预览回退(图片数据, 目标名称);
+  }
 }
 
 async function 读取压缩包书签页预览(输入: 书签页预览输入, 来源路径: string): Promise<string> {
@@ -424,8 +496,55 @@ async function 读取压缩包书签页预览(输入: 书签页预览输入, 来
     throw new Error("INVALID_ARCHIVE_PAGE");
   }
 
-  const 图片数据 = await 读取压缩包单张图片(来源路径, 内部路径);
-  return 创建页面DataUrl(图片数据, 内部路径);
+  const mime = 获取图片媒体类型(内部路径);
+  const stamp = statSignature(await 文件系统.stat(来源路径));
+  const archive = {
+    innerPath: 内部路径,
+    load: (signal: AbortSignal, priority: "foreground" | "background") =>
+      读取压缩包单张图片(来源路径, 内部路径, undefined, priority, false, signal),
+  };
+
+  try {
+    const data = await pagePreview(
+      JSON.stringify([来源路径, stamp, 内部路径]),
+      内部路径,
+      读取图片像素尺寸,
+      (signal) => readCachedDesktopArchiveBytes(来源路径, mime, stamp, archive, signal),
+    );
+    return data.url;
+  } catch (错误) {
+    const 错误消息 = 错误 instanceof Error ? 错误.message : "";
+    if (
+      是压缩包服务错误(错误)
+      || 错误消息 === "PREVIEW_TOO_LARGE"
+      || 错误消息 === "BOOKMARK_PAGE_OUT_OF_RANGE"
+      || 错误消息 === "ARCHIVE_IMAGE_TOO_LARGE"
+      || 错误消息 === "ARCHIVE_ENCRYPTED"
+    ) {
+      throw 错误;
+    }
+    const 图片数据 = await 读取压缩包单张图片(来源路径, 内部路径);
+    return 缩小书签预览回退(图片数据, 内部路径);
+  }
+}
+
+async function 生成书签页预览(
+  预览输入: Omit<书签页预览输入, "sourceType"> & { sourceType: "folder" | "image" | "archive" | "pdf" | "epub" | "mobi" },
+  来源路径: string,
+): Promise<string> {
+  if (预览输入.sourceType === "pdf" || 预览输入.sourceType === "epub" || 预览输入.sourceType === "mobi") {
+    return "";
+  }
+  const 请求: 书签页预览输入 = {
+    sourcePath: 预览输入.sourcePath,
+    sourceType: 预览输入.sourceType,
+    pageIndex: 预览输入.pageIndex,
+    pageName: 预览输入.pageName,
+    archiveInnerPath: 预览输入.archiveInnerPath,
+  };
+  return 请求.sourceType === "archive"
+    ? 读取压缩包书签页预览(请求, 来源路径)
+    : 读取文件夹书签页预览(请求, 来源路径);
 }
 
 async function 读取原始阅读资源(输入: unknown): Promise<操作结果<阅读资源结果>> {
@@ -1008,6 +1127,54 @@ function 注册安全通道(): void {
     }
   });
 
+  ipcMain.handle("数据:设置目录封面", async (_事件, 输入: unknown) => {
+    if (
+      typeof 输入 !== "object"
+      || 输入 === null
+      || Array.isArray(输入)
+      || !("folderPath" in 输入)
+      || typeof 输入.folderPath !== "string"
+      || !输入.folderPath.trim()
+      || !("targetPath" in 输入)
+      || (输入.targetPath !== null && (typeof 输入.targetPath !== "string" || !输入.targetPath.trim()))
+    ) {
+      return {
+        ok: false,
+        error: { code: "INVALID_FOLDER_COVER_INPUT", message: "目录封面参数无效。" },
+      };
+    }
+
+    const folderPath = 规范化路径(输入.folderPath);
+    if (!(await 是已授权实际路径(folderPath))) {
+      return {
+        ok: false,
+        error: { code: "PATH_NOT_ALLOWED", message: "当前目录不在已授权的漫画目录内。" },
+      };
+    }
+
+    let targetPath: string | null = null;
+    if (输入.targetPath !== null) {
+      targetPath = 规范化路径(输入.targetPath);
+      if (!(await 是已授权实际路径(targetPath)) || !isDirectChildPath(folderPath, targetPath)) {
+        return {
+          ok: false,
+          error: { code: "INVALID_FOLDER_COVER_TARGET", message: "封面目标必须是当前文件夹的直接子项。" },
+        };
+      }
+    }
+
+    try {
+      const covers = await 设置目录封面(folderPath, targetPath);
+      invalidateFolderCoverCache(folderPath);
+      return { ok: true, data: covers };
+    } catch {
+      return {
+        ok: false,
+        error: { code: "SET_FOLDER_COVER_FAILED", message: "目录封面保存失败。" },
+      };
+    }
+  });
+
   ipcMain.handle("数据:获取阅读进度", async (_事件, resourceKey: unknown) => {
     if (typeof resourceKey !== "string" || resourceKey.trim() === "") {
       return {
@@ -1050,7 +1217,7 @@ function 注册安全通道(): void {
     }
 
     try {
-      const 进度 = await 保存阅读进度(输入 as ReadingProgress);
+      const 进度 = await 保存阅读进度(输入 as ReadingProgress & { preservePageProgress?: boolean });
       return { ok: true, data: 进度 };
     } catch {
       return {
@@ -1898,6 +2065,30 @@ function 注册安全通道(): void {
           ? 输入.thumbnailUrl
           : undefined,
       } satisfies Omit<BookmarkItem, "id" | "createdAt" | "updatedAt" | "sortIndex">);
+      if (
+        结果.bookmarked
+        && 结果.bookmark
+        && (
+          结果.bookmark.sourceType === "folder"
+          || 结果.bookmark.sourceType === "image"
+          || 结果.bookmark.sourceType === "archive"
+        )
+      ) {
+        const bookmark = 结果.bookmark;
+        void (async () => {
+          if (!(await 是已授权实际路径(资源路径))) return;
+          await 生成书签页预览(
+            {
+              sourcePath: 资源路径,
+              sourceType: bookmark.sourceType,
+              pageIndex: bookmark.pageIndex,
+              pageName: bookmark.pageName,
+              archiveInnerPath: bookmark.archiveInnerPath,
+            },
+            资源路径,
+          );
+        })().catch(() => undefined);
+      }
       return { ok: true, data: 结果 };
     } catch {
       return {
@@ -2036,9 +2227,7 @@ function 注册安全通道(): void {
     };
 
     try {
-      const dataUrl = 预览输入.sourceType === "archive"
-        ? await 读取压缩包书签页预览(预览输入, 来源路径)
-        : await 读取文件夹书签页预览(预览输入, 来源路径);
+      const dataUrl = await 生成书签页预览(预览输入, 来源路径);
       return { ok: true, data: { dataUrl } };
     } catch (错误) {
       const 错误代码 = 是压缩包服务错误(错误)
@@ -2335,9 +2524,11 @@ function 注册安全通道(): void {
 
     try {
       const 缩略图类型 = 输入.type;
+      const folderCovers = 缩略图类型 === "folder" ? await 获取目录封面表() : undefined;
       const 结果 = await foregroundWork(() => 获取缩略图({
         path: 目标路径,
         type: 缩略图类型,
+        ...(folderCovers ? { folderCovers } : {}),
       }));
       return { ok: true, data: 结果 };
     } catch {
@@ -2468,6 +2659,20 @@ function 注册安全通道(): void {
 }
 
 let mainWindow: BrowserWindow | null = null;
+function 加载主窗口页面(窗口: BrowserWindow): void {
+  if (窗口.isDestroyed()) return;
+  if (开发服务地址) {
+    void 窗口.loadURL(开发服务地址);
+  } else {
+    void 窗口.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  }
+}
+
+function 重绘主窗口(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.invalidate();
+}
+
 function 创建主窗口(): void {
   const 主窗口 = new BrowserWindow({
     width: 1440,
@@ -2491,7 +2696,74 @@ function 创建主窗口(): void {
   });
 
   mainWindow = 主窗口;
-  主窗口.webContents.on('render-process-gone', () => { if (mainWindow === 主窗口) setReaderDecoding(false); });
+  const 恢复追踪 = createCrashRecoveryTracker();
+  let 恢复处理中 = false;
+  const 触发主窗口恢复 = (kind: "render-process-gone" | "did-fail-load", info: Record<string, unknown>): void => {
+    if (mainWindow === 主窗口) {
+      setReaderDecoding(false);
+      if (等待外部打开画面 !== undefined) {
+        等待外部打开画面 = undefined;
+        if (外部打开前的后台限速 !== undefined && !主窗口.isDestroyed()) {
+          主窗口.webContents.setBackgroundThrottling(外部打开前的后台限速);
+        }
+        外部打开前的后台限速 = undefined;
+      }
+    }
+    if (主窗口.isDestroyed()) return;
+    const diagnostic = { kind, version: app.getVersion(), ...info };
+    console.error(`[OmiComic] ${kind}`, diagnostic);
+    void appendCrashDiagnostic(app.getPath("userData"), diagnostic);
+    const { shouldReload } = 恢复追踪.recordCrash();
+    if (shouldReload) {
+      setTimeout(() => {
+        if (主窗口.isDestroyed()) return;
+        加载主窗口页面(主窗口);
+        if (!后台验证 && !主窗口.isVisible()) 主窗口.show();
+      }, 80);
+      return;
+    }
+    if (后台验证 || 恢复处理中) return;
+    恢复处理中 = true;
+    const reasonText = typeof info.reason === "string"
+      ? `原因：${info.reason}${typeof info.exitCode === "number" ? `（错误码 ${info.exitCode}）` : ""}`
+      : typeof info.errorDescription === "string"
+        ? `原因：${info.errorDescription}${typeof info.errorCode === "number" ? `（错误码 ${info.errorCode}）` : ""}`
+        : "原因：未知错误";
+    void dialog.showMessageBox(主窗口, {
+      type: "error",
+      title: "OmiComic 界面异常",
+      message: "界面渲染连续异常退出，未能自动恢复。",
+      detail: `${reasonText}\n\n可点击“重新加载”重试；如果持续出现，建议重启电脑或重新安装 OmiComic。诊断日志已写入用户数据目录的 crash-log.jsonl。`,
+      buttons: ["重新加载", "关闭窗口"],
+      defaultId: 0,
+      cancelId: 1,
+    }).then(({ response }) => {
+      恢复处理中 = false;
+      if (主窗口.isDestroyed()) return;
+      if (response === 0) {
+        恢复追踪.reset();
+        加载主窗口页面(主窗口);
+      } else {
+        主窗口.close();
+      }
+    }).catch(() => {
+      恢复处理中 = false;
+    });
+  };
+
+  主窗口.webContents.on("render-process-gone", (_事件, details) => {
+    if (!isRecoverableRenderGone(details.reason)) {
+      if (mainWindow === 主窗口) setReaderDecoding(false);
+      return;
+    }
+    触发主窗口恢复("render-process-gone", { reason: details.reason, exitCode: details.exitCode });
+  });
+
+  主窗口.webContents.on("did-fail-load", (_事件, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    触发主窗口恢复("did-fail-load", { errorCode, errorDescription, validatedURL });
+  });
+
   主窗口.on('closed', () => {
     if (mainWindow !== 主窗口) return;
     setReaderDecoding(false);
@@ -2519,11 +2791,7 @@ function 创建主窗口(): void {
 
   if (等待外部打开画面 === undefined) 主窗口.webContents.once('did-finish-load', warmThumbnailDecoder);
   else 准备外部打开画面(主窗口);
-  if (开发服务地址) {
-    void 主窗口.loadURL(开发服务地址);
-  } else {
-    void 主窗口.loadFile(path.join(__dirname, "..", "dist", "index.html"));
-  }
+  加载主窗口页面(主窗口);
 }
 
 const 获得单实例锁 = app.requestSingleInstanceLock();
@@ -2532,6 +2800,23 @@ else {
 接收启动参数(process.argv, process.cwd());
 app.on("second-instance", (_事件, 参数, 工作目录) => 接收启动参数(参数, 工作目录));
 app.on("open-file", (事件, 文件) => { 事件.preventDefault(); 接收外部文件([文件]); });
+app.on("child-process-gone", (_事件, details) => {
+  if (details.reason === "clean-exit") return;
+  const diagnostic = {
+    kind: "child-process-gone",
+    type: details.type,
+    reason: details.reason,
+    exitCode: details.exitCode,
+    serviceName: details.serviceName,
+    name: details.name,
+    version: app.getVersion(),
+  };
+  console.error("[OmiComic] child-process-gone", diagnostic);
+  void appendCrashDiagnostic(app.getPath("userData"), diagnostic);
+  if (details.type === "GPU") {
+    setTimeout(重绘主窗口, 150);
+  }
+});
 app.whenReady().then(() => {
   configureLibraryCatalog(path.join(app.getPath('userData'), 'library-catalog-v1'));
   configureThumbnailDiskCache(path.join(app.getPath('userData'), 'thumbnail-cache-v1'));

@@ -2,6 +2,7 @@ import './android/webviewCompat';
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import AppErrorBoundary from "./components/AppErrorBoundary";
 import "./styles/theme.css";
 import "./styles/global.css";
 import "./styles/desktopLibrary.css";
@@ -36,7 +37,9 @@ async function start() {
   }
   ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App externalOpenRequestId={externalOpenRequestId} />
+    <AppErrorBoundary>
+      <App externalOpenRequestId={externalOpenRequestId} />
+    </AppErrorBoundary>
   </React.StrictMode>,
 );
 }

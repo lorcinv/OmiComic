@@ -30,10 +30,10 @@ export function GammaFilter({ id, gamma }: { id: string; gamma: number }) {
     <feFuncB type="gamma" amplitude="1" exponent={1 / gamma} offset="0" />
   </feComponentTransfer></filter></defs></svg>;
 }
-export default function ReaderImageEffects({ children, directUrl, placeholder, serialSampling, requireOriginal = false, rotated = false, settings, gammaId, sourceKey, alignmentKey = '', layoutKey = '', processable = true, sampleable = true, onRasterBytes, onPrepared, onReadinessChange, sourceWidth, sourceHeight, sourceBytes, nativeZoom = false, viewportActive = true, samplingPriority, deferSampling = false, parallelDecode = false }: { children: ReactNode; directUrl?: string; placeholder?: ReactNode; serialSampling?: boolean; requireOriginal?: boolean; rotated?: boolean; settings: ImageAdjustments; gammaId: string; sourceKey: string; alignmentKey?: string; layoutKey?: string; processable?: boolean; sampleable?: boolean; onRasterBytes?: (bytes: number) => void; onPrepared?: () => void; onReadinessChange?: (ready:boolean) => void; sourceWidth?: number; sourceHeight?: number; sourceBytes?: number; nativeZoom?: boolean; viewportActive?: boolean; samplingPriority?: boolean; deferSampling?: boolean; parallelDecode?: boolean }) {
+export default function ReaderImageEffects({ panoramaPixels, children, directUrl, placeholder, serialSampling, allowOffscreenMotion = false, samplingRank, requireOriginal = false, deferOffscreenOriginal = false, allowProgressiveOriginal = false, rotated = false, settings, gammaId, sourceKey, alignmentKey = '', layoutKey = '', processable = true, sampleable = true, onRasterBytes, onPrepared, onReadinessChange, sourceWidth, sourceHeight, sourceBytes, nativeZoom = false, viewportActive = true, samplingPriority, deferSampling = false, parallelDecode = false }: { panoramaPixels?: {url:string;decoded:boolean}; children: ReactNode; directUrl?: string; placeholder?: ReactNode; serialSampling?: boolean; allowOffscreenMotion?: boolean; samplingRank?: number; requireOriginal?: boolean; deferOffscreenOriginal?: boolean; allowProgressiveOriginal?: boolean; rotated?: boolean; settings: ImageAdjustments; gammaId: string; sourceKey: string; alignmentKey?: string; layoutKey?: string; processable?: boolean; sampleable?: boolean; onRasterBytes?: (bytes: number) => void; onPrepared?: () => void; onReadinessChange?: (ready:boolean) => void; sourceWidth?: number; sourceHeight?: number; sourceBytes?: number; nativeZoom?: boolean; viewportActive?: boolean; samplingPriority?: boolean; deferSampling?: boolean; parallelDecode?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false), [sizeKey, setSizeKey] = useState('');
-  const [processed, setProcessed] = useState<{ url: string; key: string } | null>(null), [status, setStatus] = useState('');
+  const [processed, setProcessed] = useState<{ url: string; key: string; source: string } | null>(null), [status, setStatus] = useState('');
   const processedOwner = useRef<{ url: string; key: string; source: string } | null>(null);
   const [decodedProcessed, setDecodedProcessed] = useState<string | null>(null);
   const effectiveSampleable = sampleable && !rotated;
@@ -42,22 +42,24 @@ export default function ReaderImageEffects({ children, directUrl, placeholder, s
   const needsViewport = desktopImage && (nativeZoom || width * height > processingPreviewPixels || Math.max(width, height) > processingPreviewEdge || preferDesktopViewportDisplay(sourceWidth, sourceHeight));
   // Use the visible source region when a complete preview would undersample it.
   const processing = !deferSampling && !needsViewport && settings.enabled && processable && (settings.denoise > 0 || settings.sharpen > 0);
-  const processingKey = JSON.stringify([sourceKey, layoutKey, sizeKey, settings.denoise, settings.sharpen]);
-  const processedUrl = processed?.key === processingKey ? processed.url : null;
+  const processingKey = JSON.stringify([sourceKey, sizeKey, settings.denoise, settings.sharpen]);
+  const processedUrl = processed?.source === sourceKey ? processed.url : null;
   useLayoutEffect(() => {
     const element = host.current;
     if (!element || !processable || (!desktopImage && !processing)) return;
     const measure = () => {
       const box = element.getBoundingClientRect(), density = window.devicePixelRatio || 1;
       const scale = Number(element.closest<HTMLElement>('.reader-page-spread')?.style.scale) || 1;
-      const w = Math.min(sourceWidth || Infinity, Math.round(box.width / scale * density));
-      const h = Math.min(sourceHeight || Infinity, Math.round(box.height / scale * density));
+      const cssW = element.offsetWidth || box.width / scale;
+      const cssH = element.offsetHeight || box.height / scale;
+      const w = Math.min(sourceWidth || Infinity, Math.round(cssW * density));
+      const h = Math.min(sourceHeight || Infinity, Math.round(cssH * density));
       setSizeKey(`${w}:${h}`);
     };
     const resize = new ResizeObserver(measure);
     resize.observe(element); window.addEventListener('resize', measure); measure();
     return () => { resize.disconnect(); window.removeEventListener('resize', measure); };
-  }, [desktopImage, processable, processing, sourceWidth, sourceHeight]);
+  }, [desktopImage, processable, processing, sourceWidth, sourceHeight, layoutKey]);
   useEffect(() => {
     const element = host.current;
     if (!element || !processing) return;
@@ -96,7 +98,7 @@ export default function ReaderImageEffects({ children, directUrl, placeholder, s
           const url = URL.createObjectURL(result.blob);
           if (processedOwner.current) URL.revokeObjectURL(processedOwner.current.url);
           processedOwner.current = { url, key: processingKey, source: sourceKey };
-          setProcessed({ url, key: processingKey }); setStatus('');
+          setProcessed({ url, key: processingKey, source: sourceKey }); setStatus('');
         }
         else setStatus(result.error ?? '');
       });
@@ -115,11 +117,12 @@ export default function ReaderImageEffects({ children, directUrl, placeholder, s
   // Fit-size antialiasing stays off-thread. Its readiness lets the reader
   // retain the previous spread until the incoming display surface is ready.
   // Every enlargement uses the source viewport immediately.
-  const direct = desktopImage && !deferSampling && placeholder ? directUrl : undefined;
+  const direct = desktopImage && placeholder ? directUrl : undefined;
   // The direct fit cache always contains unprocessed pixels. CSS filters are
   // applied outside this canvas, and adjusted pixels have their own processingKey.
   const sampled = useReaderDisplaySampling(host, sourceKey, !deferSampling && effectiveSampleable && processable && (!processing || !!direct),
-    false, allocations.sampled, { width: sourceWidth, height: sourceHeight, encodedBytes: sourceBytes, parallelDecode, directUrl: direct, serialSampling,
+    false, allocations.sampled, { width: sourceWidth, height: sourceHeight, encodedBytes: sourceBytes, parallelDecode, directUrl: direct, serialSampling, allowOffscreenMotion, priorityRank: samplingRank,
+      wideParallel: !isAndroid() && !serialSampling,
       effectsKey: direct && settings.enabled ? `${settings.denoise}:${settings.sharpen}` : '0:0' },
     layoutKey, samplingPriority, !isAndroid(), needsViewport || processing);
   const fitPrepared = processing ? Boolean(displayProcessed || status && status !== '正在处理画面…') : sampled.prepared;
@@ -131,41 +134,70 @@ export default function ReaderImageEffects({ children, directUrl, placeholder, s
   // still pending. Keep the fitted pixels and draw only the latest zoom.
   const [decodedOriginal, setDecodedOriginal] = useState('');
   const waitForOriginal = Boolean(direct && decodedOriginal !== direct);
-  const viewport = useReaderViewportRaster(host,sourceKey,viewportEnabled && !waitForOriginal,allocations.viewport,settings.enabled?settings.denoise:0,settings.enabled?settings.sharpen:0,alignmentKey);
+  // Keep the fitted surface's existing identity across a mode switch.
+  // The sampling hook already checks currentSrc and the physical target.
+  const viewportSource = sourceKey;
+  const viewport = useReaderViewportRaster(host,viewportSource,viewportEnabled && !waitForOriginal,allocations.viewport,settings.enabled?settings.denoise:0,settings.enabled?settings.sharpen:0,alignmentKey,Boolean(panoramaPixels));
   // The fitted canvas remains visible until the original viewport takes over.
-  const showFit = sampled.ready || Boolean(direct && sampled.retained && (needsViewport ? !viewport.ready : processing && !fitPrepared));
-  const usePlaceholder = Boolean(direct && !processing && !requireOriginal && !sampled.needOriginal && (!needsViewport || !viewportActive && !samplingPriority));
+  const showFit = sampled.ready || Boolean(sampled.retained && (needsViewport ? !viewport.ready : processing ? !fitPrepared : Boolean(direct && waitForOriginal)));
+  const lazyOriginal = Boolean(direct && deferOffscreenOriginal && (needsViewport || retainViewport.current) && !processing && !requireOriginal && !sampled.needOriginal);
+  const [nearViewport, setNearViewport] = useState(false);
+  useEffect(() => {
+    if (!lazyOriginal) { setNearViewport(false); return; }
+    const element = host.current;
+    if (!element || typeof IntersectionObserver !== 'function') { setNearViewport(true); return; }
+    const observer = new IntersectionObserver(entries => {
+      setNearViewport(entries[entries.length - 1]?.isIntersecting ?? false);
+    }, { root: element.closest('.reader-stage'), rootMargin: '80%', threshold: 0 });
+    observer.observe(element);
+    return () => { observer.disconnect(); setNearViewport(false); };
+  }, [lazyOriginal, sourceKey]);
+  const usePlaceholder = Boolean(
+    direct && (
+      deferSampling
+      || (!processing && !requireOriginal && !sampled.needOriginal
+        && (!(needsViewport || retainViewport.current) || !viewportActive && !samplingPriority || lazyOriginal && !nearViewport))
+    )
+  );
   useLayoutEffect(() => {
     const image = host.current?.querySelector<HTMLImageElement>('.reader-effects-original img');
     if (!direct || usePlaceholder || !image) { setDecodedOriginal(''); return; }
     let disposed = false;
     const loaded = async () => {
       try { await decodeReaderImage(image); } catch { if (!image.complete || !image.naturalWidth) return; }
-      if (!disposed && image.isConnected && image.src === direct) setDecodedOriginal(direct);
+      if (!disposed && image.isConnected && (image.src === direct || image.currentSrc === direct || image.getAttribute('src') === direct)) setDecodedOriginal(direct);
     };
     // A switch from effects to zoom can reuse an already-loaded element.
     if (image.complete && image.naturalWidth) void loaded();
     else image.addEventListener('load', loaded);
     return () => { disposed = true; image.removeEventListener('load', loaded); };
   }, [direct, usePlaceholder]);
-  const finalPrepared = processing ? fitPrepared : needsViewport ? !viewportActive || viewport.ready
+  const finalPrepared = deferSampling ? false : processing ? fitPrepared : needsViewport ? !viewportActive || viewport.ready
     : !effectiveSampleable ? true : sampled.prepared && !(sampled.needOriginal && waitForOriginal);
   const displayPending = !isAndroid() && processable ? !finalPrepared : sampled.pending;
+  // The existing image load callback owns decode. Only a native-size or
+  // enlarged original can satisfy first-pixel quality without a sampled layer.
+  const originalDrawable = Boolean(panoramaPixels?.url && panoramaPixels.decoded && desktopImage
+    && !(settings.enabled && (settings.denoise>0 || settings.sharpen>0))
+    && sourceWidth && sourceHeight && (width>=sourceWidth || height>=sourceHeight));
+  const hidePending = displayPending && !(originalDrawable && !showFit && !displayProcessed)
+    && !(allowProgressiveOriginal && !direct && !processing && !needsViewport && !showFit && !displayProcessed);
   const prepared = useRef(onPrepared); prepared.current = onPrepared;
   const readiness = useRef(onReadinessChange); readiness.current = onReadinessChange;
   useLayoutEffect(() => {
     const canvas = sampled.canvas.current, element = host.current;
-    if (!sampled.ready || !canvas || !element) return;
-    const align = () => {
+    if (!showFit || !canvas || !element) return;
+    const align = (event?: Event) => {
+      if ((event as CustomEvent<{ displayAligned?: boolean }> | undefined)?.detail?.displayAligned) return;
       alignDisplayRaster(canvas, element);
       element.querySelectorAll<HTMLCanvasElement>('.reader-quality-transition').forEach(overlay => alignDisplayRaster(overlay, element));
     };
     const spread = element.closest('.reader-page-spread');
     spread?.addEventListener('omi-reader-aligned', align); align();
     return () => spread?.removeEventListener('omi-reader-aligned', align);
-  }, [sampled.ready, sampled.revision, sourceKey, alignmentKey]);
+  }, [showFit, sampled.revision, sourceKey, alignmentKey]);
   useLayoutEffect(() => { readiness.current?.(finalPrepared); if (finalPrepared) prepared.current?.(); return () => readiness.current?.(false); }, [sourceKey, finalPrepared]);
-  return <div ref={host} className={`reader-effects ${displayProcessed ? 'has-processed-image' : ''} ${showFit ? 'has-display-raster' : ''} ${displayPending ? 'is-display-pending' : ''}`} style={{ filter: imageFilter(settings, gammaId) }} data-display-sampling={displayPending ? 'pending' : sampled.ready ? 'ready' : 'original'} data-processing={status === '正在处理画面…' ? 'pending' : status ? 'error' : displayProcessed ? 'ready' : 'original'}>
+  return <div ref={host} className={`reader-effects ${displayProcessed ? 'has-processed-image' : ''} ${showFit ? 'has-display-raster' : ''} ${hidePending ? 'is-display-pending' : ''}`} style={{ filter: imageFilter(settings, gammaId) }} data-display-sampling={displayPending ? 'pending' : sampled.ready ? 'ready' : 'original'} data-processing={status === '正在处理画面…' ? 'pending' : status ? 'error' : displayProcessed ? 'ready' : 'original'}>
     <div className="reader-effects-original">{usePlaceholder ? placeholder : children}</div>
     {processedUrl && <img className="reader-processed-image" src={processedUrl} style={displayProcessed ? undefined : {visibility:'hidden'}} alt="" aria-hidden="true" draggable={false} onLoad={async event => { const img=event.currentTarget,url=processedUrl;try{await img.decode();}catch{return;}if(img.isConnected)setDecodedProcessed(url); }} />}
     {effectiveSampleable && processable && <canvas ref={sampled.canvas} width={0} height={0} className="reader-display-raster" aria-hidden="true" />}

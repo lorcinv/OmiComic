@@ -60,17 +60,39 @@ export default function useMobilePageSwipe(stage: RefObject<HTMLDivElement>, ena
     const dx = overflow ?? event.clientX - start.x, dy = event.clientY - start.y;
     if (overflow !== undefined) start.overflow = overflow;
     sample(event);
+    if (overflow !== undefined && Math.abs(overflow) <= 0.5) {
+      if (start.dragging || Math.abs(current.current.offset) > 0) {
+        start.dragging = false;
+        start.slop = 0;
+        start.origin = 0;
+        ready.current = '';
+        update(resting);
+      }
+      return false;
+    }
+    const threshold = overflow !== undefined ? 18 : 6;
     if (!start.dragging) {
-      if (Math.abs(dx) < 6) return false;
+      if (Math.abs(dx) < threshold) return false;
       // A small diagonal start is undecided, not a rejected page gesture. Keep
       // listening until either axis clearly wins; real thumbs rarely start flat.
       if (Math.abs(dy) > Math.max(16, Math.abs(dx) * 1.5)) { point.current = null; return false; }
-      if (Math.abs(dx) < Math.abs(dy)) return false;
-      start.slop = Math.sign(dx) * 6;
+      if (overflow !== undefined ? Math.abs(dx) < Math.abs(dy) * 1.5 : Math.abs(dx) < Math.abs(dy)) return false;
+      start.slop = Math.sign(dx) * threshold;
       start.dragging = true; event.currentTarget.setPointerCapture(event.pointerId);
+    } else if (overflow !== undefined && Math.sign(overflow) !== Math.sign(start.slop)) {
+      start.slop = Math.sign(overflow) * threshold;
+      start.origin = 0;
     }
     noteDisplaySamplingMotion();
-    const raw = start.origin + dx - start.slop;
+    const raw = overflow !== undefined ? (Math.abs(overflow) <= threshold ? 0 : overflow - start.slop) : start.origin + dx - start.slop;
+    if (overflow !== undefined && Math.abs(raw) <= 0.5) {
+      start.dragging = false;
+      start.slop = 0;
+      start.origin = 0;
+      ready.current = '';
+      update(resting);
+      return false;
+    }
     const direction = (raw < 0 ? 1 : -1) * (config.current.rtl ? -1 : 1) as 1 | -1;
     const target = config.current.getTarget(direction);
     if (target?.key !== current.current.target?.key) {
