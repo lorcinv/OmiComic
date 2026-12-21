@@ -19,21 +19,21 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows 和 Android 最新版为 **1.2.24**，macOS 最新版为 **1.2.23**。
+Windows 和 macOS 最新版为 **1.2.24**，Android 最新版为 **1.2.25**。
 
 | 平台 | 安装包 |
 | --- | --- |
 | Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Setup-1.2.24-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Portable-1.2.24-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.24 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-android.apk) |
-| macOS · Apple Silicon（M 系列，arm64） | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.25 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.25/OmiComic-1.2.25-android.apk) |
+| macOS · Apple Silicon（M 系列，arm64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-x64.zip) |
 
 - **Windows**：安装版运行 EXE 按提示安装；免安装版完整解压后运行 `OmiComic.exe`。
 - **Android**：安装 APK，可直接覆盖升级。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.24 更新亮点**　Windows 修好了滚轮和方向键连翻偶发没反应，以及双页看高清大图时页码切了画面慢半拍的问题，翻页更跟手；新增自定义快捷键和意外白屏自动恢复，详情页补齐收藏、加入书架和一键打开目录。Android 修好了新版系统误报内核过旧和预览滑动按钮闪烁，收紧右下角悬浮按钮触控范围，详情页补齐收藏、加入书架、打开路径和一键回顶，并新增漫画名过长单行滚动开关。双端支持自定义文件夹封面，同时优化了全景拖动衔接和条漫拼接黑线。 [本次更新](docs/releases/v1.2.24.md) · [版本记录](docs/releases/README.md)
+> **1.2.25 更新亮点**　Android 修复文件夹默认封面不按第一个顺序显示的问题，修好后台索引扫描未排序污染目录缓存，并把混放子文件夹与单本漫画时的封面优先级对齐桌面端（优先递归排在前面的子文件夹），覆盖安装后会自动刷新旧缓存。Windows 和 macOS 保持 1.2.24。 [本次更新](docs/releases/v1.2.25.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

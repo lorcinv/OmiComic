@@ -154,14 +154,19 @@ final class LocalLibrary {
   private static final class Entry {String name,path,mime;Uri uri;long size,modified,cachedAt;boolean directory;}
   private static final class Media {Doc pdfDoc;int pdfPage;String fitAxis;File encodedFile;String encodedKey,bodyUrl;android.graphics.Rect region;int targetWidth;String path,inner,identity;boolean preview,cover;List<String> archiveCover;Media(String p,String i,boolean t,String id){path=p;inner=i;preview=t;identity=id;}}
   private static final class Doc {String path;SeekableSource source;ZipArchive epubZip;PdfRenderer pdf;PdfRenderer.Page detailPage;int detailPageIndex=-1;long detailPageUse;int pdfPageCount;final Map<Integer,int[]> pdfSizes=new java.util.concurrent.ConcurrentHashMap<>();boolean closed;File imageDirectory;List<String> chapters=new ArrayList<>();final Map<String,String> epubNavigation=new LinkedHashMap<>();}
-  private static final class ScanStep { final Entry entry; final boolean skipCustom; ScanStep(Entry entry, boolean skipCustom){this.entry=entry;this.skipCustom=skipCustom;} }
+  private static final class ScanStep {
+    static final int STAGE_ENTER=0, STAGE_FALLBACK=1, STAGE_BOOKS=2;
+    final Entry entry; final int stage;
+    ScanStep(Entry entry, int stage){this.entry=entry;this.stage=stage;}
+  }
   private static final class CoverScan {
     final Deque<ScanStep> remaining=new ArrayDeque<>();
     final Set<String> visited=new HashSet<>();
     final String version;final JSONObject customCovers;final long started=System.currentTimeMillis();Integer count;long byteSize;boolean failed;
     Entry candidateFolder;
+    boolean candidateImages;
     String selection;
-    CoverScan(Entry root,String version,JSONObject customCovers){remaining.add(new ScanStep(root,false));this.version=version;this.customCovers=customCovers;}
+    CoverScan(Entry root,String version,JSONObject customCovers){remaining.add(new ScanStep(root,ScanStep.STAGE_ENTER));this.version=version;this.customCovers=customCovers;}
   }
 
   LocalLibrary(Context context){
@@ -339,6 +344,7 @@ final class LocalLibrary {
     if(saved!=null){
       List<Entry> restored=new ArrayList<>();
       try{for(int i=0;i<saved.length();i++){JSONObject row=saved.getJSONObject(i);Entry e=new Entry();e.path=row.getString("path");e.uri=Uri.parse(row.getString("uri"));e.name=row.getString("name");e.mime=row.getString("mime");e.size=row.getLong("size");e.modified=row.getLong("modified");e.directory=row.getBoolean("directory");e.cachedAt=0;if(!e.path.equals(path+"/"+e.name)||e.name.contains("/"))throw new IOException();if(!type(e).equals("unknown"))restored.add(e);}
+        restored.sort((a,b)->natural(a.name,b.name));
         synchronized(metadataLock){if(generation==metadataGeneration){for(Entry e:restored)remember(e);directories.put(path,restored);directoryTimes.put(path,System.currentTimeMillis());directoryIndexHits++;return restored;}}
       }catch(Exception invalid){/* Rebuild an invalid derived index. */}
     }
@@ -468,7 +474,9 @@ final class LocalLibrary {
   private List<Entry> restoreChildren(JSONArray rows,String path)throws Exception{
     List<Entry> result=new ArrayList<>();for(int i=0;i<rows.length();i++){Entry entry=restoreEntry(rows.getJSONObject(i));
       if(!entry.path.equals(path+"/"+entry.name)||entry.name.contains("/")||entry.name.equals(".")||entry.name.equals(".."))throw new IOException("Invalid derived index");if(!type(entry).equals("unknown"))result.add(entry);
-    }return result;
+    }
+    result.sort((a,b)->natural(a.name,b.name));
+    return result;
   }
   private boolean catalogHidden(String path,Set<String> hidden){
     for(String current=path;;current=parent(current)){if(hidden.contains(current))return true;if(current.lastIndexOf('/')<=0)return false;}
@@ -492,6 +500,7 @@ final class LocalLibrary {
           if(result.size()>30000)throw new IOException("目录内容过多。");
         }
       }
+      result.sort((a,b)->natural(a.name,b.name));
       return result;
     }finally{if(catalogQuery==signal)catalogQuery=null;}
   }
@@ -1141,7 +1150,7 @@ final class LocalLibrary {
       // Folder hints remain valid across process restarts, including providers
       // without folder timestamps. The referenced cover is validated below.
       String coverSig=input.optString("folderCoversSig","");
-      String version="folder-cover-v3\n"+directoryVersion(root)+"\n"+coverSig;
+      String version="folder-cover-v4\n"+directoryVersion(root)+"\n"+coverSig;
       byte[] saved=folderCovers.get(root.path);
       if(saved!=null)try{
         JSONObject hint=new JSONObject(new String(saved,StandardCharsets.UTF_8));
@@ -1162,7 +1171,7 @@ final class LocalLibrary {
         if(navigationTasks.get()>0)return new JSONObject().put("url",JSONObject.NULL).put("itemCount",scan.count).put("pending",true);
         Entry folder=scan.candidateFolder;
         try{
-          JSONObject cover=selectFolderCover(root,scan,folder,children(folder.uri,folder.path),input);
+          JSONObject cover=selectFolderCover(root,scan,folder,children(folder.uri,folder.path),input,scan.candidateImages);
           if(cover!=null)return cover;
         }catch(FileNotFoundException missing){scan.failed=true;}
         scan.candidateFolder=null;
@@ -1176,18 +1185,18 @@ final class LocalLibrary {
         if(Thread.currentThread().isInterrupted())throw new IOException("封面加载已取消。");
         ScanStep step=scan.remaining.removeFirst();
         Entry next=step.entry;
-        String visitKey=(step.skipCustom?"fb:":"go:")+next.uri.toString();
+        String visitKey=(step.stage==ScanStep.STAGE_ENTER?"go:":step.stage==ScanStep.STAGE_FALLBACK?"fb:":"bk:")+next.uri.toString();
         if(!scan.visited.add(visitKey))continue;
         folderCoverSteps++;
         try{
           List<Entry> children=children(next.uri,next.path);
-          if(next.path.equals(root.path)&&!step.skipCustom){
+          if(next.path.equals(root.path)&&step.stage==ScanStep.STAGE_ENTER){
             int folders=0,books=0;
             for(Entry child:children){if(child.directory)folders++;else if(Arrays.asList("archive","pdf","epub","mobi").contains(type(child)))books++;}
             scan.count=folders>0||books>1?folders+books:null;
             if(scan.count==null)for(Entry child:children)if(!child.directory&&!type(child).equals("unknown"))scan.byteSize+=child.size;
           }
-          if(!step.skipCustom&&scan.customCovers!=null){
+          if(step.stage==ScanStep.STAGE_ENTER&&scan.customCovers!=null){
             String customPath=scan.customCovers.optString(next.path,"");
             if(!customPath.isEmpty()){
               Entry customTarget=null;
@@ -1203,19 +1212,42 @@ final class LocalLibrary {
                     return result;
                   }catch(Exception unreadable){/* Fall through to default cover selection. */}
                 }else if(customTarget.directory){
-                  scan.remaining.addFirst(new ScanStep(next,true));
-                  scan.remaining.addFirst(new ScanStep(customTarget,false));
+                  scan.remaining.addFirst(new ScanStep(next,ScanStep.STAGE_FALLBACK));
+                  scan.remaining.addFirst(new ScanStep(customTarget,ScanStep.STAGE_ENTER));
                   continue;
                 }
               }
             }
           }
-          JSONObject cover=selectFolderCover(root,scan,next,children,input);
+          if(step.stage==ScanStep.STAGE_BOOKS){
+            JSONObject cover=selectFolderCover(root,scan,next,children,input,false);
+            if(cover!=null)return cover;
+            continue;
+          }
+          JSONObject cover=selectFolderCover(root,scan,next,children,input,true);
           if(cover!=null)return cover;
+          boolean hasUnvisitedDirs=false,hasBooks=false;
+          for(Entry child:children){
+            if(child.directory){
+              if(!scan.visited.contains("go:"+child.uri.toString()))hasUnvisitedDirs=true;
+            }else if(!image(child.name)&&!type(child).equals("unknown")){
+              hasBooks=true;
+            }
+          }
+          if(!hasUnvisitedDirs){
+            if(hasBooks){
+              cover=selectFolderCover(root,scan,next,children,input,false);
+              if(cover!=null)return cover;
+            }
+            continue;
+          }
+          if(hasBooks&&!scan.visited.contains("bk:"+next.uri.toString())&&scan.remaining.size()<32000){
+            scan.remaining.addFirst(new ScanStep(next,ScanStep.STAGE_BOOKS));
+          }
           for(int i=children.size()-1;i>=0;i--){
             Entry child=children.get(i);
             if(child.directory&&!scan.visited.contains("go:"+child.uri.toString())&&scan.remaining.size()<32000){
-              scan.remaining.addFirst(new ScanStep(child,false));
+              scan.remaining.addFirst(new ScanStep(child,ScanStep.STAGE_ENTER));
             }
           }
         }catch(SecurityException revoked){throw revoked;}
@@ -1229,11 +1261,16 @@ final class LocalLibrary {
       return result.put("retryable",incomplete).put("emptyFolder",!incomplete);
     }
   }
-  private JSONObject selectFolderCover(Entry root,CoverScan scan,Entry folder,List<Entry> children,JSONObject input)throws Exception{
+  private JSONObject selectFolderCover(Entry root,CoverScan scan,Entry folder,List<Entry> children,JSONObject input,boolean imagesOnly)throws Exception{
     List<Entry> candidates=new ArrayList<>();
-    for(Entry child:children)if(!child.directory&&image(child.name))candidates.add(child);
-    boolean images=!candidates.isEmpty();
-    if(!images)for(Entry child:children)if(!child.directory&&!type(child).equals("unknown"))candidates.add(child);
+    for(Entry child:children){
+      if(child.directory)continue;
+      if(imagesOnly){
+        if(image(child.name))candidates.add(child);
+      }else if(!image(child.name)&&!type(child).equals("unknown")){
+        candidates.add(child);
+      }
+    }
     if(candidates.isEmpty())return null;
 
     Entry selected=candidates.size()==1?candidates.get(0):null;
@@ -1244,11 +1281,12 @@ final class LocalLibrary {
     if(selected==null){
       // The renderer owns the ordering shared by library files and reader pages.
       scan.candidateFolder=folder;
+      scan.candidateImages=imagesOnly;
       if(scan.selection==null)scan.selection=UUID.randomUUID().toString();
       JSONArray names=new JSONArray();
       for(Entry child:candidates)names.put(child.name);
       return new JSONObject().put("url",JSONObject.NULL).put("coverCandidates",names)
-          .put("coverCandidatesAreImages",images).put("coverSelection",scan.selection);
+          .put("coverCandidatesAreImages",imagesOnly).put("coverSelection",scan.selection);
     }
 
     JSONObject result=coverResult(selected,scan.count).put("byteSize",scan.byteSize);

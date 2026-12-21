@@ -19,21 +19,21 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・Android が **1.2.24**、macOS が **1.2.23** です。
+最新版は Windows・macOS が **1.2.24**、Android が **1.2.25** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
 | Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Setup-1.2.24-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Portable-1.2.24-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.24 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.25 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.25/OmiComic-1.2.25-android.apk) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
 - **Android**：APK をインストールすると、そのまま上書き更新できます。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.24 の主な更新**　Windows 版ではホイールやキーボードでの連続ページ送りの反応を改善し、高解像度の見開きページでも読み込み待ちで画面が止まりにくくなりました。ショートカットのカスタマイズ、白画面からの自動復旧、詳細ページのお気に入り・本棚追加・フォルダーを開く機能も追加しています。Android 版は一部端末での起動エラー誤表示やプレビュー操作時の点滅を修正し、右下ボタンの当たり判定をアイコンのみに調整、詳細ページの各種操作と先頭へ戻るボタン、長いタイトルの1行スクロール設定を追加しました。両端末でフォルダー表紙のカスタム設定、パノラマ操作の滑らかさ向上、縦読みの繋ぎ目改善にも対応しています。 [更新内容](docs/releases/v1.2.24.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.25 の主な更新**　Android 版でフォルダーの既定表紙が先頭順に選ばれない問題を修正しました。バックグラウンドのインデックス走査で未ソートのままディレクトリキャッシュが汚れる不具合を直し、サブフォルダーと単行本ファイルが混在する際の優先順位をデスクトップ版（画像 → サブフォルダー → 書庫・PDF・EPUB・MOBI）に揃え、古いキャッシュも更新時に自動で作り直します。Windows・macOS は 1.2.24 のままです。 [更新内容](docs/releases/v1.2.25.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

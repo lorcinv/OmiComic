@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-The latest version is **1.2.24** for Windows and Android, and **1.2.23** for macOS.
+The latest version is **1.2.24** for Windows and macOS, and **1.2.25** for Android.
 
 | Platform | Package |
 | --- | --- |
 | Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Setup-1.2.24-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Portable-1.2.24-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.24 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-arm64.zip) |
-| macOS · Intel (x64) | [1.2.23 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.23/OmiComic-1.2.23-mac-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.25 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.25/OmiComic-1.2.25-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-arm64.zip) |
+| macOS · Intel (x64) | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.24**　On Windows, wheel and keyboard page turns respond more reliably and flipping through large double-page spreads stays smooth instead of waiting on loading; also adds customizable shortcuts, automatic recovery from blank screens, and quick favorite, bookshelf, and open-folder actions on the detail page. On Android, fixes false outdated-WebView errors on newer devices and button flicker while scrolling previews, tightens floating button tap targets to the icon itself, adds detail-page favorite/bookshelf/open-folder/back-to-top actions, and adds an optional scrolling title toggle. Both platforms gain custom folder covers, smoother panorama dragging, and cleaner webtoon seams. [Release notes](docs/releases/v1.2.24.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.25**　Fixes default folder cover ordering on Android: stops unsorted background catalog scans from polluting the shared directory cache, aligns subfolder-over-book cover priority with desktop (direct images → subfolders → archives/PDF/EPUB/MOBI), and bumps the folder cover cache version so stale covers refresh automatically on update. Windows and macOS remain on 1.2.24. [Release notes](docs/releases/v1.2.25.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 
