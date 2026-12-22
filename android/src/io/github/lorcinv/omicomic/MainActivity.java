@@ -54,6 +54,7 @@ public final class MainActivity extends Activity {
   private int readerSafeLeft,readerSafeTop,readerSafeRight,readerSafeBottom;
   private Boolean requestedStatusHidden,requestedNavigationHidden;
   private boolean systemThemeApplied;
+  private int appliedDisplayModeId;
   private int renderGoneReloadCount;
   private long renderGoneWindowStart;
   private final ArrayDeque<Intent> externalFiles = new ArrayDeque<>();
@@ -84,6 +85,7 @@ public final class MainActivity extends Activity {
     web.setBackgroundColor(android.graphics.Color.TRANSPARENT);
     web.setVerticalScrollBarEnabled(false);
     web.setHorizontalScrollBarEnabled(false);
+    if (Build.VERSION.SDK_INT >= 35) web.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
     content.addView(web, new FrameLayout.LayoutParams(-1,-1));
     // Only thumbnail pixels live above the WebView. This view is not clickable:
     // Omi's filmstrip still owns scrolling, selection, borders and captions.
@@ -92,6 +94,7 @@ public final class MainActivity extends Activity {
     sceneTransition=new SceneTransition(getWindow(),frame,content);
     resumeDrawGate=new ResumeDrawGate(getWindow(),frame,content,web);
     setContentView(frame);
+    applyPreferredRefreshRate();
     applySystemTheme(savedSystemTheme());
     if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
     frame.setOnApplyWindowInsetsListener((v,insets)->{
@@ -202,6 +205,7 @@ public final class MainActivity extends Activity {
               if(method.equals("readerConfigure")){readerSurface.configure(args);if(id!=0)reply(id,true,null);return;}
               if(method.equals("readerFrame")){readerSurface.frame(args);return;}
               if(method.equals("readerSeek")){readerSurface.seek(args);return;}
+              if(method.equals("cancelPreview")){library.cancelPreview(args.optString("url",""));return;}
               if(method.equals("readerPanoramaPreview")){readerSurface.panoramaPreview(args,(value,error)->reply(id,value,error==null?null:explain(error)));return;}
               if(method.equals("readerPrepare")){
                 // Reader entry removes the status inset, and panorama also
@@ -368,8 +372,29 @@ public final class MainActivity extends Activity {
       rootFrame.requestApplyInsets();
     }
   }
-  @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);refreshSystemTheme();event("system-theme-changed");applySystemBars();}
-  @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused)applySystemBars();}
+  private void applyPreferredRefreshRate(){
+    android.view.Display display=Build.VERSION.SDK_INT>=30?getDisplay():null;
+    if(display==null&&getWindowManager()!=null)display=getWindowManager().getDefaultDisplay();
+    if(display==null)return;
+    android.view.Display.Mode current=display.getMode();
+    android.view.Display.Mode[] modes=display.getSupportedModes();
+    if(current==null||modes==null||modes.length==0)return;
+    android.view.Display.Mode best=current;
+    for(android.view.Display.Mode mode:modes){
+      if(mode.getPhysicalWidth()==current.getPhysicalWidth()&&mode.getPhysicalHeight()==current.getPhysicalHeight()
+          &&mode.getRefreshRate()>best.getRefreshRate()+0.5f)best=mode;
+    }
+    if(best.getRefreshRate()<=60.5f)return;
+    WindowManager.LayoutParams attrs=getWindow().getAttributes();
+    if(attrs.preferredDisplayModeId!=best.getModeId()||Math.abs(attrs.preferredRefreshRate-best.getRefreshRate())>0.5f||appliedDisplayModeId!=best.getModeId()){
+      attrs.preferredDisplayModeId=best.getModeId();
+      attrs.preferredRefreshRate=best.getRefreshRate();
+      getWindow().setAttributes(attrs);
+      appliedDisplayModeId=best.getModeId();
+    }
+  }
+  @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);refreshSystemTheme();event("system-theme-changed");applySystemBars();applyPreferredRefreshRate();}
+  @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused){applySystemBars();applyPreferredRefreshRate();}}
 
   private boolean isSystemDark(){return (getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES;}
   private String dayTheme(String theme){return Arrays.asList("mist","nord","sand").contains(theme)?theme:"mist";}
@@ -494,7 +519,7 @@ public final class MainActivity extends Activity {
     super.onStart();
     if(webStopped){resumeDrawGate.begin();web.onResume();webStopped=false;}
   }
-  @Override protected void onResume(){super.onResume();refreshSystemTheme();library.pauseCatalog(false);sceneTransition.resume();if(readerSurface!=null)readerSurface.onResume();event("app-resume");event("resume");resumeDrawGate.readyWhenWebIsReady();}
+  @Override protected void onResume(){super.onResume();refreshSystemTheme();applyPreferredRefreshRate();library.pauseCatalog(false);sceneTransition.resume();if(readerSurface!=null)readerSurface.onResume();event("app-resume");event("resume");resumeDrawGate.readyWhenWebIsReady();}
   @Override protected void onPause(){if(readerSurface!=null)readerSurface.cancelSwipe();resetEpubReaderViewport();library.pauseCatalog(true);readerVolumeKeys=false;capturedVolumeKeys.clear();sceneTransition.pause();launchReveal.finish();event("app-pause");event("pause");resumeDrawGate.pause();super.onPause();}
   // onPause can run while the launcher is still animating the app window.
   // Suspend WebView only once it is invisible, keeping that outgoing frame.

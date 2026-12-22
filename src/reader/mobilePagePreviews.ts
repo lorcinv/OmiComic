@@ -1,3 +1,4 @@
+import { androidNotify, hasAndroidRenderer } from '../android/bridge';
 import { isAndroid } from '../platform';
 import type { 阅读页面项 } from '../types';
 
@@ -58,7 +59,12 @@ async function load(task: Task, signal: AbortSignal): Promise<DecodedPreview> {
       signal.removeEventListener('abort', abort);
       if (error) { image.removeAttribute('src'); reject(error); } else resolve();
     };
-    const abort = () => finish(cancelled());
+    const abort = () => {
+      if (hasAndroidRenderer() && url.startsWith('https://omi.local/media/')) {
+        androidNotify('cancelPreview', { url });
+      }
+      finish(cancelled());
+    };
     image.onload = () => {
       if (typeof image.decode !== 'function') { finish(); return; }
       void image.decode().then(() => finish(), error => finish(error));
@@ -113,6 +119,15 @@ export interface MobilePagePreviewRequest {
   promise: Promise<string>;
   setPriority: (priority: number) => void;
   cancel: () => void;
+}
+
+export function getCachedMobilePagePreview(page: 阅读页面项): string | null {
+  const saved = cache.get(keyFor(page));
+  if (saved && saved.expires > Date.now()) {
+    cache.delete(keyFor(page)); cache.set(keyFor(page), saved);
+    return saved.url;
+  }
+  return null;
 }
 
 export function requestMobilePagePreview(page: 阅读页面项, priority = 16): MobilePagePreviewRequest {

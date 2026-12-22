@@ -13,6 +13,7 @@ export function alignDisplayRasterLayout(canvas: HTMLCanvasElement, width: numbe
  * scale an ancestor; that presentation scale must never become its resting size. */
 export function alignDisplayRaster(canvas: HTMLCanvasElement, element: HTMLElement) {
   if (!canvas.width || !canvas.height) return;
+  if (element.closest('.reader-stage:is([data-panorama-jump-phase],[data-panorama-entry-phase])')) return;
   const dpr = window.devicePixelRatio || 1;
   const zoom = Number(element.closest<HTMLElement>('.reader-page-spread')?.style.scale) || 1;
   const rect = element.getBoundingClientRect(), layout = getComputedStyle(element);
@@ -47,15 +48,18 @@ export function alignSpreadDisplayRasters(spread: HTMLElement) {
   const dpr = window.devicePixelRatio || 1;
   const zoom = Number(spread.style.scale) || 1;
   const stage = spread.closest('.reader-stage');
+  if (stage?.hasAttribute('data-panorama-jump-phase') || stage?.hasAttribute('data-panorama-entry-phase')) return;
   const seamlessAdjacentSpread = Boolean(
     (spread.classList.contains('is-double-page') || spread.classList.contains('is-panorama-strip'))
     && !stage?.classList.contains('is-rotated'),
   );
   const items: Array<{ canvas: HTMLCanvasElement; rect: DOMRect; width: number; height: number }> = [];
-  spread.querySelectorAll<HTMLElement>('.reader-effects.has-display-raster').forEach(element => {
+  spread.querySelectorAll<HTMLElement>('.reader-effects:is(.has-display-raster,.has-processed-image)').forEach(element => {
     const primary = element.querySelector<HTMLCanvasElement>(':scope > .reader-display-raster');
+    const processed = element.querySelector<HTMLCanvasElement>(':scope > canvas.reader-processed-image');
     const canvases: HTMLCanvasElement[] = [];
     if (primary && primary.width && primary.height) canvases.push(primary);
+    if (processed && processed.width && processed.height) canvases.push(processed);
     element.querySelectorAll<HTMLCanvasElement>('.reader-quality-transition').forEach(overlay => {
       if (overlay.width && overlay.height) canvases.push(overlay);
     });

@@ -127,6 +127,16 @@ export default function MobileReaderPreviews({ pages, current, currentGroup, fol
     }
   };
   const [offset,setOffset]=useState(visualIndex(current)*stride), [viewport,setViewport]=useState(360);
+  const [progressSettled, setProgressSettled] = useState(true);
+  useEffect(() => {
+    if (!isAndroid() || !followingProgress) {
+      setProgressSettled(true);
+      return;
+    }
+    setProgressSettled(false);
+    const timerId = window.setTimeout(() => setProgressSettled(true), 120);
+    return () => window.clearTimeout(timerId);
+  }, [followingProgress, current]);
   const geometry=useRef({stride,viewport,rtl,count:pages.length,pages,current,followingProgress});
   const settled=useRef({center:current,pages:new Set<number>()});
   if(settled.current.center!==current)settled.current={center:current,pages:new Set()};
@@ -386,7 +396,7 @@ export default function MobileReaderPreviews({ pages, current, currentGroup, fol
           const shared = nativeImages?.[page.index];
           const native = page.index===current && nativeImage ? nativeImage
             : shared?.native && shared.url && nativeTargets.has(page.index) && !/\.gif$/i.test(page.name) ? shared.url : undefined;
-          return <div key={page.index} className="mobile-filmstrip-page" style={{width}}><DetailPagePreview page={page} selected={page.index===selected} nativeImage={native} documentSource={documentSource} previewPriority={Math.abs(page.index-selected)+(direction.current*(rtl?-1:1)*(page.index-selected)<-1?2:0)} eager onSelect={() => {cancelMouseMotion();progressTarget.current=null;ownsScroll.current=true;moving.current=false;clearTimeout(timer.current);align.current=visualIndex(page.index)*stride;setOffset(align.current);requestPage(page.index,true);}} onOpen={() => {}}/></div>;
+          return <div key={page.index} className="mobile-filmstrip-page" style={{width}}><DetailPagePreview page={page} selected={page.index===selected} nativeImage={native} documentSource={documentSource} deferColdLoad={isAndroid()&&followingProgress&&!progressSettled} previewPriority={Math.abs(page.index-selected)+(direction.current*(rtl?-1:1)*(page.index-selected)<-1?2:0)} eager onSelect={() => {cancelMouseMotion();progressTarget.current=null;ownsScroll.current=true;moving.current=false;clearTimeout(timer.current);align.current=visualIndex(page.index)*stride;setOffset(align.current);requestPage(page.index,true);}} onOpen={() => {}}/></div>;
         })}
       </div>
     </div>

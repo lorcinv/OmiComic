@@ -351,4 +351,36 @@ describe('Android page preview scheduling', () => {
     expect(reads).toEqual(['2.png']);
     expect(PendingImage.all).toHaveLength(0);
   });
+
+  it('defers cold filmstrip preview reads while following rapid progress drags and serves cached items immediately', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(390);
+      vi.spyOn(HTMLElement.prototype, 'scrollTo').mockImplementation(function(this: HTMLElement, options: any) { this.scrollLeft = options.left; });
+      const pages = Array.from({ length: 100 }, (_, i) => page(i));
+      const warm = requestMobilePagePreview(pages[40], 0);
+      await Promise.resolve();
+      await Promise.resolve();
+      PendingImage.all[0].finish();
+      await Promise.resolve();
+      await Promise.resolve();
+      await warm.promise;
+      reads.length = 0;
+
+      const props = { pages, width: 88, onPage: vi.fn() };
+      const view = render(<MobileReaderPreviews {...props} current={10} followingProgress />);
+      await act(async () => { vi.advanceTimersByTime(30); });
+      view.rerender(<MobileReaderPreviews {...props} current={25} followingProgress />);
+      await act(async () => { vi.advanceTimersByTime(30); });
+      view.rerender(<MobileReaderPreviews {...props} current={40} followingProgress />);
+      await act(async () => { vi.advanceTimersByTime(30); });
+      expect(reads).toEqual([]);
+      expect(view.container.querySelector('[aria-label="第 41 页：40.png"] img')?.getAttribute('src')).toContain('/40.png');
+      await act(async () => { vi.advanceTimersByTime(100); });
+      expect(reads.length).toBeGreaterThan(0);
+      expect(reads).not.toContain('40.png');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

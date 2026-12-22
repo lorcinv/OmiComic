@@ -35,11 +35,40 @@ final class LocalLibrary {
       return ()->{synchronized(this){if(--active==0)notifyAll();}};
     }
     synchronized boolean busy(){return active!=0;}
+    synchronized void wake(){notifyAll();}
     synchronized void awaitIdle()throws InterruptedException{while(active!=0)wait();}
+    synchronized boolean awaitIdle(java.util.function.BooleanSupplier cancelled)throws InterruptedException{
+      while(active!=0){if(cancelled.getAsBoolean())return false;wait(50);}
+      return !cancelled.getAsBoolean();
+    }
   }
   private final BodyPriority bodies=new BodyPriority();
+  private final java.util.concurrent.atomic.AtomicLong previewGeneration=new java.util.concurrent.atomic.AtomicLong();
+  private final java.util.concurrent.atomic.AtomicLong previewRequestSeq=new java.util.concurrent.atomic.AtomicLong();
+  private final java.util.concurrent.ConcurrentHashMap<String,Long> cancelledPreviewAt=new java.util.concurrent.ConcurrentHashMap<>();
   Closeable foregroundBody(){return bodies.enter();}
   void awaitPreviewTurn()throws InterruptedException{bodies.awaitIdle();}
+  void cancelPendingPreviews(){previewGeneration.incrementAndGet();cancelledPreviewAt.clear();bodies.wake();}
+  void cancelPreview(String url){
+    if(url==null||url.isEmpty())return;
+    Uri uri=Uri.parse(url);
+    String path=uri.getPath();
+    if(path==null||!path.startsWith("/media/"))return;
+    String key=uri.getLastPathSegment();
+    if(key==null||key.isEmpty())return;
+    long seq=previewRequestSeq.get();
+    cancelledPreviewAt.put(key,seq);
+    if(cancelledPreviewAt.size()>256){
+      long cutoff=seq-128;
+      cancelledPreviewAt.entrySet().removeIf(entry->entry.getValue()<cutoff);
+    }
+    bodies.wake();
+  }
+  private boolean isPreviewCancelled(String key,long previewGen,long reqSeq){
+    if(closed||previewGen!=previewGeneration.get())return true;
+    Long cancelledAt=cancelledPreviewAt.get(key);
+    return cancelledAt!=null&&cancelledAt>=reqSeq;
+  }
 
   // Share only authorized, signature-matched pages. FutureTask runs on the
   // existing caller's worker; no executor, queue or extra byte budget.
@@ -210,6 +239,7 @@ final class LocalLibrary {
   }
   void endReaderSession(){
     readerSessionActive.set(false);long epoch=readerSessionEpoch.incrementAndGet();
+    cancelPendingPreviews();
     nativeArchives.setCaching(false);previewArchives.setCaching(false);
     readerCleanup.execute(()->{
       fileAccess.writeLock().lock();try{
@@ -688,18 +718,28 @@ final class LocalLibrary {
         if(saved!=null){thumbnails.put(key+":native",saved);return mediaResponse("image/jpeg",saved);}
       }finally{fileAccess.readLock().unlock();}
       // Filmstrip previews always decode crisp 480px thumbnails instead of tiny
-      // EXIF stubs, using up to two background permits that yield to foreground bodies.
-      filmstripPreviewPermits.acquire();
+      // EXIF stubs, using bounded background permits that yield to foreground bodies.
+      final long previewGen=previewGeneration.get();
+      final long reqSeq=previewRequestSeq.incrementAndGet();
+      final java.util.function.BooleanSupplier cancelled=()->isPreviewCancelled(key,previewGen,reqSeq);
+      boolean acquired=false;
+      while(!acquired){
+        if(cancelled.getAsBoolean())return cancelledPreviewResponse();
+        acquired=filmstripPreviewPermits.tryAcquire(50,java.util.concurrent.TimeUnit.MILLISECONDS);
+      }
       try{
-        awaitPreviewTurn();
+        if(!bodies.awaitIdle(cancelled))return cancelledPreviewResponse();
         // The body may have completed while this neighbour waited for another
         // preview. Recheck before repeating extraction and decode.
         byte[] shared=decodedReaderPreview(m);
         if(shared!=null){thumbnails.put(key+":native",shared);return mediaResponse("image/jpeg",shared);}
-        return mediaResponse(key,m);
+        return mediaResponse(key,m,cancelled);
       }finally{filmstripPreviewPermits.release();}
     }
-    return mediaResponse(key,m);
+    return mediaResponse(key,m,null);
+  }
+  private static WebResourceResponse cancelledPreviewResponse(){
+    return MainActivity.response("text/plain",new ByteArrayInputStream(new byte[0]),404,"Cancelled");
   }
   byte[] readerImage(String url)throws Exception{
     awaitReaderCleanup();
@@ -1021,6 +1061,7 @@ final class LocalLibrary {
   }
   // v5 excludes the soft Gaussian body rasters produced by 1.1.58. Metadata,
   // reading progress, bookmarks and source files remain valid.
+  boolean hasReaderRasters(){return readerRasters.size()>0;}
   private String readerRasterKey(String url,int sample){return "native-source-raster-v6:"+Uri.parse(url).getLastPathSegment()+":"+sample;}
   byte[] readerRaster(String url,int sample){return readerRasters.get(readerRasterKey(url,sample));}
   boolean hasReaderRaster(String url,int sample){return readerRasters.contains(readerRasterKey(url,sample));}
@@ -1086,22 +1127,28 @@ final class LocalLibrary {
       return bytes;
   }
   private WebResourceResponse mediaResponse(String key,Media m)throws Exception{
+    return mediaResponse(key,m,null);
+  }
+  private WebResourceResponse mediaResponse(String key,Media m,java.util.function.BooleanSupplier cancelled)throws Exception{
     fileAccess.readLock().lock();
     try {
+      if(cancelled!=null&&cancelled.getAsBoolean())return cancelledPreviewResponse();
       if(m.preview){byte[] cached=thumbnails.get(previewCacheKey(key,m.cover));if(cached!=null)return mediaResponse("image/jpeg",cached);}
       ImageAnimation.Info animation=animationInfo(m);
+      if(cancelled!=null&&cancelled.getAsBoolean())return cancelledPreviewResponse();
       if(animation!=null){
-        if(m.preview)yieldColdPreview(m);
+        if(m.preview&&!yieldColdPreview(m,cancelled))return cancelledPreviewResponse();
         return animationResponse(key,m,animation);
       }
       byte[] bytes=imageBytes(m);
+      if(cancelled!=null&&cancelled.getAsBoolean())return cancelledPreviewResponse();
       BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,size);
       if(size.outWidth<=0||size.outHeight<=0||(long)size.outWidth*size.outHeight>100_000_000L)throw new IOException("图片尺寸超出上限。");
       String mime=size.outMimeType;
       if(m.preview){
         // A foreground request may have started while the archive was read.
         // Check again immediately before the expensive progressive decode.
-        yieldColdPreview(m);
+        if(!yieldColdPreview(m,cancelled))return cancelledPreviewResponse();
         if(!m.cover){
           byte[] shared=decodedReaderPreview(m);
           if(shared!=null){thumbnails.put(key+":native",shared);return mediaResponse("image/jpeg",shared);}
@@ -1117,14 +1164,21 @@ final class LocalLibrary {
       return mediaResponse(mime,bytes);
     }finally{fileAccess.readLock().unlock();}
   }
-  private void yieldColdPreview(Media m)throws Exception{
-    if(!bodies.busy())return;
+  private boolean yieldColdPreview(Media m,java.util.function.BooleanSupplier cancelled)throws Exception{
+    if(cancelled!=null&&cancelled.getAsBoolean())return false;
+    if(!bodies.busy())return true;
     // Do not hold a read lock while waiting: a queued writer can otherwise
     // prevent the body reader from acquiring its own read lock.
     fileAccess.readLock().unlock();
-    try{awaitPreviewTurn();}finally{fileAccess.readLock().lock();}
+    boolean ready;
+    try{
+      if(cancelled!=null)ready=bodies.awaitIdle(cancelled);
+      else{awaitPreviewTurn();ready=true;}
+    }finally{fileAccess.readLock().lock();}
+    if(!ready)return false;
     if(closed||m.encodedFile==null&&m.pdfDoc==null&&!identity(resolve(m.path)).equals(m.identity))
       throw new IOException("文件已改变，请刷新目录。");
+    return true;
   }
   String registerReaderPage(JSONObject input) throws Exception {
     fileAccess.readLock().lock();

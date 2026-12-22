@@ -145,7 +145,7 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
     }
     // Separate wheel notches belong to one zoom gesture. Do not sharpen the
     // image in each short pause between them.
-    noteDisplaySamplingMotion(value.scale !== current.current.scale ? 320 : 160);
+    noteDisplaySamplingMotion(160);
     current.current=value;
     if (!commitReact && value.scale === committedScale.current) {
       applyDomTransform(value);

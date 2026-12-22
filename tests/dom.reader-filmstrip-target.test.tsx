@@ -32,7 +32,7 @@ function tap(el:HTMLElement,x:number){
   Object.assign(el,{setPointerCapture:vi.fn(),hasPointerCapture:()=>false});
   for(const name of ['pointerdown','pointerup'])fireEvent(el,Object.assign(new MouseEvent(name,{bubbles:true,clientX:x,clientY:350}),{pointerId:1,isPrimary:true,pointerType:'mouse'}));
 }
-async function open(mode:string,panorama=false,preload=0){
+async function open(mode:string,panorama=false,preload=0,clear=true){
   const settings=await window.omicomic.updateSettings({readerPageMode:mode as any,readerDefaultFitMode:'fit-window',
     readerPreloadPages:preload,readerMemoryCacheSizeMb:100,doublePageFirstSingle:false,readerDefaultPanorama:panorama,mobileReaderAutoHide:false,mobilePreviewWidth:88});
   const book=await window.omicomic.getResourcePages({path:'/comics/Book',type:'folder'});
@@ -47,7 +47,7 @@ async function open(mode:string,panorama=false,preload=0){
   await waitFor(()=>expect(rail.classList.contains('is-dragging')).toBe(false));
   const strip=document.querySelector<HTMLElement>('.mobile-reader-filmstrip')!;
   expect(strip).toBeTruthy();
-  native.notify.mockClear();native.prepare.mockClear();
+  if(clear){native.notify.mockClear();native.prepare.mockClear();}
   return {strip,stage};
 }
 it.each(['single','double'])('seeks before starting foreground reads and hands off the same %s group',async mode=>{
@@ -327,7 +327,7 @@ it('starts preloading adjacent pages concurrently before a newly turned current 
     }
     return Promise.resolve({url:'native:'+input.sourcePath,native:true,width:1080,height:1546,decodedBytes:1080*1546*4,nativeCacheLimitBytes:94*1024*1024});
   });
-  await open('single',false,2);
+  await open('single',false,2,false);
   await waitFor(()=>expect(native.prepare.mock.calls.some(([arg])=>arg.prefetch&&arg.sourcePath.endsWith('/page1.png'))).toBe(true));
   native.prepare.mockClear();
   const rail=document.querySelector<HTMLElement>('.reader-progress-rail')!;
@@ -380,7 +380,7 @@ it('uses the latest nativeCacheLimitBytes instead of letting a stale low limit p
       nativeCacheLimitBytes:(isZero?25:94)*1024*1024,
     };
   });
-  await open('single',false,2);
+  await open('single',false,2,false);
   const seeks=()=>native.notify.mock.calls.filter(([m])=>m==='readerSeek').map(([,d])=>d);
   await waitFor(()=>expect(seeks().at(-1)?.keep.length).toBeGreaterThanOrEqual(2));
   native.notify.mockClear();
@@ -499,4 +499,39 @@ it('enables A4 entry hold by default when toggling into panorama and preserves p
   await waitFor(()=>expect(view.container.querySelector('.is-panorama-strip')).toBeTruthy());
   const firstFrame=view.container.querySelector<HTMLElement>('.is-panorama-strip [data-reader-page-index="0"]')!;
   expect(parseFloat(firstFrame.style.height)).toBeCloseTo(paintedH);
+});
+
+it('coalesces rapid pointermove bursts on the Android progress rail in single and panorama modes', async () => {
+  for (const panorama of [false, true]) {
+    native.prepare.mockClear();
+    native.notify.mockClear();
+    const settings = await window.omicomic.updateSettings({
+      readerPageMode: 'single', readerDefaultFitMode: 'fit-window',
+      readerPreloadPages: 2, readerMemoryCacheSizeMb: 100, doublePageFirstSingle: false,
+      readerDefaultPanorama: panorama, mobileReaderAutoHide: false, mobilePreviewWidth: 88,
+    });
+    const book = await window.omicomic.getResourcePages({ path: '/comics/Book', type: 'folder' });
+    if (!settings.ok || !book.ok) throw Error('fixture');
+    const resource = { ...book.data, readerInit: { settings: settings.data, progress: null } };
+    const view = render(<ReaderPage resource={resource} initialPageIndex={0} isActive onBack={vi.fn()} onSwitchResource={vi.fn()} onProgressSaved={vi.fn()} onBookmarksChanged={vi.fn()} />);
+    await waitFor(() => expect(view.container.querySelector('[data-native-image*="page0.png"]')).toBeTruthy());
+    native.prepare.mockClear();
+    native.notify.mockClear();
+
+    const rail = view.container.querySelector<HTMLElement>('.reader-progress-rail')!;
+    Object.assign(rail, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+    const send = (type: string, clientX: number) => fireEvent(rail, Object.assign(new MouseEvent(type, { bubbles: true, clientX }), { pointerId: 7, isPrimary: true, pointerType: 'touch' }));
+
+    send('pointerdown', 0);
+    for (let i = 1; i <= 50; i++) {
+      send('pointermove', i * 18);
+    }
+    expect(native.prepare).toHaveBeenCalledTimes(0);
+    const seeksDuringBurst = native.notify.mock.calls.filter(([m]) => m === 'readerSeek');
+    expect(seeksDuringBurst.length).toBeLessThanOrEqual(2);
+
+    send('pointerup', 800);
+    await waitFor(() => expect(view.container.querySelector('[data-native-image*="page80.png"]')).toBeTruthy());
+    view.unmount();
+  }
 });

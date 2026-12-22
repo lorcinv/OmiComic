@@ -218,4 +218,62 @@ public class ReaderCoordinationTest {
       assertFalse(doubleRanks.get("p24")<doubleLimit);
     }finally{surface.close();library.close();}
   }
+
+  @Test public void seekCancelsOutOfWindowPanoramaWorkAndPrioritizeOnlyWakesGate()throws Exception{
+    Context context=RuntimeEnvironment.getApplication();
+    LocalLibrary library=new LocalLibrary(context);
+    NativeReaderSurface surface=new NativeReaderSurface(context,library);
+    try{
+      surface.configure(new org.json.JSONObject().put("session",1).put("active",true).put("reading",true).put("memoryMb",100).put("concurrency",2));
+      long generation=(long)field(surface,"generation");
+      Class<?> pendingClass=Class.forName(NativeReaderSurface.class.getName()+"$PendingRaster");
+      Constructor<?> ctor=pendingClass.getDeclaredConstructor(long.class,long.class);
+      ctor.setAccessible(true);
+      Object stale=ctor.newInstance(generation,-1L);
+      Field keyField=pendingClass.getDeclaredField("key");keyField.setAccessible(true);keyField.set(stale,"old-page");
+      Object kept=ctor.newInstance(generation,-1L);
+      keyField.set(kept,"p30");
+      synchronized(field(surface,"cacheLock")){
+        Map<String,Object> pending=(Map<String,Object>)field(surface,"pending");
+        pending.put("https://omi.local/media/old",stale);
+        pending.put("https://omi.local/media/p30",kept);
+      }
+      surface.seek(new org.json.JSONObject().put("session",1).put("seek",2)
+          .put("focus",new org.json.JSONArray(Arrays.asList("p30")))
+          .put("keep",new org.json.JSONArray(Arrays.asList("p30","p31"))));
+      Field cancelledField=pendingClass.getDeclaredField("cancelled");cancelledField.setAccessible(true);
+      Field seekField=pendingClass.getDeclaredField("seek");seekField.setAccessible(true);
+      assertTrue("Out-of-window panorama work (seek=-1) must be cancelled",cancelledField.getBoolean(stale));
+      assertFalse("In-window panorama work must be kept",cancelledField.getBoolean(kept));
+      assertEquals(2L,seekField.getLong(kept));
+
+      ReaderDecodeGate gate=(ReaderDecodeGate)field(surface,"bodyDecodes");
+      ReaderDecodeGate.Permit p1=gate.enter(()->true,()->{});
+      ReaderDecodeGate.Permit p2=gate.enter(()->true,()->{});
+      AtomicInteger checks=new AtomicInteger();
+      CountDownLatch enteredWait=new CountDownLatch(1),woken=new CountDownLatch(1);
+      Thread waiter=new Thread(()->{
+        try(ReaderDecodeGate.Permit ignored=gate.enter(()->true,()->{
+          int count=checks.incrementAndGet();
+          if(count==1)enteredWait.countDown();
+          else{woken.countDown();throw new ReaderCancelledException();}
+        })){
+          fail("Waiting decode should have been cancelled after prioritizeOnly wake");
+        }catch(IOException expected){
+          assertTrue(ReaderCancelledException.causedBy(expected));
+        }
+      });
+      waiter.start();
+      try{
+        assertTrue(enteredWait.await(2,TimeUnit.SECONDS));
+        surface.seek(new org.json.JSONObject().put("session",1).put("prioritizeOnly",true)
+            .put("focus",new org.json.JSONArray(Arrays.asList("p32")))
+            .put("keep",new org.json.JSONArray(Arrays.asList("p32","p33"))));
+        assertTrue("prioritizeOnly seek must wake ReaderDecodeGate",woken.await(2,TimeUnit.SECONDS));
+      }finally{
+        p1.close();p2.close();waiter.join(2000);
+      }
+      assertFalse(waiter.isAlive());
+    }finally{surface.close();library.close();}
+  }
 }

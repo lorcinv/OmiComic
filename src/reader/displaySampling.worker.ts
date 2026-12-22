@@ -20,6 +20,30 @@ let program: WebGLProgram | null = null;
 let uniforms: Uniforms | null = null;
 let reusableFbo: WebGLFramebuffer | null = null;
 let fboVerified = false;
+const GPU_SRC_CACHE_TTL_MS = 20_000;
+const MAX_CACHED_SRC_PIXELS = 16_000_000;
+let cachedGpuTex: { url: string; tex: WebGLTexture; width: number; height: number; fullRes: boolean; timer: number } | null = null;
+
+function clearCachedGpuTex() {
+  if (!cachedGpuTex) return;
+  const entry = cachedGpuTex;
+  cachedGpuTex = null;
+  if (entry.timer && typeof clearTimeout === 'function') clearTimeout(entry.timer);
+  if (gl && !gl.isContextLost()) {
+    try { gl.deleteTexture(entry.tex); } catch {}
+  }
+}
+
+function touchCachedGpuTex(entry: { url: string; tex: WebGLTexture; width: number; height: number; fullRes: boolean; timer: number }) {
+  if (entry.timer && typeof clearTimeout === 'function') clearTimeout(entry.timer);
+  if (typeof setTimeout === 'function') {
+    entry.timer = setTimeout(() => {
+      if (cachedGpuTex === entry) clearCachedGpuTex();
+    }, GPU_SRC_CACHE_TTL_MS) as unknown as number;
+  } else {
+    entry.timer = 0;
+  }
+}
 function shader(type: number, source: string) {
   const result = gl!.createShader(type)!;
   gl!.shaderSource(result, source); gl!.compileShader(result);
@@ -79,7 +103,11 @@ function texture(width: number, height: number, image?: ImageBitmap) {
 }
 function weightTexture(source: number, target: number, start: number, count: number) {
   const rows = samplingWeights(source, target, start, count);
-  const width = Math.max(...rows.map(row => row.weights.length)) + 1;
+  let maxWeights = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].weights.length > maxWeights) maxWeights = rows[i].weights.length;
+  }
+  const width = maxWeights + 1;
   const data = new Float32Array(width * count * 2);
   for (let y = 0; y < count; y++) {
     const row = rows[y], at = y * width * 2;
@@ -97,7 +125,45 @@ function weightTexture(source: number, target: number, start: number, count: num
   finally { gl!.activeTexture(gl!.TEXTURE0); }
   return result;
 }
-async function tiledResize(input: ImageBitmap, width: number, height: number, desktop = false, signal?: AbortSignal) {
+function runCachedTextureResize(sourceTex: WebGLTexture, srcW: number, srcH: number, width: number, height: number, signal?: AbortSignal): ImageBitmap {
+  const { program: p, uniforms: u } = pipeline();
+  if (!reusableFbo) { reusableFbo = gl!.createFramebuffer(); fboVerified = false; }
+  let horizontal: WebGLTexture | null = null, xs: WebGLTexture | null = null, ys: WebGLTexture | null = null;
+  try {
+    signal?.throwIfAborted();
+    if (surface.width !== width) surface.width = width;
+    if (surface.height !== height) surface.height = height;
+    horizontal = texture(width, srcH);
+    xs = weightTexture(srcW, width, 0, width);
+    ys = weightTexture(srcH, height, 0, height);
+    gl!.useProgram(p); gl!.activeTexture(gl!.TEXTURE0); gl!.uniform1i(u.image, 0);
+    gl!.uniform1i(u.weights, 1);
+    gl!.uniform2f(u.sourceOrigin, 0, 0);
+    gl!.bindFramebuffer(gl!.FRAMEBUFFER, reusableFbo);
+    gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, horizontal, 0);
+    if (!fboVerified) {
+      if (gl!.checkFramebufferStatus(gl!.FRAMEBUFFER) !== gl!.FRAMEBUFFER_COMPLETE) throw Error('Display sampling surface unavailable');
+      fboVerified = true;
+    }
+    gl!.bindTexture(gl!.TEXTURE_2D, sourceTex); gl!.viewport(0, 0, width, srcH);
+    gl!.activeTexture(gl!.TEXTURE1); gl!.bindTexture(gl!.TEXTURE_2D, xs); gl!.activeTexture(gl!.TEXTURE0);
+    gl!.uniform2f(u.sourceSize, srcW, srcH);
+    gl!.uniform2f(u.outputSize, width, srcH); gl!.uniform1i(u.vertical, 0);
+    gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+    gl!.bindFramebuffer(gl!.FRAMEBUFFER, null); gl!.bindTexture(gl!.TEXTURE_2D, horizontal); gl!.viewport(0, 0, width, height);
+    gl!.activeTexture(gl!.TEXTURE1); gl!.bindTexture(gl!.TEXTURE_2D, ys); gl!.activeTexture(gl!.TEXTURE0);
+    gl!.uniform2f(u.sourceSize, width, srcH);
+    gl!.uniform2f(u.outputSize, width, height); gl!.uniform1i(u.vertical, 1);
+    gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+    if (gl!.isContextLost()) throw Error('Display sampling graphics unavailable');
+    return surface.transferToImageBitmap();
+  } finally {
+    gl!.deleteTexture(horizontal); gl!.deleteTexture(xs); gl!.deleteTexture(ys);
+    if (gl?.isContextLost()) { clearCachedGpuTex(); program = null; uniforms = null; reusableFbo = null; fboVerified = false; }
+  }
+}
+
+async function tiledResize(input: ImageBitmap, width: number, height: number, desktop = false, signal?: AbortSignal, cacheUrl?: string, fullRes = false) {
   // Desktop jobs already reserve at most 48 MP across both lanes. A 21 MP page
   // fits one hardware texture, avoiding fourteen overlapping 2048px uploads.
   const limit = Math.min(desktop ? 8192 : DISPLAY_TILE_LIMIT, gl!.getParameter(gl!.MAX_TEXTURE_SIZE));
@@ -116,6 +182,7 @@ async function tiledResize(input: ImageBitmap, width: number, height: number, de
       const crop = x.first === 0 && y.first === 0 && x.length === input.width && y.length === input.height
         ? input : await createImageBitmap(input, x.first, y.first, x.length, y.length, { premultiplyAlpha: 'premultiply' });
       let source: WebGLTexture | null = null, horizontal: WebGLTexture | null = null, xs: WebGLTexture | null = null, ys: WebGLTexture | null = null;
+      let keepSource = false;
       try {
         signal?.throwIfAborted();
         if (surface.width !== w) surface.width = w;
@@ -142,18 +209,27 @@ async function tiledResize(input: ImageBitmap, width: number, height: number, de
         gl!.uniform2f(u.outputSize, w, h); gl!.uniform1i(u.vertical, 1);
         gl!.drawArrays(gl!.TRIANGLES, 0, 3);
         if (gl!.isContextLost()) throw Error('Display sampling graphics unavailable');
-        if (fits) return surface.transferToImageBitmap();
+        if (fits) {
+          if (desktop && cacheUrl && input.width * input.height <= MAX_CACHED_SRC_PIXELS) {
+            clearCachedGpuTex();
+            cachedGpuTex = { url: cacheUrl, tex: source, width: input.width, height: input.height, fullRes, timer: 0 };
+            touchCachedGpuTex(cachedGpuTex);
+            keepSource = true;
+          }
+          return surface.transferToImageBitmap();
+        }
         const tile = surface.transferToImageBitmap();
         try { context!.drawImage(tile, left, top); } finally { tile.close(); }
       } finally {
         if (crop !== input) crop.close();
-        gl!.deleteTexture(source); gl!.deleteTexture(horizontal); gl!.deleteTexture(xs); gl!.deleteTexture(ys);
+        if (!keepSource) gl!.deleteTexture(source);
+        gl!.deleteTexture(horizontal); gl!.deleteTexture(xs); gl!.deleteTexture(ys);
       }
     }
     return output!.transferToImageBitmap();
   } finally {
     if (output) output.width = output.height = 1;
-    if (gl?.isContextLost()) { program = null; uniforms = null; reusableFbo = null; fboVerified = false; }
+    if (gl?.isContextLost()) { clearCachedGpuTex(); program = null; uniforms = null; reusableFbo = null; fboVerified = false; }
   }
 }
 
@@ -208,16 +284,17 @@ if (gl) { try { pipeline(); } catch { program = null; } }
 // Each lane owns just one request. Late cancels cannot accumulate or poison
 // the next decode, and fetch can abort before allocating the whole blob.
 let active: { id: number; controller: AbortController } | undefined;
-type SamplingRequest = { id: number; bitmap?: ImageBitmap; url?: string; width: number; height: number; desktop?: boolean; originalWidth?: number; originalHeight?: number; hintWidth?: number; hintHeight?: number };
+type SamplingRequest = { id: number; bitmap?: ImageBitmap; url?: string; width: number; height: number; desktop?: boolean; originalWidth?: number; originalHeight?: number; hintWidth?: number; hintHeight?: number; cache?: boolean };
 self.onmessage = async (event: MessageEvent<SamplingRequest | { cancel: number }>) => {
   if ('cancel' in event.data) {
     if (active?.id === event.data.cancel) active.controller.abort();
     return;
   }
-  const { id, url, width, height, desktop, originalWidth, originalHeight, hintWidth, hintHeight } = event.data;
+  const { id, url, width, height, desktop, originalWidth, originalHeight, hintWidth, hintHeight, cache } = event.data;
   const controller = new AbortController(), { signal } = controller;
   active = { id, controller };
   let input = event.data.bitmap;
+  const callerSuppliedBitmap = Boolean(input);
   let sampled: ImageBitmap | undefined;
   try {
     if (originalWidth && (!gl || gl.isContextLost())) throw Error('Use original image');
@@ -227,6 +304,30 @@ self.onmessage = async (event: MessageEvent<SamplingRequest | { cancel: number }
       && srcW >= width * 3 && srcH >= height * 3
       ? Math.min(srcW, width * 2)
       : 0;
+    const canReuseCached = cachedGpuTex && cachedGpuTex.url === url && (
+      cachedGpuTex.fullRes
+        ? (!originalWidth || (cachedGpuTex.width === originalWidth && cachedGpuTex.height === originalHeight))
+        : (width <= cachedGpuTex.width && height <= cachedGpuTex.height)
+    );
+    if (
+      cache !== false && !input && url && desktop && gl && !gl.isContextLost()
+      && canReuseCached
+      && width >= 1 && height >= 1 && width * height <= 4_000_000
+      && !preferDesktopViewportDisplay(originalWidth || hintWidth || cachedGpuTex!.width, originalHeight || hintHeight || cachedGpuTex!.height)
+    ) {
+      touchCachedGpuTex(cachedGpuTex!);
+      try {
+        sampled = runCachedTextureResize(cachedGpuTex!.tex, cachedGpuTex!.width, cachedGpuTex!.height, width, height, signal);
+        signal.throwIfAborted();
+        if (originalWidth && gl.isContextLost()) throw Error('Display context lost');
+        self.postMessage({ id, bitmap: sampled, recreate: gl.isContextLost() === true }, { transfer: [sampled] });
+        sampled = undefined;
+        return;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        clearCachedGpuTex();
+      }
+    }
     if (!input && url) {
       const response = await fetch(url, { signal }); signal.throwIfAborted();
       if (!response.ok) throw Error('Display source unavailable');
@@ -254,7 +355,8 @@ self.onmessage = async (event: MessageEvent<SamplingRequest | { cancel: number }
     }
     if (desktop ? preferDesktopViewportDisplay(originalWidth || hintWidth || input.width, originalHeight || hintHeight || input.height) : preferNativeImageDisplay(input.width, input.height)) throw Error('Use native image display');
     if (gl && !gl.isContextLost()) {
-      try { sampled = await tiledResize(input, width, height, desktop, signal); }
+      const cacheUrl = (cache !== false && desktop && url && !callerSuppliedBitmap) ? url : undefined;
+      try { sampled = await tiledResize(input, width, height, desktop, signal, cacheUrl, !prescaleWidth); }
       catch (error) {
         if (originalWidth || signal.aborted) throw error;
         sampled = softwareResize(input, width, height);

@@ -57,6 +57,63 @@ public final class ReaderQueueChecks {
       }
     } finally {firstBackground.close();secondBackground.close();thirdBackground.close();fourth.interrupt();fourth.join();}
     expanded.setConcurrency(2);require(expanded.concurrency()==2,"Decode capacity did not shrink");
+
+    // Foreground preempts two busy speculative lanes immediately and holds grace window until cleared.
+    ReaderDecodeGate preempt=new ReaderDecodeGate();
+    ReaderDecodeGate.Permit s1=preempt.enter(()->true,()->{});
+    ReaderDecodeGate.Permit s2=preempt.enter(()->true,()->{});
+    try(ReaderDecodeGate.Permit fg=preempt.enter(()->false,()->{})){
+      require(fg!=null,"Foreground did not preempt two speculative lanes");
+    }finally{s1.close();s2.close();}
+    preempt.setForegroundGraceMs(250);
+    AtomicBoolean enteredDuringGrace=new AtomicBoolean();
+    CountDownLatch graceDone=new CountDownLatch(1);
+    Thread graceWaiter=new Thread(()->{
+      try(ReaderDecodeGate.Permit p=preempt.enter(()->true,()->{})){enteredDuringGrace.set(true);graceDone.countDown();}
+      catch(IOException error){throw new RuntimeException(error);}
+    });
+    graceWaiter.start();
+    require(!graceDone.await(40,TimeUnit.MILLISECONDS),"Speculative decode ignored foreground grace window");
+    preempt.clearForegroundGrace();
+    await(graceDone);graceWaiter.join();
+    require(enteredDuringGrace.get(),"Speculative decode did not resume after clearing grace window");
+
+    // AB-BA lock-order stress test: workers call external-lock callbacks while UI thread
+    // acquires the external lock and calls wake/grace methods on ReaderDecodeGate.
+    Object cacheLock=new Object();
+    ReaderDecodeGate lockTest=new ReaderDecodeGate();
+    AtomicBoolean stop=new AtomicBoolean();
+    ReaderDecodeGate.Permit h1=lockTest.enter(()->true,()->{});
+    ReaderDecodeGate.Permit h2=lockTest.enter(()->true,()->{});
+    Thread[] workers=new Thread[4];
+    try {
+      for(int i=0;i<workers.length;i++){
+        workers[i]=new Thread(()->{
+          try(ReaderDecodeGate.Permit p=lockTest.enter(
+              ()->{synchronized(cacheLock){return true;}},
+              ()->{synchronized(cacheLock){if(stop.get())throw new ReaderCancelledException();}})){
+            // Released immediately once permits free and stop flips.
+          }catch(IOException ignored){}
+        });
+        workers[i].start();
+      }
+      for(int i=0;i<2000;i++){
+        synchronized(cacheLock){
+          lockTest.wake();
+          lockTest.setForegroundGraceMs(5);
+          lockTest.clearForegroundGrace();
+        }
+      }
+    } finally {
+      synchronized(cacheLock){stop.set(true);}
+      lockTest.wake();
+      h1.close();h2.close();
+      for(Thread w:workers){
+        w.join(5000);
+        require(!w.isAlive(),"ReaderDecodeGate deadlocked with external lock");
+      }
+    }
+
     System.out.println("reader-queue-priority, cancellation, promotion and idle decode lanes passed");
   }
 }

@@ -52,7 +52,7 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
     const element = host.current, surface = canvas.current;
     if (!enabled || nativeDisplay || !element || !surface || typeof createImageBitmap !== 'function' || typeof Worker === 'undefined') return;
     const reportBytes = notify.current, root = element.closest<HTMLElement>('.reader-stage');
-    let visible = false, observed = false, urgent = true, disposed = false, preserve = false, presented = false, timer = 0, stop: (() => void) & { prioritize?: (value: boolean) => void; setRank?: (rank: number) => void; setAllowOffscreenMotion?: (value: boolean) => void } = () => {}, wait = () => {}, bytesWait = () => {}, key = '', renderedKey = '', failedKey = '', sourceUrl = '', sourceElement: HTMLImageElement | HTMLCanvasElement | null = null;
+    let visible = false, observed = false, urgent = true, disposed = false, preserve = false, presented = false, inFlight = false, queuedResample = false, syncPainted = false, timer = 0, stop: (() => void) & { prioritize?: (value: boolean) => void; setRank?: (rank: number) => void; setAllowOffscreenMotion?: (value: boolean) => void } = () => {}, wait = () => {}, bytesWait = () => {}, key = '', renderedKey = '', failedKey = '', sourceUrl = '', sourceElement: HTMLImageElement | HTMLCanvasElement | null = null;
     let box: { width: number; height: number } | null = null;
     let alignWait = () => {};
     const spread = element.closest<HTMLElement>('.reader-page-spread');
@@ -69,7 +69,7 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
     const present = (status: string) => { presented = status === 'ready' || status === 'original'; const rendered = status === 'ready' ? key : ''; setPresentation(old => old.source === sourceKey && old.status === status && old.rendered === rendered ? old : { source: sourceKey, status, rendered }); };
     // Hide a retired surface in the React commit before releasing its pixels.
     // Clearing it here can expose a blank canvas while its ready class is live.
-    const clear = (status = 'pending') => { clearTimeout(timer); stop(); alignWait(); alignWait = () => {}; key = ''; renderedKey = ''; report(0); present(status); };
+    const clear = (status = 'pending') => { clearTimeout(timer); stop(); inFlight = false; queuedResample = false; syncPainted = false; alignWait(); alignWait = () => {}; key = ''; renderedKey = ''; report(0); present(status); };
     const layoutBox = () => {
       if (element.offsetWidth > 0 && element.offsetHeight > 0) return { width: element.offsetWidth, height: element.offsetHeight };
       const rect = element.getBoundingClientRect();
@@ -87,7 +87,7 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
       if (disposed) return;
       if (!visible) {
         if (!observed) return;
-        if (displaySamplingMoving()) { clearTimeout(timer); stop(); key = ''; wait = afterDisplaySamplingMotion(sample); return; }
+        if (displaySamplingMoving()) { clearTimeout(timer); stop(); inFlight = false; queuedResample = false; key = ''; wait = afterDisplaySamplingMotion(sample); return; }
         clear(); return;
       }
       const source = direct ?? element.querySelector<HTMLImageElement | HTMLCanvasElement>(processed ? '.reader-processed-image' : '.reader-effects-original img,.reader-effects-original canvas');
@@ -100,13 +100,13 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
       if (allowOriginal && (zoomed.current || scale > 1.001)) {
         // Zoom owns a separate source-pixel viewport. Retain the completed fit
         // surface, so restoring its geometry is an atomic switch, not a decode.
-        clearTimeout(timer); stop(); key = ''; present('suspended'); return;
+        clearTimeout(timer); stop(); inFlight = false; queuedResample = false; key = ''; present('suspended'); return;
       }
       // Keep the current pixels throughout zoom restore/settle, including when
       // crossing the original-size cutoff. Prepare one final sample at rest.
       // Incoming pages keep their original pixels until the gesture settles.
       if (!allowOriginal && renderedKey && displaySamplingMoving()) {
-        clearTimeout(timer); stop(); key = ''; wait = afterDisplaySamplingMotion(sample); return;
+        clearTimeout(timer); stop(); inFlight = false; queuedResample = false; key = ''; wait = afterDisplaySamplingMotion(sample); return;
       }
       // Lazy images can stay undecoded until they enter the viewport. Use the
       // already-authorized header dimensions to prepare them in the worker.
@@ -130,62 +130,121 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
       if (!width || !height) return;
       if (!target) {
         if (allowOriginal && direct && (renderedKey || (surface.width > 0 && surface.height > 0))) {
-          clearTimeout(timer); stop(); key = ''; present('suspended'); return;
+          clearTimeout(timer); stop(); inFlight = false; queuedResample = false; key = ''; present('suspended'); return;
         }
         if (renderedKey) transition(); clear('original'); return;
       }
       const nextKey = JSON.stringify([sourceKey, directUrl || sourceUrl, target.width, target.height, window.devicePixelRatio || 1, processed, effects.current]);
       if (failedKey === nextKey) return;
       if (key === nextKey) return;
-      if (renderedKey === nextKey && surface.width === target.width && surface.height === target.height) { key = nextKey; alignDisplayRaster(surface,element); present('ready'); return; }
+      if (renderedKey === nextKey && surface.width === target.width && surface.height === target.height) { queuedResample = false; key = nextKey; alignDisplayRaster(surface,element); present('ready'); return; }
       if (renderedKey && displaySamplingMoving()) {
-        clearTimeout(timer); stop(); key = ''; wait = afterDisplaySamplingMotion(sample); return;
+        clearTimeout(timer); stop(); inFlight = false; queuedResample = false; key = ''; wait = afterDisplaySamplingMotion(sample); return;
       }
-      clearTimeout(timer); stop(); key = nextKey; if (!preserve && !presented && (!surface.width || !surface.height)) present('pending');
-      // Coalesce window/zoom changes. Drag translations never enter this path.
-      timer = window.setTimeout(() => {
-        stop = queueDisplaySampling(source,target.width,target.height,bitmap => {
-          const removeCommit = queueDisplayRasterCommit(() => {
-          if (disposed || !visible || key !== nextKey) { bitmap.close(); return; }
-          if (renderedKey && displaySamplingMoving()) { bitmap.close(); key = ''; wait = afterDisplaySamplingMotion(sample); return; }
-          if (!allowOriginal) transition(); surface.width = target.width; surface.height = target.height;
-          // Own a copy: a transferred WebGL image can disappear when its worker
-          // exits, despite bitmaprenderer and the DOM still reporting ready.
+      if (allowOriginal && presented && !displaySamplingMoving() && (surface.width !== target.width || surface.height !== target.height)
+        && !('url' in source)
+        && (source instanceof HTMLImageElement ? (source.complete && source.naturalWidth > 0) : (source.width > 0 && source.height > 0))) {
+        try {
+          surface.width = target.width;
+          surface.height = target.height;
           const context = surface.getContext('2d');
-          try { if (!context) throw Error('Display surface unavailable'); context.drawImage(bitmap,0,0); }
-          catch { failedKey = nextKey; clear('original'); return; }
-          finally { bitmap.close(); }
-          // Size, pixel copy and the physical-pixel mapping change together;
-          // there must be no frame using a new bitmap with the old mapping.
-          renderedKey = nextKey;
-          if (displaySamplingMoving() && box && box.width > 0 && box.height > 0) {
-            alignDisplayRasterLayout(surface, box.width, box.height, window.devicePixelRatio || 1, Number(spread?.style.scale) || 1);
-            alignWait();
-            alignWait = afterDisplaySamplingMotion(() => {
-              alignWait = () => {};
-              if (!disposed && renderedKey === nextKey && surface.width && surface.height) {
-                alignDisplayRaster(surface, element);
-              }
-            });
-          } else {
-            alignWait(); alignWait = () => {}; alignDisplayRaster(surface,element);
+          if (context) {
+            context.imageSmoothingEnabled = true;
+            context.imageSmoothingQuality = 'high';
+            context.drawImage(source, 0, 0, target.width, target.height);
           }
-          report(target.width*target.height*4); present('ready');
+          alignDisplayRaster(surface, element);
+          report(target.width * target.height * 4);
+          syncPainted = true;
+        } catch {}
+      }
+      if (presented && allowOriginal && inFlight && !displaySamplingMoving()) {
+        queuedResample = true;
+        return;
+      }
+      clearTimeout(timer); stop(); inFlight = false; queuedResample = false; key = nextKey; if (!preserve && !presented && (!surface.width || !surface.height)) present('pending');
+      const delay = !presented || allowOriginal ? 0 : 16;
+      const applyBitmap = (bitmap: ImageBitmap) => {
+        if (disposed || !visible || key !== nextKey) { bitmap.close(); return; }
+        if (renderedKey && displaySamplingMoving()) { bitmap.close(); key = ''; wait = afterDisplaySamplingMotion(sample); return; }
+        if (!allowOriginal) transition(); surface.width = target.width; surface.height = target.height;
+        // Own a copy: a transferred WebGL image can disappear when its worker
+        // exits, despite bitmaprenderer and the DOM still reporting ready.
+        const context = surface.getContext('2d');
+        try { if (!context) throw Error('Display surface unavailable'); context.drawImage(bitmap,0,0); }
+        catch { failedKey = nextKey; clear('original'); return; }
+        finally { bitmap.close(); }
+        // Size, pixel copy and the physical-pixel mapping change together;
+        // there must be no frame using a new bitmap with the old mapping.
+        syncPainted = false;
+        renderedKey = nextKey;
+        if (displaySamplingMoving() && box && box.width > 0 && box.height > 0) {
+          alignDisplayRasterLayout(surface, box.width, box.height, window.devicePixelRatio || 1, Number(spread?.style.scale) || 1);
+          alignWait();
+          alignWait = afterDisplaySamplingMotion(() => {
+            alignWait = () => {};
+            if (!disposed && renderedKey === nextKey && surface.width && surface.height) {
+              alignDisplayRaster(surface, element);
+            }
+          });
+        } else {
+          alignWait(); alignWait = () => {}; alignDisplayRaster(surface,element);
+        }
+        report(target.width*target.height*4); present('ready');
+      };
+      // Coalesce window/zoom changes. Drag translations never enter this path.
+      const dispatch = () => {
+        timer = 0;
+        if (disposed || !visible || key !== nextKey) return;
+        inFlight = true;
+        stop = queueDisplaySampling(source,target.width,target.height,bitmap => {
+          if (queuedResample && syncPainted && allowOriginal && presented && !displaySamplingMoving()) {
+            bitmap.close();
+            inFlight = false;
+            queuedResample = false;
+            sample();
+            return;
+          }
+          if (presented && !displaySamplingMoving() && urgent) {
+            inFlight = false;
+            applyBitmap(bitmap);
+            if (queuedResample && !disposed && visible) {
+              queuedResample = false;
+              sample();
+            }
+            return;
+          }
+          const removeCommit = queueDisplayRasterCommit(() => {
+            inFlight = false;
+            applyBitmap(bitmap);
+            if (queuedResample && !disposed && visible) {
+              queuedResample = false;
+              sample();
+            }
           }, urgent);
           // A stale queued commit must not cost the release target another
           // display frame or hold its bitmap until the next paint.
-          const cancelCommit = () => { if (removeCommit()) bitmap.close(); };
+          const cancelCommit = () => { if (removeCommit()) { inFlight = false; bitmap.close(); } };
           stop = Object.assign(cancelCommit, {
             prioritize(value: boolean) { removeCommit.prioritize?.(value); },
           });
         },urgent,useImage => {
+          inFlight = false;
           if (disposed || key !== nextKey) return;
+          queuedResample = false;
           if (direct && useImage) { setImageBacked(sourceKey); clear(); return; }
           failedKey = nextKey; clear('original');
         },allowOriginal, allowOriginal || originalSize?.parallelDecode ? width * height : 0, serial, allowOffscreenMotionRef.current, priorityRankRef.current, wideParallel, width, height);
-      }, presented ? 40 : 0);
+      };
+      if (delay === 0) dispatch();
+      else timer = window.setTimeout(dispatch, delay);
     };
-    const resize = new ResizeObserver(entries => { const rect = entries[0]?.contentRect; if (rect) box = { width: rect.width, height: rect.height }; sample(); });
+    const resize = new ResizeObserver(entries => {
+      const rect = entries[0]?.contentRect;
+      if (rect) box = { width: rect.width, height: rect.height };
+      if (presented && surface.width && surface.height && !displaySamplingMoving()) alignDisplayRaster(surface, element);
+      sample();
+    });
     layoutChanged.current = () => {
       if (displaySamplingMoving()) {
         box = inlineBox() ?? box;
@@ -215,7 +274,7 @@ export default function useReaderDisplaySampling(host: RefObject<HTMLDivElement>
     priorityChanged.current();
     const onScreen = new IntersectionObserver(entries => { onScreenVisible = entries[0]?.isIntersecting ?? false; priorityChanged.current(); }, { root, threshold: 0 });
     intersection.observe(element); onScreen.observe(element); resize.observe(element); element.addEventListener('load',sample,true); window.addEventListener('resize',sample);
-    return () => { disposed=true;endTransition();priorityChanged.current=()=>{};allowMotionChanged.current=()=>{};rankChanged.current=()=>{};layoutChanged.current=()=>{};zoomChanged.current=()=>{};clearTimeout(timer);wait();bytesWait();alignWait();alignWait=()=>{};stop();intersection.disconnect();onScreen.disconnect();resize.disconnect();sourceChanges.disconnect();unwatchZoom();element.removeEventListener('load',sample,true);window.removeEventListener('resize',sample);surface.width=surface.height=0;reportBytes?.(0); };
+    return () => { disposed=true;endTransition();priorityChanged.current=()=>{};allowMotionChanged.current=()=>{};rankChanged.current=()=>{};layoutChanged.current=()=>{};zoomChanged.current=()=>{};clearTimeout(timer);wait();bytesWait();alignWait();alignWait=()=>{};stop();inFlight=false;queuedResample=false;intersection.disconnect();onScreen.disconnect();resize.disconnect();sourceChanges.disconnect();unwatchZoom();element.removeEventListener('load',sample,true);window.removeEventListener('resize',sample);surface.width=surface.height=0;reportBytes?.(0); };
   },[sourceKey,enabled,processed,host,originalWidth,originalHeight,encodedBytes,nativeDisplay,allowOriginal,directUrl,serial,wideParallel]);
   useLayoutEffect(() => {
     if (presentation.source === sourceKey && presentation.status !== 'ready' && presentation.status !== 'suspended') {

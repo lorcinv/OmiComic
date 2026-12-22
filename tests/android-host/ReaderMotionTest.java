@@ -11,9 +11,11 @@ import org.junit.*;
 import org.junit.runner.RunWith;
 import org.robolectric.*;
 import org.robolectric.annotation.*;
+import java.io.IOException;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.Assert.*;
 
 /** Executes the production surface. Only file I/O is shadowed; detail work is
@@ -2456,5 +2458,331 @@ public class ReaderMotionTest {
     assertEquals((float)afterSlow,(float)get(surface,"panoramaShown"),0.001f);
     List<?> fbSlotsAfter=(List<?>)get(get(surface,"panoramaFallback"),"slots");
     for(Object s:fbSlotsAfter)assertNotNull("fallback must only hold real bitmaps after fling",get(s,"drawBitmap"));
+  }
+  @Test public void foregroundGraceClearsOnDrawAndOffscreenPrefetchSkipsInvalidate()throws Exception{
+    start("base");
+    ReaderDecodeGate gate=(ReaderDecodeGate)get(surface,"bodyDecodes");
+    gate.setForegroundGraceMs(500);
+    AtomicBoolean entered=new AtomicBoolean();
+    CountDownLatch done=new CountDownLatch(1);
+    Thread waiter=new Thread(()->{
+      try(ReaderDecodeGate.Permit p=gate.enter(()->true,()->{})){entered.set(true);done.countDown();}
+      catch(IOException error){throw new RuntimeException(error);}
+    });
+    waiter.start();
+    assertFalse("speculative decode should wait during grace window",done.await(40,TimeUnit.MILLISECONDS));
+    draw();
+    assertTrue("onDraw should clear foreground grace immediately",done.await(1,TimeUnit.SECONDS));
+    waiter.join();
+    assertTrue(entered.get());
+
+    // Calling refreshPixels with an offscreen raster must not invalidate the surface,
+    // while a raster matching current's slot URL (e.g. preview-to-full promotion) must invalidate.
+    Class<?> rasterClass=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$Raster");
+    java.lang.reflect.Constructor<?> ctor=rasterClass.getDeclaredConstructor(String.class,Bitmap.class,int.class,int.class,int.class,int.class);
+    ctor.setAccessible(true);
+    Bitmap bmp=Bitmap.createBitmap(16,16,Bitmap.Config.ARGB_8888);
+    Object offscreen=ctor.newInstance("offscreen-prefetch",bmp,16,16,1,1);
+    Shadows.shadowOf(surface).clearWasInvalidated();
+    invoke(surface,"refreshPixels",new Class[]{rasterClass},offscreen);
+    assertFalse("offscreen prefetch must not invalidate surface",Shadows.shadowOf(surface).wasInvalidated());
+    Object currentMatch=ctor.newInstance("base",bmp,16,16,1,1);
+    Shadows.shadowOf(surface).clearWasInvalidated();
+    invoke(surface,"refreshPixels",new Class[]{rasterClass},currentMatch);
+    assertTrue("current slot promotion must invalidate surface",Shadows.shadowOf(surface).wasInvalidated());
+    bmp.recycle();
+
+    // LocalLibrary.BodyPriority wakes awaiting preview callers promptly when cancelled.
+    Class<?> bpClass=Class.forName("io.github.lorcinv.omicomic.LocalLibrary$BodyPriority");
+    java.lang.reflect.Constructor<?> bpCtor=bpClass.getDeclaredConstructor();
+    bpCtor.setAccessible(true);
+    Object bodyPriority=bpCtor.newInstance();
+    java.io.Closeable hold=(java.io.Closeable)invoke(bodyPriority,"enter",new Class[]{});
+    AtomicBoolean cancelledFlag=new AtomicBoolean();
+    CountDownLatch waitFinished=new CountDownLatch(1);
+    boolean[] waitResult={true};
+    Thread previewThread=new Thread(()->{
+      try{
+        waitResult[0]=(boolean)invoke(bodyPriority,"awaitIdle",new Class[]{java.util.function.BooleanSupplier.class},(java.util.function.BooleanSupplier)cancelledFlag::get);
+        waitFinished.countDown();
+      }catch(Exception error){throw new RuntimeException(error);}
+    });
+    previewThread.start();
+    assertFalse(waitFinished.await(30,TimeUnit.MILLISECONDS));
+    cancelledFlag.set(true);
+    invoke(bodyPriority,"wake",new Class[]{});
+    assertTrue("wake must unblock awaiting previews",waitFinished.await(1,TimeUnit.SECONDS));
+    assertFalse("cancelled preview must return false",waitResult[0]);
+    previewThread.join();
+    hold.close();
+  }
+
+  @Test public void deepZoomUsesWholeOriginalAndFallbackTilesStaySafe()throws Exception{
+    start("base");
+    // 1. At zoom=2f (double-tap, <= 2.05f), tileBudget stays capped at 48 MiB, uses <= 0.25f region apron, and onDraw does not prepareAhead.
+    ((Map<?,?>)get(surface,"plannedDetails")).clear();
+    Map<String,Object> presentations=(Map<String,Object>)get(surface,"tilePresentations");
+    presentations.clear();
+    synchronized(get(surface,"cacheLock")){
+      ((Map<?,?>)get(surface,"tiles")).clear();
+      set(surface,"tileBytes",0L);
+    }
+    set(surface,"budget",160L*1024*1024);
+    JSONArray z2Rect=new JSONArray(new float[]{-200,-300,600,900});
+    JSONObject z2Frame=new JSONObject().put("session",1).put("viewportWidth",width)
+      .put("clip",new JSONArray(new int[]{0,0,width,height})).put("zoom",2).put("panorama",false)
+      .put("slots",new JSONArray().put(new JSONObject().put("url","base").put("rect",z2Rect).put("alpha",1)))
+      .put("expected",new JSONArray().put(z2Rect));
+    submit(z2Frame);
+    assertEquals(48L*1024*1024,(long)invoke(surface,"tileBudget",new Class[]{}));
+    Object z2Plan=((Map<?,?>)get(surface,"plannedDetails")).get("base");
+    assertNotNull(z2Plan);
+    assertFalse("zoom=2f must stay on region tiles",(boolean)get(z2Plan,"wholePage"));
+    Rect z2Area=((List<Rect>)get(z2Plan,"regions")).get(0);
+    assertTrue("zoom=2f must keep 0.25f margin cap instead of 0.50f (top="+z2Area.top+")",z2Area.top>0);
+    completeDetail();
+    long z2PlansBefore=(long)get(surface,"detailPlansCreated");
+    Object z2Slot=((List<?>)get(get(surface,"current"),"slots")).get(0);
+    ((RectF)get(z2Slot,"rect")).offset(-90f,-130f);
+    draw();
+    assertEquals("onDraw at zoom=2f must not trigger speculative prepareAhead",z2PlansBefore,(long)get(surface,"detailPlansCreated"));
+    assertNull("shown.previous must remain null at zoom=2f",get(presentations.get("base"),"previous"));
+
+    // 2. At zoom=3f (> 2.05f), archive image uses a single wholePage original plan and reuses it across pan & zoom-down without new decodes.
+    ((Map<?,?>)get(surface,"plannedDetails")).clear();
+    presentations.clear();
+    JSONObject zpConfig=new JSONObject().put("anchorKey","book").put("enabled",true)
+      .put("safeArea",new JSONArray(new int[]{0,0,width,height}))
+      .put("minDx",-400).put("maxDx",400).put("minDy",-600).put("maxDy",600);
+    submit(frame("base",-width,-(width*4.5f-height)/2,false).put("nativeZoomPan",zpConfig));
+    Object wholePlan=((Map<?,?>)get(surface,"plannedDetails")).get("base");
+    assertNotNull(wholePlan);
+    assertTrue("zoom=3f archive image must use wholePage plan",(boolean)get(wholePlan,"wholePage"));
+    assertEquals(1,(int)get(wholePlan,"sample"));
+    List<Rect> wholeRegions=(List<Rect>)get(wholePlan,"regions");
+    assertEquals(1,wholeRegions.size());
+    assertEquals(new Rect(0,0,1600,2400),wholeRegions.get(0));
+    completeDetail();
+    assertTrue((boolean)get(surface,"lastDrawSharp"));
+    long wholePlansBefore=(long)get(surface,"detailPlansCreated");
+    long wholeReusesBefore=(long)get(surface,"detailPlanReuses");
+    invoke(surface,"refreshMotionTiles",new Class[]{get(surface,"current").getClass(),List.class,float.class,float.class,boolean.class,double.class,float.class},
+        get(surface,"current"),slots(),-180f,-260f,true,0.8,1f);
+    ((RectF)get(((List<?>)get(get(surface,"current"),"slots")).get(0),"rect")).offset(-180f,-260f);
+    draw();
+    assertEquals("wholePage must create zero new plans while panning",wholePlansBefore,(long)get(surface,"detailPlansCreated"));
+    assertTrue("wholePage must be reused while panning",(long)get(surface,"detailPlanReuses")>wholeReusesBefore);
+    assertTrue((boolean)get(surface,"lastDrawSharp"));
+    assertNull("shown.previous must stay null with wholePage",get(presentations.get("base"),"previous"));
+    // Zooming down to 1.5x still reuses the whole original seamlessly.
+    JSONArray z15Rect=new JSONArray(new float[]{-100,-150,500,750});
+    submit(new JSONObject().put("session",1).put("viewportWidth",width)
+      .put("clip",new JSONArray(new int[]{0,0,width,height})).put("zoom",1.5).put("panorama",false)
+      .put("slots",new JSONArray().put(new JSONObject().put("url","base").put("rect",z15Rect).put("alpha",1)))
+      .put("expected",new JSONArray().put(z15Rect)));
+    assertEquals("zooming back down to 1.5x must reuse wholePage",wholePlansBefore,(long)get(surface,"detailPlansCreated"));
+    assertTrue((boolean)get(get(presentations.get("base"),"current"),"wholePage"));
+    // Returning to 1x drops wholePage and releases its memory on trim.
+    JSONArray z1Rect=new JSONArray(new float[]{0,0,400,600});
+    submit(new JSONObject().put("session",1).put("viewportWidth",width)
+      .put("clip",new JSONArray(new int[]{0,0,width,height})).put("zoom",1).put("panorama",false)
+      .put("slots",new JSONArray().put(new JSONObject().put("url","base").put("rect",z1Rect).put("alpha",1)))
+      .put("expected",new JSONArray().put(z1Rect)));
+    draw();
+    assertNull("zoom=1x must clear wholePage presentation",get(presentations.get("base"),"current"));
+    assertNull("zoom=1x must clear planned wholePage",((Map<?,?>)get(surface,"plannedDetails")).get("base"));
+
+    // 3. Multi-stripe split for 4299x6071 (99.6 MiB > 88 MiB single-bitmap cap) stays <= 64 MiB per stripe.
+    set(surface,"deviceBudget",256L*1024*1024);
+    set(surface,"budget",160L*1024*1024);
+    Class<?> rasterType=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$Raster");
+    Constructor<?> rasterCtor=rasterType.getDeclaredConstructor(String.class,Bitmap.class,int.class,int.class,int.class,int.class);
+    rasterCtor.setAccessible(true);
+    Class<?> slotType=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$Slot");
+    Constructor<?> slotCtor=slotType.getDeclaredConstructor();slotCtor.setAccessible(true);
+    Object normalSlot=slotCtor.newInstance();
+    set(normalSlot,"url","normal119");
+    set(normalSlot,"rect",new RectF(-400,-600,800,1200));
+    set(normalSlot,"raster",rasterCtor.newInstance("normal119",Bitmap.createBitmap(400,600,Bitmap.Config.ARGB_8888),4299,6071,4,1));
+    Object multiPlan=invoke(surface,"wholePagePlan",new Class[]{slotType,long.class},normalSlot,160L*1024*1024);
+    assertNotNull(multiPlan);
+    assertTrue((boolean)get(multiPlan,"wholePage"));
+    List<Rect> stripes=(List<Rect>)get(multiPlan,"regions");
+    assertEquals(2,stripes.size());
+    int coveredY=0;
+    for(Rect s:stripes){
+      assertEquals(0,s.left);
+      assertEquals(4299,s.right);
+      assertEquals(coveredY,s.top);
+      assertTrue("stripe must stay <= 64 MiB",(long)s.width()*s.height()*4L<=64L*1024*1024);
+      coveredY=s.bottom;
+    }
+    assertEquals(6071,coveredY);
+    assertTrue((boolean)invoke(surface,"coversDetail",new Class[]{multiPlan.getClass(),slotType,RectF.class},multiPlan,normalSlot,new RectF(0,0,width,height)));
+
+    // 4. Fallback region-tile path (PDF page at zoom=3f): stays on region tiles, brisk drag posts zoomPanTick, ahead schedules, partial tile never promoted.
+    String pdfUrl="fallback.pdf";
+    Bitmap pdfBody=Bitmap.createBitmap(400,600,Bitmap.Config.ARGB_8888);
+    ((Map<String,Object>)get(surface,"cache")).put(pdfUrl,rasterCtor.newInstance(pdfUrl,pdfBody,1600,2400,4,1));
+    ((Map<?,?>)get(surface,"plannedDetails")).clear();
+    presentations.clear();
+    submit(frame(pdfUrl,-width,-(width*4.5f-height)/2,false).put("nativeZoomPan",zpConfig));
+    Object pdfPlan=((Map<?,?>)get(surface,"plannedDetails")).get(pdfUrl);
+    assertNotNull(pdfPlan);
+    assertFalse("PDF must fall back to region tiles",(boolean)get(pdfPlan,"wholePage"));
+    assertTrue("PDF tile must stay <= 24 MiB",(long)get(pdfPlan,"bytes")<=24L*1024*1024);
+    completeDetail();
+    set(surface,"zoomPanBase",get(surface,"current"));
+    set(surface,"zoomPanLastX",200f);
+    set(surface,"zoomPanLastY",300f);
+    set(surface,"zoomPanLastTileCheck",0L);
+    set(surface,"zoomPanTickPosted",false);
+    invoke(surface,"moveZoomPan",new Class[]{float.class,float.class,long.class},175f,300f,SystemClock.uptimeMillis());
+    assertTrue("brisk 25*factor drag should post zoomPanTick",(boolean)get(surface,"zoomPanTickPosted"));
+    long pdfPlansBefore=(long)get(surface,"detailPlansCreated");
+    invoke(surface,"refreshMotionTiles",new Class[]{get(surface,"current").getClass(),List.class,float.class,float.class,boolean.class,double.class,float.class},
+        get(surface,"current"),slots(),-90f,-100f,true,0.8,1f);
+    assertTrue("PDF fallback should schedule directional ahead plan",(long)get(surface,"detailPlansCreated")>pdfPlansBefore);
+    Object pdfShown=presentations.get(pdfUrl);
+    Object pdfSlot=((List<?>)get(get(surface,"current"),"slots")).get(0);
+    Object partialPlan=invoke(surface,"regionPlan",new Class[]{slotType,int.class,Rect.class},pdfSlot,1,new Rect(540,810,900,1200));
+    assertFalse((boolean)invoke(surface,"coversDetail",new Class[]{partialPlan.getClass(),slotType,RectF.class},partialPlan,pdfSlot,new RectF(0,0,width,height)));
+    Map<String,Object> tiles=(Map<String,Object>)get(surface,"tiles");
+    Class<?> tileType=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$Tile");
+    Constructor<?> tileCtor=tileType.getDeclaredConstructor();tileCtor.setAccessible(true);
+    Object partialTile=tileCtor.newInstance();
+    Bitmap partialBmp=Bitmap.createBitmap(360,390,Bitmap.Config.ARGB_8888);
+    set(partialTile,"bitmap",partialBmp);set(partialTile,"source",new Rect(540,810,900,1200));
+    synchronized(get(surface,"cacheLock")){
+      tiles.put(((List<String>)get(partialPlan,"keys")).get(0),partialTile);
+      set(surface,"tileBytes",(Long)get(surface,"tileBytes")+partialBmp.getAllocationByteCount());
+    }
+    set(pdfShown,"current",null);
+    set(pdfShown,"previous",null);
+    draw();
+    assertNull("onDraw must never promote a partial-coverage fallback tile",get(pdfShown,"current"));
+    assertNull("shown.previous must remain null",get(pdfShown,"previous"));
+  }
+  @Test public void zoomOutSmoothlyBlendsDetailTilesBeforeLanding()throws Exception{
+    start("base");
+    Class<?> rasterType=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$Raster");
+    Constructor<?> rasterCtor=rasterType.getDeclaredConstructor(String.class,Bitmap.class,int.class,int.class,int.class,int.class);
+    rasterCtor.setAccessible(true);
+    Bitmap redBase=Bitmap.createBitmap(400,600,Bitmap.Config.ARGB_8888);
+    redBase.eraseColor(Color.RED);
+    Object raster=rasterCtor.newInstance("base",redBase,1600,2400,4,1);
+    ((Map<String,Object>)get(surface,"cache")).put("base",raster);
+    set(surface,"bytes",(long)redBase.getAllocationByteCount());
+
+    Map<String,Object> presentations=(Map<String,Object>)get(surface,"tilePresentations");
+    presentations.clear();
+    ((Map<?,?>)get(surface,"plannedDetails")).clear();
+    synchronized(get(surface,"cacheLock")){
+      ((Map<?,?>)get(surface,"tiles")).clear();
+      set(surface,"tileBytes",0L);
+    }
+
+    // 1. Verify detailBlendAlpha curve matches fitsBody and blends smoothly across (1.0, 1.35] * fitW.
+    Method blend=NativeReaderSurface.class.getDeclaredMethod("detailBlendAlpha",RectF.class,rasterType);
+    blend.setAccessible(true);
+    float fitW=400f*1.005f+2f;
+    float aAtFit=(float)blend.invoke(null,new RectF(0,0,400f,600f),raster);
+    float aAtExactCap=(float)blend.invoke(null,new RectF(0,0,fitW,600f*1.005f+2f),raster);
+    float aLow=(float)blend.invoke(null,new RectF(0,0,fitW*1.08f,600f*1.08f),raster);
+    float aMid=(float)blend.invoke(null,new RectF(0,0,fitW*1.175f,600f*1.175f),raster);
+    float aHigh=(float)blend.invoke(null,new RectF(0,0,fitW*1.28f,600f*1.28f),raster);
+    float aFull=(float)blend.invoke(null,new RectF(0,0,fitW*1.35f,600f*1.35f),raster);
+    float aZoom2=(float)blend.invoke(null,new RectF(0,0,800f,1200f),raster);
+    assertEquals(0f,aAtFit,0.0001f);
+    assertEquals(0f,aAtExactCap,0.0001f);
+    assertTrue("aLow="+aLow,aLow>0f&&aLow<aMid);
+    assertTrue("aMid="+aMid,aMid>0.4f&&aMid<0.6f);
+    assertTrue("aHigh="+aHigh,aHigh>aMid&&aHigh<1f);
+    assertEquals(1f,aFull,0.0001f);
+    assertEquals(1f,aZoom2,0.0001f);
+
+    // 2. Load a blue wholePage detail tile at 3x so composited pixels expose exact tile alpha.
+    submit(frame("base",-width,-(width*4.5f-height)/2,false));
+    Object wholePlan=((Map<?,?>)get(surface,"plannedDetails")).get("base");
+    assertNotNull(wholePlan);
+    assertTrue((boolean)get(wholePlan,"wholePage"));
+    Class<?> tileType=Class.forName("io.github.lorcinv.omicomic.NativeReaderSurface$Tile");
+    Constructor<?> tileCtor=tileType.getDeclaredConstructor();tileCtor.setAccessible(true);
+    synchronized(get(surface,"cacheLock")){
+      String key=((List<String>)get(wholePlan,"keys")).get(0);
+      Object tile=tileCtor.newInstance();
+      Bitmap blueTile=Bitmap.createBitmap(1600,2400,Bitmap.Config.ARGB_8888);
+      blueTile.eraseColor(Color.BLUE);
+      set(tile,"bitmap",blueTile);set(tile,"source",new Rect(0,0,1600,2400));
+      ((Map<String,Object>)get(surface,"tiles")).put(key,tile);
+      set(surface,"tileBytes",(long)blueTile.getAllocationByteCount());
+    }
+    invoke(surface,"commitFrame",new Class[]{});
+    draw();
+    int startCenter=screen.getPixel(width/2,height/2);
+    assertEquals("3x frame must show opaque blue wholePage tile",Color.BLUE,startCenter);
+
+    // 3. Double-tap restore zoomAnim (3x -> 1x): opaque at u=0, blended mid-band, pure base at u=1.
+    JSONArray z1Rect=new JSONArray(new float[]{0,0,400,600});
+    JSONObject restoreFrame=new JSONObject().put("session",1).put("viewportWidth",width)
+      .put("clip",new JSONArray(new int[]{0,0,width,height})).put("zoom",1).put("panorama",false)
+      .put("zoomAnim",new JSONObject().put("id",10).put("duration",260).put("restoring",true))
+      .put("slots",new JSONArray().put(new JSONObject().put("url","base").put("rect",z1Rect).put("alpha",1)))
+      .put("expected",new JSONArray().put(z1Rect));
+    invoke(surface,"applyFrame",new Class[]{JSONObject.class},restoreFrame);
+    Object anim=get(surface,"zoomAnim");
+    assertNotNull("restoring zoomAnim should start",anim);
+    Field startNanosField=anim.getClass().getDeclaredField("startNanos");startNanosField.setAccessible(true);
+    long durationNanos=(long)get(anim,"durationNanos");
+    long now=SystemClock.elapsedRealtimeNanos();
+
+    // At u = 0: full blue detail tile.
+    startNanosField.setLong(anim,now);
+    draw();
+    int p0=screen.getPixel(width/2,height/2);
+    assertTrue("u=0 should be opaque blue, got "+Integer.toHexString(p0),Color.blue(p0)>240&&Color.red(p0)<15);
+
+    // Solve raw where interpolated rect width is ~fitW * 1.175 (474.7 px) and verify blended pixel.
+    android.view.animation.Interpolator easing=(android.view.animation.Interpolator)get(surface,"zoomEasing");
+    float targetU=(1200f-fitW*1.175f)/(1200f-400f);
+    float lo=0f,hi=1f;
+    for(int i=0;i<24;i++){float mid=(lo+hi)/2f;if(easing.getInterpolation(mid)<targetU)lo=mid;else hi=mid;}
+    long elapsedMid=Math.round(((lo+hi)/2f)*durationNanos);
+    startNanosField.setLong(anim,SystemClock.elapsedRealtimeNanos()-elapsedMid);
+    draw();
+    int pMid=screen.getPixel(width/2,height/2);
+    assertTrue("mid-blend should mix red base and blue detail, got "+Integer.toHexString(pMid),
+      Color.red(pMid)>70&&Color.blue(pMid)>70);
+
+    // At u = 1 (final restoring frame before finishZoomAnim): pure red base, matching landed frame.
+    startNanosField.setLong(anim,SystemClock.elapsedRealtimeNanos()-durationNanos);
+    draw();
+    int pEnd=screen.getPixel(width/2,height/2);
+    assertEquals("u=1 restoring frame must match base with zero flash",Color.RED,pEnd);
+    invoke(surface,"finishZoomAnim",new Class[]{});
+    draw();
+    assertEquals("post-finish resting frame must stay identical to u=1",pEnd,screen.getPixel(width/2,height/2));
+    assertNull("zoom=1x must clear wholePage presentation",presentations.get("base")!=null?get(presentations.get("base"),"current"):null);
+
+    // 4. Two-finger pinch-out (3x -> 1.175x -> 1x): blends before clearing at fitsBody.
+    submit(frame("base",-width,-(width*4.5f-height)/2,false));
+    draw();
+    assertEquals(Color.BLUE,screen.getPixel(width/2,height/2));
+    float pinchW=fitW*1.175f,pinchH=600f*(pinchW/400f);
+    float px=(width-pinchW)/2f,py=(height-pinchH)/2f;
+    JSONArray pinchRect=new JSONArray(new float[]{px,py,px+pinchW,py+pinchH});
+    submit(new JSONObject().put("session",1).put("viewportWidth",width)
+      .put("clip",new JSONArray(new int[]{0,0,width,height})).put("zoom",pinchW/400f).put("panorama",false)
+      .put("slots",new JSONArray().put(new JSONObject().put("url","base").put("rect",pinchRect).put("alpha",1)))
+      .put("expected",new JSONArray().put(pinchRect)));
+    int pPinch=screen.getPixel(width/2,height/2);
+    assertTrue("pinch-out mid-band must blend detail into base, got "+Integer.toHexString(pPinch),
+      Color.red(pPinch)>70&&Color.blue(pPinch)>70);
+    submit(new JSONObject().put("session",1).put("viewportWidth",width)
+      .put("clip",new JSONArray(new int[]{0,0,width,height})).put("zoom",1).put("panorama",false)
+      .put("slots",new JSONArray().put(new JSONObject().put("url","base").put("rect",z1Rect).put("alpha",1)))
+      .put("expected",new JSONArray().put(z1Rect)));
+    assertEquals("pinch-out landing at 1x must match pure base",Color.RED,screen.getPixel(width/2,height/2));
+    assertNull("pinch-out at 1x must clear shown.current",get(presentations.get("base"),"current"));
   }
 }

@@ -2,10 +2,10 @@ import { test, expect, type Page } from '@playwright/test';
 import { installMock } from './mock';
 import { expectReaderPixels } from './readerPixels';
 
-async function seedReader(page: Page, mixed = false, stall = false) {
+async function seedReader(page: Page, mixed = false, stall = false, denoise = 0) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.addInitScript(installMock, { count: 40 });
-  await page.addInitScript(({ mixed, stall }) => {
+  await page.addInitScript(({ mixed, stall, denoise }) => {
     const api = (window as any).omicomic;
     const getData = api.getAppData;
     api.getAppData = async () => {
@@ -14,6 +14,14 @@ async function seedReader(page: Page, mixed = false, stall = false) {
       result.data.settings.readerMemoryCacheSizeMb = 256;
       result.data.settings.readerPreloadPages = 3;
       result.data.recentOpened[0].currentPageIndex = 12;
+      if (denoise > 0) {
+        result.data.settings.readerImageAdjustments = {
+          ...result.data.settings.readerImageAdjustments,
+          enabled: true,
+          denoise,
+          sharpen: 0,
+        };
+      }
       return result;
     };
     const images = (mixed ? [[4000, 1000], [600, 5000], [1200, 1800]] : [[1000, 1600]]).map(([width, height]) => {
@@ -36,7 +44,7 @@ async function seedReader(page: Page, mixed = false, stall = false) {
       if (stall && index !== 12 && index !== 20) return new Promise(() => {});
       return Promise.resolve({ ok: true, data: images[index % images.length] });
     };
-  }, { mixed, stall });
+  }, { mixed, stall, denoise });
   await page.goto('/');
   await expect(page.locator('.omi-home__book')).toHaveCount(3);
 }
@@ -305,15 +313,37 @@ for (const flow of ['horizontal', 'vertical', 'rtl']) {
     for (const index of [6, 28]) {
       await clickProgress(page, index, flow === 'rtl');
       await expect(stage).toHaveAttribute('data-panorama-jump-phase', 'departing');
-      const departure = await page.evaluate(() => {
+      const departure = await page.evaluate(({ vertical }) => {
         const animation = (window as any).__jumpAnimations.at(-1) as Animation;
         animation.currentTime = Number(animation.effect?.getTiming().duration) * 0.8;
+        const stageRect = document.querySelector('.reader-stage')!.getBoundingClientRect();
         const ghost = document.querySelector('.reader-panorama-jump-ghost')!;
+        const spread = document.querySelector<HTMLElement>('.reader-page-spread')!;
         const matrix = new DOMMatrix(getComputedStyle(ghost).transform);
-        return { scale: matrix.a, x: matrix.m41, y: matrix.m42 };
-      });
+        const childVisibilities = [...spread.querySelectorAll<HTMLElement>('.reader-effects > *')].map(el => getComputedStyle(el).visibility);
+        const cloneRects = [...ghost.querySelectorAll<HTMLElement>('.reader-page-frame')].map(el => el.getBoundingClientRect());
+        const minStart = Math.min(...cloneRects.map(r => vertical ? r.top : r.left));
+        const maxEnd = Math.max(...cloneRects.map(r => vertical ? r.bottom : r.right));
+        const stageStart = vertical ? stageRect.top : stageRect.left;
+        const stageEnd = vertical ? stageRect.bottom : stageRect.right;
+        return {
+          scale: matrix.a,
+          x: matrix.m41,
+          y: matrix.m42,
+          spreadOpacity: getComputedStyle(spread).opacity,
+          childVisibilities,
+          minStart,
+          maxEnd,
+          stageStart,
+          stageEnd,
+        };
+      }, { vertical: flow === 'vertical' });
       expect(departure.scale).toBeGreaterThan(.95);
       expect(departure.scale).toBeLessThan(.99);
+      expect(departure.spreadOpacity).toBe('0');
+      expect(departure.childVisibilities.every(v => v === 'hidden')).toBe(true);
+      expect(departure.minStart).toBeLessThanOrEqual(departure.stageStart + 4);
+      expect(departure.maxEnd).toBeGreaterThanOrEqual(departure.stageEnd - 4);
       const direction = Math.sign(index - previousIndex) * (flow === 'rtl' ? -1 : 1);
       const viewport = (await stage.boundingBox())!;
       const axisSize = flow === 'vertical' ? viewport.height : viewport.width;
@@ -323,6 +353,29 @@ for (const flow of ['horizontal', 'vertical', 'rtl']) {
         if (animation.playState === 'paused') animation.finish();
       }));
       await expect(stage).toHaveAttribute('data-panorama-jump-phase', 'arriving');
+      const arrivalCheck = await page.evaluate(({ vertical }) => {
+        const ghost = document.querySelector<HTMLElement>('.reader-panorama-jump-ghost');
+        const stageRect = document.querySelector('.reader-stage')!.getBoundingClientRect();
+        const stageStart = vertical ? stageRect.top : stageRect.left;
+        const stageEnd = vertical ? stageRect.bottom : stageRect.right;
+        const spread = document.querySelector<HTMLElement>('.reader-page-spread')!;
+        const rects = [...spread.querySelectorAll<HTMLElement>('.reader-page-frame')]
+          .map(el => {
+            const r = el.getBoundingClientRect();
+            return { index: Number(el.dataset.readerPageIndex), start: vertical ? r.top : r.left, end: vertical ? r.bottom : r.right };
+          })
+          .filter(r => r.end > r.start && r.end > stageStart && r.start < stageEnd)
+          .sort((a, b) => a.start - b.start);
+        const overlaps: Array<{ prev: typeof rects[0]; next: typeof rects[0]; gap: number }> = [];
+        for (let i = 1; i < rects.length; i++) {
+          if (rects[i - 1].end > rects[i].start + 0.5) {
+            overlaps.push({ prev: rects[i - 1], next: rects[i], gap: rects[i].start - rects[i - 1].end });
+          }
+        }
+        return { ghostDisplay: ghost ? getComputedStyle(ghost).display : 'missing', overlaps };
+      }, { vertical: flow === 'vertical' });
+      expect(arrivalCheck.ghostDisplay).toBe('none');
+      expect(arrivalCheck.overlaps).toEqual([]);
       const sample = () => page.evaluate(({ index, vertical }) => {
         const flow = document.querySelector('.reader-page-spread')!;
         const frame = (n: number) => flow.querySelector<HTMLElement>(`[data-reader-page-index="${n}"]`)!;
@@ -399,3 +452,165 @@ test('a slow progress jump retains the old picture and yields to the latest clic
   await expect(page.locator('.reader-panorama-jump-ghost')).toHaveCount(0);
   await expect(page.locator('.reader-stage')).not.toHaveAttribute('data-panorama-jump-phase');
 });
+
+test('entering panorama mode keeps the center page stationary while both sides animate inward', async ({ page }) => {
+  await seedReader(page);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await openReader(page);
+  const stage = page.locator('.reader-stage');
+  await page.evaluate(() => {
+    const original = Element.prototype.animate;
+    (window as any).__entryAnimations = [];
+    Element.prototype.animate = function(keyframes, options) {
+      const animation = original.call(this, keyframes, options);
+      if (this.matches('.reader-page-frame')) {
+        animation.pause();
+        animation.currentTime = 0;
+        (window as any).__entryAnimations.push({
+          index: Number((this as HTMLElement).dataset.readerPageIndex),
+          animation,
+        });
+      }
+      return animation;
+    };
+  });
+  await page.getByRole('button', { name: '开启全景连环画', exact: true }).click();
+  await expect(stage).toHaveAttribute('data-panorama-entry-phase', 'arriving');
+  const entry = await page.evaluate(() => {
+    const center = document.querySelector<HTMLElement>('[data-reader-page-index="12"]')!;
+    const centerRect = center.getBoundingClientRect();
+    const centerX = centerRect.left + centerRect.width / 2;
+    const items = ((window as any).__entryAnimations as Array<{ index: number; animation: Animation }>).map(({ index }) => {
+      const frame = document.querySelector<HTMLElement>(`[data-reader-page-index="${index}"]`)!;
+      const rect = frame.getBoundingClientRect();
+      const matrix = new DOMMatrix(getComputedStyle(frame).transform);
+      return {
+        index,
+        x: matrix.m41,
+        scaleX: matrix.a,
+        scaleY: matrix.d,
+        top: rect.top,
+        height: rect.height,
+        opacity: Number(getComputedStyle(frame).opacity),
+        side: Math.sign(rect.left + rect.width / 2 - centerX),
+      };
+    });
+    return {
+      centerTransform: getComputedStyle(center).transform,
+      centerAnimations: center.getAnimations().length,
+      centerTop: centerRect.top,
+      centerHeight: centerRect.height,
+      items,
+    };
+  });
+  expect(entry.centerTransform).toBe('none');
+  expect(entry.centerAnimations).toBe(0);
+  expect(entry.items.some(item => item.index === 12)).toBe(false);
+  expect(entry.items.every(item => item.scaleX === 1 && item.scaleY === 1)).toBe(true);
+  expect(entry.items.every(item => Math.abs(item.top - entry.centerTop) < 1 && Math.abs(item.height - entry.centerHeight) < 1)).toBe(true);
+  expect(entry.items.some(item => item.side < 0 && item.x < -20 && item.opacity < 1)).toBe(true);
+  expect(entry.items.some(item => item.side > 0 && item.x > 20 && item.opacity < 1)).toBe(true);
+  await page.evaluate(() => {
+    for (const { animation } of (window as any).__entryAnimations as Array<{ animation: Animation }>) {
+      if (animation.playState === 'paused') animation.finish();
+    }
+  });
+  await expect(stage).not.toHaveAttribute('data-panorama-entry-phase');
+  await expect.poll(async () => page.locator('[data-reader-page-index="11"]').evaluate(el => getComputedStyle(el).transform)).toBe('none');
+  await expect.poll(async () => page.locator('[data-reader-page-index="13"]').evaluate(el => getComputedStyle(el).transform)).toBe('none');
+});
+
+test('real-time progress bar jump transitions cleanly without post-departure freeze', async ({ page }) => {
+  await seedReader(page);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await openReader(page);
+  await page.getByRole('button', { name: '开启全景连环画', exact: true }).click();
+  await page.waitForTimeout(350);
+  await page.evaluate(() => {
+    const stage = document.querySelector<HTMLElement>('.reader-stage')!;
+    const timings = { departingAt: 0, departureFinishedAt: 0, arrivingAt: 0, doneAt: 0 };
+    (window as any).__jumpTimings = timings;
+    const original = Element.prototype.animate;
+    Element.prototype.animate = function(keyframes, options) {
+      const animation = original.call(this, keyframes, options);
+      if (this.matches('.reader-panorama-jump-ghost')) {
+        void animation.finished.then(() => { timings.departureFinishedAt = performance.now(); }).catch(() => {});
+      }
+      return animation;
+    };
+    const observer = new MutationObserver(() => {
+      const phase = stage.dataset.panoramaJumpPhase;
+      if (phase === 'departing' && !timings.departingAt) timings.departingAt = performance.now();
+      else if (phase === 'arriving' && !timings.arrivingAt) timings.arrivingAt = performance.now();
+      else if (!phase && timings.arrivingAt && !timings.doneAt) {
+        timings.doneAt = performance.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(stage, { attributes: true, attributeFilter: ['data-panorama-jump-phase'] });
+  });
+  await clickProgress(page, 28);
+  await expect(page.getByRole('textbox', { name: '跳转到页码' })).toHaveValue('29');
+  await expect(page.locator('.reader-stage')).not.toHaveAttribute('data-panorama-jump-phase');
+  await expect(page.locator('.reader-panorama-jump-ghost')).toHaveCount(0);
+  const timings = await page.evaluate(() => (window as any).__jumpTimings as {
+    departingAt: number;
+    departureFinishedAt: number;
+    arrivingAt: number;
+    doneAt: number;
+  });
+  expect(timings.departingAt).toBeGreaterThan(0);
+  expect(timings.arrivingAt).toBeGreaterThan(timings.departingAt);
+  expect(timings.doneAt).toBeGreaterThan(timings.arrivingAt);
+  expect(timings.arrivingAt - timings.departureFinishedAt).toBeLessThan(100);
+});
+
+for (const denoise of [0, 25]) {
+  test(`resizing the desktop window updates the canvas immediately without transition overlays with denoise=${denoise}`, async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await seedReader(page, false, false, denoise);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await openReader(page);
+    const frame = page.locator('[data-reader-page-index="12"] .reader-effects');
+    const canvasSelector = denoise > 0 ? 'canvas.reader-processed-image' : 'canvas.reader-display-raster';
+    if (denoise > 0) {
+      await expect(frame).toHaveClass(/has-processed-image/);
+      await expect(frame.locator(canvasSelector)).toBeVisible();
+    } else {
+      await expect(frame).toHaveClass(/has-display-raster/);
+    }
+    const readCanvas = () => frame.locator(canvasSelector).evaluate((canvas: HTMLCanvasElement) => {
+      const ctx = canvas.getContext('2d')!;
+      const pixel = ctx.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data;
+      return { width: canvas.width, height: canvas.height, alpha: pixel[3] };
+    });
+    const small = await readCanvas();
+    expect(small.alpha).toBe(255);
+    await page.evaluate(() => {
+      (window as any).__transitionSeen = 0;
+      const stage = document.querySelector<HTMLElement>('.reader-stage')!;
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node instanceof HTMLElement && (node.matches('.reader-quality-transition') || node.querySelector('.reader-quality-transition'))) {
+              (window as any).__transitionSeen++;
+            }
+          }
+        }
+      });
+      observer.observe(stage, { childList: true, subtree: true });
+      (window as any).__transitionObserver = observer;
+    });
+    await page.setViewportSize({ width: 1440, height: 1080 });
+    await expect.poll(async () => (await readCanvas()).width, { timeout: 5000 }).toBeGreaterThan(small.width);
+    const large = await readCanvas();
+    expect(large.alpha).toBe(255);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await expect.poll(async () => (await readCanvas()).width, { timeout: 5000 }).toBeLessThan(large.width);
+    const shrunk = await readCanvas();
+    expect(shrunk.alpha).toBe(255);
+    expect(await page.evaluate(() => (window as any).__transitionSeen as number)).toBe(0);
+    await expect(page.locator('.reader-quality-transition')).toHaveCount(0);
+    await page.evaluate(() => (window as any).__transitionObserver?.disconnect());
+  });
+}

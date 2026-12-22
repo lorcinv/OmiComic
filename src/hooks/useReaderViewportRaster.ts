@@ -193,8 +193,16 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
       }
       surface.dataset.processing = 'pending';
       inFlight = { region, mapping: nextMapping, effectKey };
+      const sx = Math.max(0, Math.floor(region.x));
+      const sy = Math.max(0, Math.floor(region.y));
+      const sw = Math.max(1, Math.min(image.naturalWidth - sx, Math.ceil(region.x + region.sourceWidth) - sx));
+      const sh = Math.max(1, Math.min(image.naturalHeight - sy, Math.ceil(region.y + region.sourceHeight) - sy));
+      const useGpuCrop = typeof createImageBitmap === 'function' && sw <= 8192 && sh <= 8192;
       stop = queueImageProcessing(async () => {
         if (!current() || !stillVisible()) throw Error('Cancelled');
+        if (useGpuCrop) {
+          return createImageBitmap(image, sx, sy, sw, sh, { premultiplyAlpha: 'premultiply' });
+        }
         const input = new OffscreenCanvas(region.pixelsWide, region.pixelsHigh);
         const context = input.getContext('2d');
         if (!context) throw Error('No viewport processing surface');
@@ -203,7 +211,17 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
         input.width = input.height = 1;
         return bitmap;
       }, denoise, sharpen, result => {
-        if (!current()) return;
+        if (!current()) { result.bitmap?.close(); return; }
+        if (result.bitmap) {
+          const bitmap = result.bitmap;
+          const removeCommit = queueDisplayRasterCommit(() => { pendingCommit = null; commit(bitmap); });
+          pendingCommit = () => {
+            if (!removeCommit()) return false;
+            bitmap.close();
+            return true;
+          };
+          return;
+        }
         if (!result.blob) { surface.dataset.processing = 'error'; return; }
         void createImageBitmap(result.blob).then(bitmap => {
           if (!current()) { bitmap.close(); return; }
@@ -214,7 +232,18 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
             return true;
           };
         }).catch(() => { if (current()) surface.dataset.processing = 'error'; });
-      });
+      }, useGpuCrop
+        ? {
+          urgent: true,
+          rank: 0,
+          targetWidth: region.pixelsWide,
+          targetHeight: region.pixelsHigh,
+          cropX: region.x - sx,
+          cropY: region.y - sy,
+          cropWidth: region.sourceWidth,
+          cropHeight: region.sourceHeight,
+        }
+        : { urgent: true, rank: 0 });
     };
     const schedule = () => { if (!disposed && intersecting && !hidden() && !frame) frame = requestAnimationFrame(() => draw()); };
     const invalidate = () => { cancelProcessing(); cachedOrigin = null; regionKey = ''; };

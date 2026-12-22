@@ -19,12 +19,12 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-The latest version is **1.2.24** for Windows and macOS, and **1.2.25** for Android.
+The latest version is **1.2.26** for Windows and Android, and **1.2.24** for macOS.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Setup-1.2.24-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Portable-1.2.24-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.25 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.25/OmiComic-1.2.25-android.apk) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-Setup-1.2.26-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-Portable-1.2.26-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.26 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-android.apk) |
 | macOS · Apple Silicon (M-series, arm64) | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-arm64.zip) |
 | macOS · Intel (x64) | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-x64.zip) |
 
@@ -33,7 +33,7 @@ The latest version is **1.2.24** for Windows and macOS, and **1.2.25** for Andro
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.25**　Fixes default folder cover ordering on Android: stops unsorted background catalog scans from polluting the shared directory cache, aligns subfolder-over-book cover priority with desktop (direct images → subfolders → archives/PDF/EPUB/MOBI), and bumps the folder cover cache version so stale covers refresh automatically on update. Windows and macOS remain on 1.2.24. [Release notes](docs/releases/v1.2.25.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.26**　Windows brings a rewritten GPU halo-free screentone denoiser with a recalibrated slider curve, instant crisp window resizing, smooth equal-height panorama entry, and cleaner progress-bar jumps without overlap or blank gaps. Android enables high refresh rates automatically (requesting high frame rate during gestures on Android 15+), cancels stale decodes and previews immediately on seek, adds single-pass scaled JPEG decoding, and switches to whole-page high-res rendering at deep zoom. macOS remains on 1.2.24. [Release notes](docs/releases/v1.2.26.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

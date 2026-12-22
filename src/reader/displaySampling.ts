@@ -1,8 +1,8 @@
 type DisplayPageSource = { url: string; width: number; height: number };
 type Source = HTMLImageElement | HTMLCanvasElement | DisplayPageSource;
 type Task = { id: number; source: Source; url: string; width: number; height: number; desktop: boolean; urgent: boolean; priorityRank: number; allowOffscreenMotion: boolean; wideParallel: boolean; hintWidth: number; hintHeight: number; cancelled: boolean; parallelPixels: number; discard?: () => void; shortenDeadline?: () => void; finish: (bitmap: ImageBitmap) => void; failed?: (useImage?: boolean) => void };
-type Lane = { worker: Worker | null; task: Task | null; timer: number; cooldown: number };
-const lanes: Lane[] = Array.from({ length: 4 }, () => ({ worker: null, task: null, timer: 0, cooldown: 0 }));
+type Lane = { worker: Worker | null; task: Task | null; timer: number; cooldown: number; lastUrl: string };
+const lanes: Lane[] = Array.from({ length: 4 }, () => ({ worker: null, task: null, timer: 0, cooldown: 0, lastUrl: '' }));
 let sequence = 0;
 const queue: Task[] = [];
 // Count original pixel buffers, independently of the reader's cache.
@@ -11,7 +11,7 @@ const PANORAMA_PARALLEL_SOURCE_PIXELS = 72_000_000;
 const PANORAMA_FOUR_LANE_PIXELS = 96_000_000;
 const MAX_PANORAMA_LANES = 3;
 const MAX_DESKTOP_PANORAMA_LANES = 4;
-const WORKER_IDLE_MS = 15_000;
+const WORKER_IDLE_MS = 20_000;
 function compareTasks(a: Task, b: Task) {
   if (a.urgent !== b.urgent) return a.urgent ? -1 : 1;
   return (a.priorityRank - b.priorityRank) || (a.id - b.id);
@@ -29,8 +29,8 @@ export function warmDisplaySampling() {
     let worker: Worker;
     try { worker = lane.worker = new Worker(new URL('./displaySampling.worker.ts', import.meta.url), { type: 'module' }); }
     catch { return; } // The actual page request can still fall back to its image.
-    worker.onerror = () => { if (lane.worker === worker && !lane.task) { worker.terminate(); lane.worker = null; clearTimeout(lane.timer); lane.timer = 0; } };
-    lane.timer = window.setTimeout(() => { if (!lane.task) { lane.worker?.terminate(); lane.worker = null; lane.timer = 0; } }, WORKER_IDLE_MS);
+    worker.onerror = () => { if (lane.worker === worker && !lane.task) { worker.terminate(); lane.worker = null; lane.lastUrl = ''; clearTimeout(lane.timer); lane.timer = 0; } };
+    lane.timer = window.setTimeout(() => { if (!lane.task) { lane.worker?.terminate(); lane.worker = null; lane.lastUrl = ''; lane.timer = 0; } }, WORKER_IDLE_MS);
   }
 }
 const commits: Array<{ run: () => void; urgent: boolean }> = [];
@@ -120,34 +120,41 @@ export function displaySamplingSize(width: number, height: number, shownWidth: n
 }
 
 function next() {
-  for (const lane of lanes) {
-    if (lane.task || lane.cooldown) continue;
-    const moving = displaySamplingMoving();
-    let activeCount = 0;
-    let activePixels = 0;
-    let hasSerial = false;
-    let minMaxLanes = MAX_DESKTOP_PANORAMA_LANES;
-    for (const other of lanes) {
-      if (!other.task) continue;
-      activeCount++;
-      if (!other.task.parallelPixels) hasSerial = true;
-      else activePixels += other.task.parallelPixels;
-      minMaxLanes = Math.min(minMaxLanes, maxDesktopLanes(other.task));
-    }
-    const index = queue.findIndex(task => {
-      if (moving && !(Boolean(task.url) && (task.urgent || task.allowOffscreenMotion || !('url' in task.source)))) return false;
-      if (activeCount === 0) return true;
-      if (hasSerial || !task.parallelPixels) return false;
-      const maxLanes = Math.min(minMaxLanes, maxDesktopLanes(task));
-      const maxPixels = maxLanes >= 4 ? PANORAMA_FOUR_LANE_PIXELS : maxLanes === 3 ? PANORAMA_PARALLEL_SOURCE_PIXELS : PARALLEL_SOURCE_PIXELS;
-      return activeCount < maxLanes && activePixels + task.parallelPixels <= maxPixels;
-    });
-    const task = queue[index];
-    if (task) {
-      queue.splice(index, 1);
-      start(lane, task);
-    } else if (lane.worker && !lane.timer) {
-      lane.timer = window.setTimeout(() => { lane.worker?.terminate(); lane.worker = null; lane.timer = 0; }, WORKER_IDLE_MS);
+  let dispatched = true;
+  while (dispatched) {
+    dispatched = false;
+    for (const lane of lanes) {
+      if (lane.task || lane.cooldown) continue;
+      const moving = displaySamplingMoving();
+      let activeCount = 0;
+      let activePixels = 0;
+      let hasSerial = false;
+      let minMaxLanes = MAX_DESKTOP_PANORAMA_LANES;
+      for (const other of lanes) {
+        if (!other.task) continue;
+        activeCount++;
+        if (!other.task.parallelPixels) hasSerial = true;
+        else activePixels += other.task.parallelPixels;
+        minMaxLanes = Math.min(minMaxLanes, maxDesktopLanes(other.task));
+      }
+      const index = queue.findIndex(task => {
+        if (moving && !(Boolean(task.url) && (task.urgent || task.allowOffscreenMotion || !('url' in task.source)))) return false;
+        if (activeCount === 0) return true;
+        if (hasSerial || !task.parallelPixels) return false;
+        const maxLanes = Math.min(minMaxLanes, maxDesktopLanes(task));
+        const maxPixels = maxLanes >= 4 ? PANORAMA_FOUR_LANE_PIXELS : maxLanes === 3 ? PANORAMA_PARALLEL_SOURCE_PIXELS : PARALLEL_SOURCE_PIXELS;
+        return activeCount < maxLanes && activePixels + task.parallelPixels <= maxPixels;
+      });
+      const task = queue[index];
+      if (task) {
+        const target = (task.url && lanes.find(other => !other.task && !other.cooldown && other.worker && other.lastUrl === task.url)) || lane;
+        queue.splice(index, 1);
+        start(target, task);
+        dispatched = true;
+        break;
+      } else if (lane.worker && !lane.timer) {
+        lane.timer = window.setTimeout(() => { lane.worker?.terminate(); lane.worker = null; lane.lastUrl = ''; lane.timer = 0; }, WORKER_IDLE_MS);
+      }
     }
   }
 }
@@ -157,7 +164,8 @@ function start(lane: Lane, task: Task) {
   lane.task = task;
   let worker: Worker;
   try { worker = lane.worker ??= new Worker(new URL('./displaySampling.worker.ts', import.meta.url), { type: 'module' }); }
-  catch { lane.task = null; task.failed?.(); next(); return; }
+  catch { lane.lastUrl = ''; lane.task = null; task.failed?.(); next(); return; }
+  lane.lastUrl = task.url || '';
   const done = () => {
     if (lane.task !== task) return;
     clearTimeout(lane.timer); lane.timer = 0; lane.task = null; task.shortenDeadline = undefined;
@@ -171,7 +179,7 @@ function start(lane: Lane, task: Task) {
   };
   const fail = () => {
     if (lane.task !== task) return;
-    worker.terminate(); lane.worker = null;
+    worker.terminate(); lane.worker = null; lane.lastUrl = '';
     try { if (!task.cancelled) task.failed?.(); } finally { done(); }
   };
   worker.onmessage = (event: MessageEvent<{ id: number; bitmap?: ImageBitmap; recreate?: boolean; useImage?: boolean }>) => {
@@ -188,7 +196,7 @@ function start(lane: Lane, task: Task) {
         }
       } else task.failed?.(event.data.useImage);
     } finally {
-      if (event.data.recreate) { worker.terminate(); lane.worker = null; }
+      if (event.data.recreate) { worker.terminate(); lane.worker = null; lane.lastUrl = ''; }
       done();
     }
   };
@@ -210,7 +218,8 @@ function start(lane: Lane, task: Task) {
     if (!task.desktop || !task.url.startsWith('omicomic-image://page/')) { fail(); return; }
     try {
       worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop: true,
-        originalWidth: source.width, originalHeight: source.height });
+        originalWidth: source.width, originalHeight: source.height,
+        ...(task.desktop && !task.urgent ? { cache: false } : {}) });
     } catch { fail(); }
     return;
   }
@@ -220,13 +229,13 @@ function start(lane: Lane, task: Task) {
     const prescaleHint = task.desktop && hw >= task.width * 3 && hh >= task.height * 3
       ? { hintWidth: hw, hintHeight: hh }
       : undefined;
-    worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop: task.desktop, ...prescaleHint });
+    worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop: task.desktop, ...prescaleHint, ...(task.desktop && !task.urgent ? { cache: false } : {}) });
     return;
   }
   void (async () => {
     if (task.source instanceof HTMLImageElement) await task.source.decode();
     if (task.cancelled || lane.task !== task) { done(); return; }
-    if (task.url && displaySamplingMoving()) { worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop:task.desktop }); return; }
+    if (task.url && displaySamplingMoving()) { worker.postMessage({ id: task.id, url: task.url, width: task.width, height: task.height, desktop:task.desktop, ...(task.desktop && !task.urgent ? { cache: false } : {}) }); return; }
     // ImageBitmap can share the already-decoded source; no full-size Canvas or
     // PNG/data-URL encoding is introduced for large pages.
     const bitmap = await createImageBitmap(source,{premultiplyAlpha:'premultiply'});

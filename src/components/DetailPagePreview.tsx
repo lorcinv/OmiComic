@@ -2,7 +2,7 @@ import { queuePagePreview, readDesktopPreview } from '../reader/pagePreviewQueue
 import { t, tr } from '../i18n';
 import { useEffect, useRef, useState } from "react";
 import { isAndroid, singleTapNavigation } from "../platform";
-import { requestMobilePagePreview, type MobilePagePreviewRequest } from "../reader/mobilePagePreviews";
+import { getCachedMobilePagePreview, requestMobilePagePreview, type MobilePagePreviewRequest } from "../reader/mobilePagePreviews";
 import type { 阅读页面项 } from "../types";
 import type { DocumentSource } from '../reader/documentSource';
 type 缩略图状态 = { status: "idle" | "loading" | "loaded" | "error"; url: string | null };
@@ -17,10 +17,11 @@ interface 资源详情缩略图Props {
   eager?: boolean;
   nativeImage?: string | null;
   fallbackPreviewUrl?: string | null;
+  deferColdLoad?: boolean;
   documentSource?: DocumentSource;
 }
 
-export default function 资源详情缩略图({ page, selected, selectable = true, onSelect, onOpen, previewPriority, eager = false, nativeImage, fallbackPreviewUrl, documentSource }: 资源详情缩略图Props) {
+export default function 资源详情缩略图({ page, selected, selectable = true, onSelect, onOpen, previewPriority, eager = false, nativeImage, fallbackPreviewUrl, deferColdLoad = false, documentSource }: 资源详情缩略图Props) {
   const 容器 = useRef<HTMLButtonElement>(null);
   const [状态, 设置状态] = useState<缩略图状态>({ status: "idle", url: null });
   const 手机请求 = useRef<MobilePagePreviewRequest>();
@@ -44,6 +45,13 @@ export default function 资源详情缩略图({ page, selected, selectable = tru
       设置状态({ status: "loading", url: null });
       const documentPage = documentSource && (page.type === 'pdf-page' || page.type === 'epub-chapter');
       if (手机模式 && !documentPage) {
+        const cached = getCachedMobilePagePreview(page);
+        if (cached) {
+          已完成 = true;
+          设置状态({ status: "loaded", url: cached });
+          return;
+        }
+        if (deferColdLoad) return;
         const 请求 = requestMobilePagePreview(page, 优先级.current);
         手机请求.current = 请求;
         取消排队 = () => { 请求.cancel(); if (手机请求.current === 请求) 手机请求.current = undefined; };
@@ -70,6 +78,11 @@ export default function 资源详情缩略图({ page, selected, selectable = tru
     }
 
     if (eager || typeof IntersectionObserver !== "function") {
+      if (手机模式 && deferColdLoad && !(documentSource && (page.type === 'pdf-page' || page.type === 'epub-chapter'))) {
+        const cached = getCachedMobilePagePreview(page);
+        if (cached) { 已完成 = true; 设置状态({ status: "loaded", url: cached }); }
+        return;
+      }
       加载();
       return () => {
         已取消 = true;
@@ -93,7 +106,7 @@ export default function 资源详情缩略图({ page, selected, selectable = tru
       取消排队?.();
       观察器.disconnect();
     };
-  }, [page.archiveInnerPath, page.sourcePath, page.type, page.virtualPath, 手机模式 ? page.modifiedAt : undefined, 手机模式 ? page.pageId : undefined, documentSource ? page.index : undefined, documentSource, eager]);
+  }, [page.archiveInnerPath, page.sourcePath, page.type, page.virtualPath, 手机模式 ? page.modifiedAt : undefined, 手机模式 ? page.pageId : undefined, documentSource ? page.index : undefined, documentSource, eager, deferColdLoad]);
 
   const 展示图 = 状态.status === "loaded" && 状态.url ? 状态.url : (fallbackPreviewUrl || null);
   return (

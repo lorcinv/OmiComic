@@ -5905,13 +5905,27 @@ button:focus-visible { outline: 2px solid var(--控件边框); outline-offset: 2
   position: absolute;
   z-index: 4;
   inset: 0;
-  overflow: hidden;
-  contain: layout paint style;
+  overflow: visible;
+  contain: style;
   pointer-events: none;
   transition: none !important;
   user-select: none;
   transform-origin: center;
   will-change: transform, opacity;
+}
+
+.reader-stage[data-panorama-jump-phase="departing"] .reader-page-spread {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.reader-stage[data-panorama-jump-phase="departing"] .reader-page-spread .reader-effects > * {
+  visibility: hidden !important;
+}
+
+.reader-stage[data-panorama-jump-phase="arriving"] .reader-panorama-jump-ghost {
+  display: none;
 }
 
 .reader-image.zoom-fit-height {

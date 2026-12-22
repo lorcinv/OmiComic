@@ -228,18 +228,26 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
       observed=next;
     };
     const observer=new MutationObserver(records=>{
-      if(element?.classList.contains('is-panorama')&&records.every(record=>
-        record.type==='attributes'&&record.attributeName==='style'&&record.target instanceof Element
-        &&Boolean(record.target.closest('.reader-progress-track,.reader-progress-fill,.reader-footer-status,.reader-page-counter'))
-        &&!record.target.matches('.reader-footer,.reader-toolbar')
-      ))return;
+      if(records.every(record=>{
+        const target=record.target instanceof Element?record.target:record.target.parentElement;
+        if(!target)return false;
+        if(record.type==='attributes'&&record.attributeName==='style'
+          &&Boolean(target.closest('.reader-progress-rail,.reader-progress-track,.reader-progress-fill,.reader-progress-thumb,.reader-footer-status,.reader-page-counter'))
+          &&!target.matches('.reader-footer,.reader-toolbar'))return true;
+        if((record.type==='characterData'||record.type==='childList')
+          &&Boolean(target.closest('.mobile-reader-current,.reader-page-counter,.reader-progress-label')))return true;
+        return false;
+      }))return;
       mark();
       const changed=records.some(record=>{
         if(record.type==='attributes')return record.attributeName==='data-native-image';
         if(record.type!=='childList'||!element?.contains(record.target))return false;
         return [...record.addedNodes,...record.removedNodes].some(node=>node instanceof Element&&(node.matches(resizeSelector)||!!node.querySelector(resizeSelector)));
       });
-      if(changed)observeLayout();
+      if(changed){
+        observeLayout();
+        if(!element?.classList.contains('is-panorama'))sendFrame();
+      }
     });
     if(scene)observer.observe(scene,{attributes:true,childList:true,subtree:true,attributeFilter:['style','class','hidden','aria-hidden','width','height','data-native-image','data-native-preview','data-native-work-key','data-reader-page-crop','data-reader-zoom','data-reader-zoom-anim','data-reader-rotation','data-reader-restoring','data-reader-scrubbing','data-reader-scrub-target','data-reader-entry-pending','data-viewport-ready','data-panorama-jump-phase','data-panorama-entry-phase','data-panorama-jump-direction','data-panorama-transition-role','data-swipe-active','data-mobile-swiping']});
     const overlays=new MutationObserver(records=>{
@@ -253,7 +261,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
     // CSS layout uses fractions of a physical pixel. Replaying alternating
     // fractions in a separate Canvas made fine line art shimmer while idle.
     const rectangle=(r:DOMRect)=>[r.left,r.top,r.right,r.bottom].map(n=>Math.round(n*(window.devicePixelRatio||1))/(window.devicePixelRatio||1));
-    const paint=()=>{
+    const sendFrame=()=>{
       if(element&&(dirty||settleFrames>0||element.hasAttribute('data-panorama-jump-phase')||element.hasAttribute('data-panorama-entry-phase'))){
         dirty=false;
         if(settleFrames>0)settleFrames--;
@@ -451,7 +459,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         // Unprepared figures have no native URL yet. Their visible geometry
         // still belongs to this frame; omitting it used to commit a blank edge.
         element.querySelectorAll<HTMLElement>('.reader-page-loading').forEach(node=>{
-          const page=node.closest<HTMLElement>('.reader-page-frame');if(!page)return;
+          const page=node.closest<HTMLElement>('.reader-page-frame');if(!page||page.closest('.reader-panorama-jump-ghost'))return;
           const r=rectFor(page),vr=rotated?rotatedRectBounds(r,pivot,rotation):r;
           if(r.width<=0||r.height<=0||styleFor(page).visibility==='hidden')return;
           const bounds=nativeRasterRectangle(r,window.devicePixelRatio||1);
@@ -509,6 +517,9 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         const message={session,pendingSlots,nativePanorama,panoramaSyncAck:nativePanorama?.syncAck,nativeZoomPan,zoomPanSyncAck:nativeZoomPan?.syncAck,zoomAnim,commitAck:config?.commitAck??0,retainedFor:config?.retainedFor,pageKey:config?.pageKey,nativeSwipe,viewportWidth:window.innerWidth,clip:rectangle(clip),rotation,rotationPivot:[roundCssPx(pivot.x),roundCssPx(pivot.y)],slots,expected,visible:[...visible],previews,nativeExpected:expected.length>0,loading:expected.length>slots.length,panorama:element.classList.contains('is-panorama'),panoramaVertical:verticalStrip,scrubbing:element.hasAttribute('data-reader-scrubbing'),zoom,restoring:element.hasAttribute('data-reader-restoring')};
         const key=JSON.stringify(message);if(key!==last){last=key;if(zoomAnimToken&&zoomAnim)lastZoomAnimToken=zoomAnimToken;androidNotify('readerFrame',{...message,sequence:++geometrySequence});}
       }
+    };
+    const paint=()=>{
+      sendFrame();
       frame=requestAnimationFrame(paint);
     };
     paint();

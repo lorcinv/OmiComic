@@ -108,13 +108,21 @@ function page(options:{zoom?:boolean;animated?:boolean;external?:boolean;sharpen
     <img src={url+'jpeg'} alt="original"/>
   </ReaderImageEffects></div>;
 }
-it.each([{zoom:true},{sharpen:1},{denoise:1},{animated:true},{external:true}])('mounts the original on demand for %o',async options=>{
+it.each([{zoom:true},{animated:true},{external:true}])('mounts the original on demand for %o',async options=>{
   const view=render(page());
   await waitFor(()=>expect(requests).toHaveLength(1));
   expect(view.queryByAltText('original')).toBeNull();
   act(()=>requests[0].reply());await frame();
   view.rerender(page(options));
   expect(view.getByAltText('original').getAttribute('src')).toBe(url+'jpeg');
+});
+it.each([{sharpen:1},{denoise:1}])('keeps the original unmounted when %o uses off-thread processing',async options=>{
+  const view=render(page());
+  await waitFor(()=>expect(requests).toHaveLength(1));
+  expect(view.queryByAltText('original')).toBeNull();
+  act(()=>requests[0].reply());await frame();
+  view.rerender(page(options));
+  expect(view.queryByAltText('original')).toBeNull();
 });
 it('falls back to a real image when the worker cannot sample the header-sized page',async()=>{
   const {ready}=await open();

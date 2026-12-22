@@ -19,12 +19,12 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・macOS が **1.2.24**、Android が **1.2.25** です。
+最新版は Windows・Android が **1.2.26**、macOS が **1.2.24** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Setup-1.2.24-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-Portable-1.2.24-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.25 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.25/OmiComic-1.2.25-android.apk) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-Setup-1.2.26-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-Portable-1.2.26-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.26 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-android.apk) |
 | macOS · Apple Silicon（M シリーズ、arm64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-arm64.zip) |
 | macOS · Intel（x64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-x64.zip) |
 
@@ -33,7 +33,7 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.25 の主な更新**　Android 版でフォルダーの既定表紙が先頭順に選ばれない問題を修正しました。バックグラウンドのインデックス走査で未ソートのままディレクトリキャッシュが汚れる不具合を直し、サブフォルダーと単行本ファイルが混在する際の優先順位をデスクトップ版（画像 → サブフォルダー → 書庫・PDF・EPUB・MOBI）に揃え、古いキャッシュも更新時に自動で作り直します。Windows・macOS は 1.2.24 のままです。 [更新内容](docs/releases/v1.2.25.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.26 の主な更新**　Windows 版は GPU 加速のハローレス網点ノイズ除去とスライダー曲線の再調整、ウィンドウリサイズ時の即時クリア表示、パノラマ開始時の等高スライドアニメと進捗バージャンプの重なり・空白解消を実施しました。Android 版は高リフレッシュレート自動有効化（Android 15+ では操作中に高フレームレートを動的リクエスト）、ページ移動時の古いデコード／プレビューの即時キャンセル、JPEG 単パス縮小デコード、高倍率時のページ全体高精細描画に対応しました。macOS は 1.2.24 のままです。 [更新内容](docs/releases/v1.2.26.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

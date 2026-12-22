@@ -1,32 +1,359 @@
-interface Work { id: number; cancelled: boolean; prepare: () => Promise<ImageBitmap>; denoise: number; sharpen: number; finish: (result: { blob?: Blob; error?: string }) => void }
-let worker: Worker | null = null, active: Work | null = null, sequence = 0, timer = 0;
+import { isAndroid } from '../platform';
+
+export interface ImageProcessingResult {
+  bitmap?: ImageBitmap;
+  blob?: Blob;
+  error?: string;
+}
+
+export interface ImageProcessingOptions {
+  urgent?: boolean;
+  rank?: number;
+  url?: string;
+  targetWidth?: number;
+  targetHeight?: number;
+  cropX?: number;
+  cropY?: number;
+  cropWidth?: number;
+  cropHeight?: number;
+  cacheKey?: string;
+}
+
+export type ImageProcessingHandle = (() => void) & {
+  prioritize?: (urgent: boolean, rank?: number) => void;
+};
+
+interface Work {
+  id: number;
+  cancelled: boolean;
+  prepare: (() => Promise<ImageBitmap>) | null;
+  url?: string;
+  targetWidth?: number;
+  targetHeight?: number;
+  cropX?: number;
+  cropY?: number;
+  cropWidth?: number;
+  cropHeight?: number;
+  cacheKey?: string;
+  denoise: number;
+  sharpen: number;
+  urgent: boolean;
+  rank: number;
+  finish: (result: ImageProcessingResult) => void;
+}
+
+interface Lane {
+  worker: Worker | null;
+  task: Work | null;
+  idleTimer: number;
+  deadlineTimer: number;
+  lastUrl: string;
+  cachedKey: string;
+}
+
+const WORKER_IDLE_MS = 20_000;
+const WORKER_DEADLINE_MS = 30_000;
+
+function desiredLaneCount(): number {
+  if (isAndroid()) return 1;
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+  return Math.min(4, Math.max(2, Math.floor(cores / 2)));
+}
+
+let lanes: Lane[] = [];
 const waiting: Work[] = [];
-function next() {
-  if (active) return;
-  const task = waiting.shift();
-  if (!task) { window.clearTimeout(timer); timer = window.setTimeout(() => { worker?.terminate(); worker = null; }, 2000); return; }
-  if (task.cancelled) { next(); return; }
-  active = task; window.clearTimeout(timer);
-  const finish = (result: { blob?: Blob; error?: string }) => {
-    if (active !== task) return;
-    window.clearTimeout(timer); active = null;
-    if (!task.cancelled) task.finish(result);
+let sequence = 0;
+
+function ensureLanes(): Lane[] {
+  const count = desiredLaneCount();
+  while (lanes.length < count) {
+    lanes.push({ worker: null, task: null, idleTimer: 0, deadlineTimer: 0, lastUrl: '', cachedKey: '' });
+  }
+  return lanes;
+}
+
+function compareWork(a: Work, b: Work): number {
+  if (a.urgent !== b.urgent) return a.urgent ? -1 : 1;
+  return (a.rank - b.rank) || (a.id - b.id);
+}
+
+function sortWaiting(): void {
+  waiting.sort(compareWork);
+}
+
+function scheduleIdleShutdown(lane: Lane): void {
+  window.clearTimeout(lane.idleTimer);
+  lane.idleTimer = window.setTimeout(() => {
+    if (!lane.task && lane.worker) {
+      lane.worker.terminate();
+      lane.worker = null;
+      lane.lastUrl = '';
+      lane.cachedKey = '';
+      lane.idleTimer = 0;
+    }
+  }, WORKER_IDLE_MS);
+}
+
+export function warmImageProcessing(): void {
+  if (typeof Worker === 'undefined') return;
+  for (const lane of ensureLanes()) {
+    if (lane.worker) continue;
+    try {
+      const worker = new Worker(new URL('./imageProcessing.worker.ts', import.meta.url), { type: 'module' });
+      worker.onerror = () => {
+        if (lane.worker === worker && !lane.task) {
+          worker.terminate();
+          lane.worker = null;
+          lane.lastUrl = '';
+          lane.cachedKey = '';
+          window.clearTimeout(lane.idleTimer);
+          lane.idleTimer = 0;
+        }
+      };
+      lane.worker = worker;
+      scheduleIdleShutdown(lane);
+    } catch {
+      return;
+    }
+  }
+}
+
+function start(lane: Lane, task: Work): void {
+  window.clearTimeout(lane.idleTimer);
+  lane.idleTimer = 0;
+  lane.task = task;
+
+  const finish = (result: ImageProcessingResult, recreate = false) => {
+    if (lane.task !== task) {
+      result.bitmap?.close();
+      return;
+    }
+    window.clearTimeout(lane.deadlineTimer);
+    lane.deadlineTimer = 0;
+    lane.task = null;
+    if (recreate && lane.worker) {
+      lane.worker.terminate();
+      lane.worker = null;
+      lane.lastUrl = '';
+      lane.cachedKey = '';
+    }
+    if (task.cancelled) {
+      result.bitmap?.close();
+    } else {
+      task.finish(result);
+    }
     next();
   };
-  if (!worker) worker = new Worker(new URL('./imageProcessing.worker.ts', import.meta.url), { type: 'module' });
-  worker.onmessage = event => { if (event.data.id === task.id) finish(event.data.error ? { error: '图像处理失败，已显示原图。' } : event.data); };
-  worker.onerror = () => { worker?.terminate(); worker = null; finish({ error: '图像处理失败，已显示原图。' }); };
-  timer = window.setTimeout(() => { worker?.terminate(); worker = null; finish({ error: '图像处理超时，已显示原图。' }); }, 30000);
-  void task.prepare().then(bitmap => {
-    if (active !== task || task.cancelled) { bitmap.close(); finish({}); return; }
-    worker!.postMessage({ id: task.id, bitmap, denoise: task.denoise, sharpen: task.sharpen }, [bitmap]);
-  }).catch(() => finish({ error: '无法处理此页，已显示原图。' }));
+
+  let worker = lane.worker;
+  if (!worker) {
+    lane.lastUrl = '';
+    lane.cachedKey = '';
+    try {
+      worker = lane.worker = new Worker(new URL('./imageProcessing.worker.ts', import.meta.url), { type: 'module' });
+    } catch {
+      finish({ error: '图像处理失败，已显示原图。' });
+      return;
+    }
+  }
+  lane.lastUrl = task.url || '';
+  const activeWorker = worker;
+  const runPrepare = () => {
+    if (!task.prepare) {
+      finish({ error: '无法处理此页，已显示原图。' });
+      return;
+    }
+    void task.prepare().then(bitmap => {
+      if (lane.task !== task || task.cancelled) {
+        bitmap.close();
+        finish({});
+        return;
+      }
+      try {
+        activeWorker.postMessage({
+          id: task.id,
+          bitmap,
+          width: task.targetWidth,
+          height: task.targetHeight,
+          cropX: task.cropX,
+          cropY: task.cropY,
+          cropWidth: task.cropWidth,
+          cropHeight: task.cropHeight,
+          cacheKey: task.cacheKey,
+          denoise: task.denoise,
+          sharpen: task.sharpen,
+          ...(!task.urgent ? { cache: false } : {}),
+        }, [bitmap]);
+      } catch {
+        bitmap.close();
+        finish({ error: '无法处理此页，已显示原图。' });
+      }
+    }).catch(() => finish({ error: '无法处理此页，已显示原图。' }));
+  };
+  activeWorker.onmessage = (event: MessageEvent<{ id: number; bitmap?: ImageBitmap; blob?: Blob; error?: string; cancelled?: boolean; recreate?: boolean; cacheMiss?: boolean; cachedKey?: string }>) => {
+    if (event.data.id !== task.id || lane.task !== task) {
+      event.data.bitmap?.close();
+      return;
+    }
+    if (event.data.cacheMiss) {
+      lane.cachedKey = '';
+      if (task.prepare && !task.cancelled) {
+        runPrepare();
+        return;
+      }
+      finish({ error: '无法处理此页，已显示原图。' }, Boolean(event.data.recreate));
+      return;
+    }
+    if (event.data.cancelled) {
+      event.data.bitmap?.close();
+      finish({}, Boolean(event.data.recreate));
+      return;
+    }
+    lane.cachedKey = event.data.cachedKey || '';
+    finish(
+      event.data.error ? { error: '图像处理失败，已显示原图。' } : { bitmap: event.data.bitmap, blob: event.data.blob },
+      Boolean(event.data.recreate),
+    );
+  };
+  activeWorker.onerror = () => {
+    if (lane.task !== task) return;
+    finish({ error: '图像处理失败，已显示原图。' }, true);
+  };
+  lane.deadlineTimer = window.setTimeout(() => {
+    if (lane.task !== task) return;
+    finish({ error: '图像处理超时，已显示原图。' }, true);
+  }, WORKER_DEADLINE_MS);
+
+  if (task.url && !task.prepare) {
+    try {
+      activeWorker.postMessage({
+        id: task.id,
+        url: task.url,
+        width: task.targetWidth,
+        height: task.targetHeight,
+        denoise: task.denoise,
+        sharpen: task.sharpen,
+        ...(!task.urgent ? { cache: false } : {}),
+      });
+    } catch {
+      finish({ error: '无法处理此页，已显示原图。' });
+    }
+    return;
+  }
+
+  if (!task.prepare) {
+    finish({ error: '无法处理此页，已显示原图。' });
+    return;
+  }
+
+  if (task.cacheKey && lane.cachedKey === task.cacheKey && task.urgent && task.cropWidth === undefined) {
+    try {
+      activeWorker.postMessage({
+        id: task.id,
+        cacheKey: task.cacheKey,
+        width: task.targetWidth,
+        height: task.targetHeight,
+        denoise: task.denoise,
+        sharpen: task.sharpen,
+      });
+      return;
+    } catch {
+      lane.cachedKey = '';
+    }
+  }
+
+  runPrepare();
 }
-export function queueImageProcessing(prepare: Work['prepare'], denoise: number, sharpen: number, finish: Work['finish']): () => void {
-  const task: Work = { id: ++sequence, prepare, denoise, sharpen, finish, cancelled: false };
-  waiting.push(task); next();
-  return () => { task.cancelled = true; const index = waiting.indexOf(task); if (index >= 0) waiting.splice(index, 1); };
+
+function next(): void {
+  const pool = ensureLanes();
+  const limit = desiredLaneCount();
+  while (true) {
+    while (waiting.length && waiting[0].cancelled) waiting.shift();
+    const task = waiting[0];
+    if (!task) break;
+    let lane: Lane | undefined;
+    if (task.cacheKey || task.url) {
+      for (let i = 0; i < limit; i++) {
+        if (!pool[i].task && pool[i].worker && ((task.cacheKey && pool[i].cachedKey === task.cacheKey) || (task.url && pool[i].lastUrl === task.url))) {
+          lane = pool[i];
+          break;
+        }
+      }
+    }
+    if (!lane) {
+      for (let i = 0; i < limit; i++) {
+        if (!pool[i].task) {
+          lane = pool[i];
+          break;
+        }
+      }
+    }
+    if (!lane) break;
+    waiting.shift();
+    start(lane, task);
+  }
+  for (let i = 0; i < limit; i++) {
+    const lane = pool[i];
+    if (!lane.task && lane.worker && !lane.idleTimer) scheduleIdleShutdown(lane);
+  }
 }
+
+export function queueImageProcessing(
+  prepare: Work['prepare'],
+  denoise: number,
+  sharpen: number,
+  finish: Work['finish'],
+  options?: ImageProcessingOptions,
+): ImageProcessingHandle {
+  const task: Work = {
+    id: ++sequence,
+    cancelled: false,
+    prepare,
+    url: options?.url,
+    targetWidth: options?.targetWidth,
+    targetHeight: options?.targetHeight,
+    cropX: options?.cropX,
+    cropY: options?.cropY,
+    cropWidth: options?.cropWidth,
+    cropHeight: options?.cropHeight,
+    cacheKey: options?.cacheKey,
+    denoise,
+    sharpen,
+    urgent: options?.urgent ?? true,
+    rank: options?.rank ?? 0,
+    finish,
+  };
+  waiting.push(task);
+  sortWaiting();
+  next();
+  const cancel = () => {
+    if (task.cancelled) return;
+    task.cancelled = true;
+    const index = waiting.indexOf(task);
+    if (index >= 0) {
+      waiting.splice(index, 1);
+      return;
+    }
+    const lane = lanes.find(item => item.task === task);
+    if (lane?.worker) {
+      try { lane.worker.postMessage({ cancel: task.id }); } catch {}
+    }
+  };
+  return Object.assign(cancel, {
+    prioritize(urgent: boolean, rank?: number) {
+      const nextRank = rank ?? task.rank;
+      if (task.urgent === urgent && task.rank === nextRank) return;
+      task.urgent = urgent;
+      task.rank = nextRank;
+      if (waiting.includes(task)) {
+        sortWaiting();
+        next();
+      }
+    },
+  });
+}
+
 export const processingPreviewPixels = 4_000_000;
 export const processingPreviewEdge = 8192;
 export function processingPreviewSize(width: number, height: number, shownWidth: number, shownHeight: number, dpr: number) {

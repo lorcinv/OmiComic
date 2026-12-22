@@ -12,6 +12,40 @@ final class ReaderBitmapDecoder {
   interface Check {void run() throws IOException;}
   /** Reader bodies keep native source pixels whenever the surface budget fits.
    * Sampling here is a memory bound, not a second presentation/filter pass. */
+  /** Single-pass JPEG decode + scale on API 28+ (libjpeg fractional IDCT).
+   * ImageDecoder already applies EXIF orientation; callers must not call orient() again. */
+  static Bitmap decodeExact(byte[] data,int targetW,int targetH,Check check)throws IOException {
+    if(android.os.Build.VERSION.SDK_INT<28||targetW<=0||targetH<=0
+        ||data.length<4||data[0]!=(byte)0xFF||data[1]!=(byte)0xD8)return null;
+    check.run();
+    Bitmap bitmap=null;
+    try{
+      android.graphics.ImageDecoder.Source source=
+          android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(data));
+      bitmap=android.graphics.ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
+        decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+        decoder.setTargetSize(targetW,targetH);
+      });
+      if(bitmap==null)return null;
+      check.run();
+      if(bitmap.getConfig()!=Bitmap.Config.ARGB_8888
+          ||Math.abs(bitmap.getWidth()-targetW)>1
+          ||Math.abs(bitmap.getHeight()-targetH)>1){
+        bitmap.recycle();
+        return null;
+      }
+      bitmap.setDensity(Bitmap.DENSITY_NONE);
+      bitmap.setHasMipMap(true);
+      return bitmap;
+    }catch(IOException|RuntimeException|OutOfMemoryError error){
+      if(bitmap!=null)bitmap.recycle();
+      if(error instanceof ReaderCancelledException||ReaderCancelledException.causedBy(error)){
+        if(error instanceof IOException)throw (IOException)error;
+        throw new IOException(error);
+      }
+      return null;
+    }
+  }
   static Bitmap decodeNative(byte[] data,int sample,Check check)throws IOException {
     check.run();Bitmap bitmap=null;
     try{
