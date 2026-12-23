@@ -2,10 +2,15 @@ import { BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 import os from 'node:os';
 import { readerBodyBusy, onReaderIdle } from './foregroundWork';
+import { DESKTOP_COVER_MAX_EDGE, DESKTOP_PREVIEW_MAX_EDGE } from '../shared/coverSizing';
 
+export interface ThumbnailSizeOptions {
+  minEdge?: number;
+  maxEdge?: number;
+}
 type Thumbnail = { url: string; width: number; height: number };
 type Request = {
-  file: string; data?: Buffer; signal?: AbortSignal; cancel: () => void;
+  file: string; data?: Buffer; signal?: AbortSignal; maxEdge: number; minEdge?: number; cancel: () => void;
   resolve: (result: Thumbnail) => void; reject: (error: Error) => void;
 };
 type Timer = ReturnType<typeof setTimeout>;
@@ -81,7 +86,7 @@ class DecoderLane {
     const { width, height, url } = result;
     if (result.error) this.finish(Error('Thumbnail decode failed'));
     else if (Number.isInteger(width) && Number.isInteger(height) && Math.min(width,height) > 0 &&
-        Math.max(width,height) <= 360 && typeof url === 'string' && /^data:image\/(?:png|jpeg|webp);base64,/.test(url)) {
+        Math.max(width,height) <= this.active.task.maxEdge && typeof url === 'string' && /^data:image\/(?:png|jpeg|webp);base64,/.test(url)) {
       this.finish(undefined, { width, height, url });
     } else this.finish(Error('Invalid thumbnail result'));
   }
@@ -162,7 +167,14 @@ class DecoderLane {
     }, 30000);
     this.active = { id, task, timer };
     try {
-      worker.webContents.send('omi:thumbnail-decode', { id, file: task.data ? undefined : task.file, data: task.data });
+      const payload: { id: number; file?: string; data?: Buffer; maxEdge?: number; minEdge?: number } = {
+        id,
+        file: task.data ? undefined : task.file,
+        data: task.data,
+      };
+      if (task.maxEdge !== DESKTOP_PREVIEW_MAX_EDGE) payload.maxEdge = task.maxEdge;
+      if (task.minEdge !== undefined) payload.minEdge = task.minEdge;
+      worker.webContents.send('omi:thumbnail-decode', payload);
     } catch (error) {
       this.workerFailed(error as Error);
       if (!worker.isDestroyed()) worker.destroy();
@@ -187,11 +199,17 @@ export function warmThumbnailDecoder() {
   void lanes[0].start().then(() => lanes[0].scheduleIdle()).catch(() => undefined);
 }
 
-export async function decodeThumbnail(file: string, load?: () => Promise<Buffer>, signal?: AbortSignal): Promise<Thumbnail> {
+export async function decodeThumbnail(file: string, load?: () => Promise<Buffer>, signal?: AbortSignal, options?: ThumbnailSizeOptions): Promise<Thumbnail> {
   signal?.throwIfAborted();
+  const maxEdge = typeof options?.maxEdge === 'number' && Number.isInteger(options.maxEdge) && options.maxEdge >= 1 && options.maxEdge <= DESKTOP_COVER_MAX_EDGE
+    ? options.maxEdge
+    : DESKTOP_PREVIEW_MAX_EDGE;
+  const minEdge = typeof options?.minEdge === 'number' && Number.isInteger(options.minEdge) && options.minEdge >= 1 && options.minEdge <= maxEdge
+    ? options.minEdge
+    : undefined;
   const data = await load?.();
   signal?.throwIfAborted();
-  return new Promise((resolve, reject) => enqueueReady({ file, data, signal, resolve, reject }));
+  return new Promise((resolve, reject) => enqueueReady({ file, data, signal, maxEdge, minEdge, resolve, reject }));
 }
 
 function enqueueReady(request: Omit<Request, 'cancel'>, retry = false) {

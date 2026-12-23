@@ -19,10 +19,10 @@ export async function validThumbnailDependencies(result: 缩略图结果) {
   }))).every(Boolean);
 }
 export function configureThumbnailDiskCache(folder: string) { directory = folder; generation++; }
-type Namespace = 'cover-v1' | 'page-preview-v1';
+type Namespace = 'cover-v2' | 'page-preview-v1';
 type DiskResult = 缩略图结果 & { width?: number; height?: number };
 const fileFor = (key: string, version: string, namespace: Namespace) => path.join(directory!, createHash('sha256').update(namespace + '\n' + key + '\n' + version).digest('hex') + '.json');
-export async function readThumbnailDisk(key: string, version: string, namespace: Namespace = 'cover-v1'): Promise<DiskResult | undefined> {
+export async function readThumbnailDisk(key: string, version: string, namespace: Namespace = 'cover-v2'): Promise<DiskResult | undefined> {
   if (!directory) return;
   try {
     const file = fileFor(key, version, namespace), stat = await fs.stat(file);
@@ -48,7 +48,7 @@ export async function readThumbnailDisk(key: string, version: string, namespace:
     thumbnailDiskMetrics.hits++; return result;
   } catch { return; }
 }
-export function writeThumbnailDisk(key: string, version: string, result: DiskResult, namespace: Namespace = 'cover-v1') {
+export function writeThumbnailDisk(key: string, version: string, result: DiskResult, namespace: Namespace = 'cover-v2') {
   const task = write(key, version, result, namespace); pendingWrites.add(task);
   void task.then(() => pendingWrites.delete(task), () => pendingWrites.delete(task));
   return task;

@@ -8,6 +8,7 @@ import { EPUBDocumentSource } from "./epubService";
 import { MobiBinarySource } from "./mobiBinarySource";
 import { documentFormats } from "./documentFormats";
 import { compareWindowsNatural } from "../shared/windowsNaturalSort";
+import { DESKTOP_COVER_MAX_EDGE, DESKTOP_COVER_MIN_EDGE, resolveDesktopCoverSize } from "../shared/coverSizing";
 import { getFolderCoverTarget, isSameOrAncestorPath, normalizeCoverPath, subtreeCoverSignature } from "../shared/folderCovers";
 import { readThumbnailDisk, writeThumbnailDisk, clearThumbnailDiskCache, thumbnailDependencies, validThumbnailDependencies } from './thumbnailDiskCache';
 import {
@@ -20,10 +21,11 @@ const 图片扩展名 = new Set(["jpg", "jpeg", "png", "apng", "webp", "bmp", "g
 const 压缩包扩展名 = new Set(["zip", "cbz", "rar", "cbr", "7z", "cb7"]);
 const 自然排序器 = { compare: compareWindowsNatural };
 // A compressed scan can exceed 12 MiB without being an unsafe raster surface.
-// Decode one candidate at a time; native thumbnails remain <=360px.
+// Decode one candidate at a time; native cover thumbnails stay within 576-720px.
 const 缩略图最大字节数 = 64 * 1024 * 1024;
 const 缩略图最大像素数 = 40_000_000;
-const 缩略图最大边长 = 360;
+const 封面最小边长 = DESKTOP_COVER_MIN_EDGE;
+const 缩略图最大边长 = DESKTOP_COVER_MAX_EDGE;
 const 缩略图缓存上限 = 240;
 const 缩略图候选最大数量 = 8;
 const 封面关键词 = ["cover", "folder", "front"] as const;
@@ -460,7 +462,13 @@ async function 图片数据转缩略图DataUrl(图片数据: Buffer, 显示名�
   if (图片数据.length > 缩略图最大字节数 || !safeRasterImage(图片数据, 缩略图最大像素数)) return null;
   thumbnailMetrics.decodes++;
   try {
-    const image = await nativePageThumbnail(图片路径 ?? 显示名称, 图片路径 ? undefined : async () => 图片数据);
+    const image = await nativePageThumbnail(
+      图片路径 ?? 显示名称,
+      图片路径 ? undefined : async () => 图片数据,
+      1,
+      undefined,
+      { minEdge: 封面最小边长, maxEdge: 缩略图最大边长 },
+    );
     return image.url;
   } catch { /* Retain static GIF and unsupported-codec compatibility below. */ }
   let 原图 = nativeImage.createFromBuffer(图片数据);
@@ -470,12 +478,11 @@ async function 图片数据转缩略图DataUrl(图片数据: Buffer, 显示名�
   }
   if (!原图.isEmpty()) {
     const 尺寸 = 原图.getSize();
-    const 最大边 = Math.max(尺寸.width, 尺寸.height);
-    const 缩放比例 = 最大边 > 缩略图最大边长 ? 缩略图最大边长 / 最大边 : 1;
-    const 输出图 = 缩放比例 < 1
+    const 目标尺寸 = resolveDesktopCoverSize(尺寸.width, 尺寸.height, 封面最小边长, 缩略图最大边长);
+    const 输出图 = 目标尺寸.width !== 尺寸.width || 目标尺寸.height !== 尺寸.height
       ? 原图.resize({
-          width: Math.max(1, Math.round(尺寸.width * 缩放比例)),
-          height: Math.max(1, Math.round(尺寸.height * 缩放比例)),
+          width: 目标尺寸.width,
+          height: 目标尺寸.height,
           quality: "good",
         })
       : 原图;

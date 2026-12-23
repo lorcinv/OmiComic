@@ -19,21 +19,21 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・Android が **1.2.26**、macOS が **1.2.24** です。
+最新版は Windows が **1.2.27**、Android・macOS が **1.2.26** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-Setup-1.2.26-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-Portable-1.2.26-x64.zip) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Setup-1.2.27-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Portable-1.2.27-x64.zip) |
 | Android 8.0+ | [OmiComic 1.2.26 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-x64.zip) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.26 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.26 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
 - **Android**：APK をインストールすると、そのまま上書き更新できます。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.26 の主な更新**　Windows 版は GPU 加速のハローレス網点ノイズ除去とスライダー曲線の再調整、ウィンドウリサイズ時の即時クリア表示、パノラマ開始時の等高スライドアニメと進捗バージャンプの重なり・空白解消を実施しました。Android 版は高リフレッシュレート自動有効化（Android 15+ では操作中に高フレームレートを動的リクエスト）、ページ移動時の古いデコード／プレビューの即時キャンセル、JPEG 単パス縮小デコード、高倍率時のページ全体高精細描画に対応しました。macOS は 1.2.24 のままです。 [更新内容](docs/releases/v1.2.26.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.27 の主な更新**　Windows デスクトップ版の表紙サムネイルを固定 360px 上限から 576–720px に引き上げました。Android と同じ 2 の累乗サンプリングと縦横比維持の上限縮小（小画像は拡大なし）を採用し、PDF 表紙も最大 720px に対応します。キャッシュバージョンを更新したため旧 360px 表紙は自動再生成され、リーダーと詳細ページのプレビューは 360px のまま維持されます。Android・macOS は 1.2.26 のままです。 [更新内容](docs/releases/v1.2.27.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

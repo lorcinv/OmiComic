@@ -75,7 +75,7 @@ test('real PDF/EPUB and collection covers render, stay bounded, and never interr
   const card = name => page.locator('.resource-card').filter({ has: page.locator('.resource-details > strong', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) });
   for (const name of ['First.pdf', 'Front.epub', 'Legacy.epub', 'Illustrated.epub', 'Collection', 'PDF Collection', 'Pair Book']) {
     await expect(card(name).locator('.resource-preview > img')).toBeVisible({ timeout: 20000 });
-    await expect.poll(() => card(name).locator('.resource-preview > img').evaluate(img => img.complete && img.naturalWidth > 0 && Math.max(img.naturalWidth, img.naturalHeight) <= 360)).toBe(true);
+    await expect.poll(() => card(name).locator('.resource-preview > img').evaluate(img => img.complete && img.naturalWidth > 0 && Math.max(img.naturalWidth, img.naturalHeight) <= 720)).toBe(true);
   }
   await expect(card('Collection').locator('.resource-card-info')).toHaveText('2 项');
   await expect(card('PDF Collection').locator('.resource-card-info')).toHaveText('1 项');

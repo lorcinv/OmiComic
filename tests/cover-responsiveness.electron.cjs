@@ -51,7 +51,7 @@ test('real large covers decode asynchronously without blocking the main-process 
   for(const sample of [result.local,result.packed]){
     assert.match(sample.url,/^data:image\//);
     const size=await page.evaluate(async url=>{const i=new Image();i.src=url;await i.decode();return [i.naturalWidth,i.naturalHeight];},sample.url);
-    assert.ok(size.every(n=>n>0&&n<=360));delete sample.url;
+    assert.deepEqual(size,[720,480]);delete sample.url;
   }
   delete result.baseline.url;
   await fs.mkdir('test-results',{recursive:true});await fs.writeFile('test-results/cover-responsiveness.json',JSON.stringify(result,null,2));

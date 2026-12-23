@@ -186,7 +186,7 @@ export class DocumentSource {
     return prepareNativeReaderPage<DocumentPage>(()=>({url,session:this.readerSession,workKey,prefetch:typeof prefetch==='function'?prefetch():prefetch,width:Math.round(innerWidth*devicePixelRatio),height:Math.round(innerHeight*devicePixelRatio)}),signal);
   }
 
-  constructor(private readonly resource: 阅读资源结果, private purpose: "reader" | "thumbnail" = "reader", private readonly startIndex=0) {}
+  constructor(private readonly resource: 阅读资源结果, private purpose: "reader" | "thumbnail" = "reader", private readonly startIndex=0, private readonly thumbnailMaxEdge = 360) {}
 
   private assertOpen() {
     if (this.failure) throw this.failure;
@@ -456,12 +456,13 @@ export class DocumentSource {
       signal.throwIfAborted();
       this.assertOpen();
       const native = page.getViewport({ scale: 1 });
-      const scale = thumbnail ? Math.min(1, 360 / Math.max(native.width, native.height)) : Math.min(
+      const scale = thumbnail ? Math.min(1, this.thumbnailMaxEdge / Math.max(native.width, native.height)) : Math.min(
         Math.max(1.5, Math.max(innerWidth, innerHeight) * Math.min(devicePixelRatio || 1, 2) / Math.max(native.width, native.height)),
         Math.sqrt(PDF_RENDER_PIXEL_LIMIT / (native.width * native.height)), 4096 / Math.max(native.width, native.height),
       );
       const view = page.getViewport({ scale });
-      canvas.width = Math.ceil(view.width); canvas.height = Math.ceil(view.height);
+      canvas.width = thumbnail ? Math.min(this.thumbnailMaxEdge, Math.max(1, Math.round(view.width))) : Math.ceil(view.width);
+      canvas.height = thumbnail ? Math.min(this.thumbnailMaxEdge, Math.max(1, Math.round(view.height))) : Math.ceil(view.height);
       task = page.render({ canvas, canvasContext: this.compatibilityPdf ? canvas.getContext('2d')! : undefined, viewport: view });
       if (isAndroid() && this.purpose === 'reader') {
         // pdf.js executes drawing on the WebView thread. Leave a frame between

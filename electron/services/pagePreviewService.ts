@@ -1,4 +1,4 @@
-import { decodeThumbnail, thumbnailConcurrency } from './thumbnailDecoder';
+import { decodeThumbnail, thumbnailConcurrency, type ThumbnailSizeOptions } from './thumbnailDecoder';
 import { onReaderIdle, readerBodyBusy } from './foregroundWork';
 import { readThumbnailDisk, writeThumbnailDisk } from './thumbnailDiskCache';
 
@@ -34,7 +34,7 @@ function remember(key: string, image: Thumbnail) {
 }
 
 /** Full-size pixels stay in the decoder process; the queue retains small URLs. */
-export function nativePageThumbnail(sourcePath: string, load?: () => Promise<Buffer>, priority = 1, signal?: AbortSignal): Promise<Thumbnail> {
+export function nativePageThumbnail(sourcePath: string, load?: () => Promise<Buffer>, priority = 1, signal?: AbortSignal, size?: ThumbnailSizeOptions): Promise<Thumbnail> {
   return new Promise((resolve, reject) => {
     const cancel = () => {
       const index = waiting.indexOf(task);
@@ -43,7 +43,8 @@ export function nativePageThumbnail(sourcePath: string, load?: () => Promise<Buf
     };
     const task = { priority, run() {
       signal?.removeEventListener('abort', cancel);
-      void decodeThumbnail(sourcePath, load, signal).then(resolve, reject).finally(() => { active--; pump(); });
+      void (size ? decodeThumbnail(sourcePath, load, signal, size) : decodeThumbnail(sourcePath, load, signal))
+        .then(resolve, reject).finally(() => { active--; pump(); });
     } };
     signal?.throwIfAborted();
     signal?.addEventListener('abort', cancel, { once: true });

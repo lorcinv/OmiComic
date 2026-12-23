@@ -19,21 +19,21 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows 和 Android 最新版为 **1.2.26**，macOS 最新版为 **1.2.24**。
+Windows 最新版为 **1.2.27**，Android 和 macOS 最新版为 **1.2.26**。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-Setup-1.2.26-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-Portable-1.2.26-x64.zip) |
+| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Setup-1.2.27-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Portable-1.2.27-x64.zip) |
 | Android 8.0+ | [OmiComic 1.2.26 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-android.apk) |
-| macOS · Apple Silicon（M 系列，arm64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.24 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.24/OmiComic-1.2.24-mac-x64.zip) |
+| macOS · Apple Silicon（M 系列，arm64） | [1.2.26 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.26 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-mac-x64.zip) |
 
 - **Windows**：安装版运行 EXE 按提示安装；免安装版完整解压后运行 `OmiComic.exe`。
 - **Android**：安装 APK，可直接覆盖升级。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.26 更新亮点**　Windows 重写 GPU 无光晕网点降噪并校准滑杆手感，窗口放缩即时保持清晰，修复全景切入抬高顿挫和进度条跳页重叠空白；Android 自动启用高刷新率并在滑动缩放时动态请求高帧率，跳页立即取消旧解码和旧预览、支持 JPEG 单次直解缩放及深度放大整页高清。macOS 保持 1.2.24。 [本次更新](docs/releases/v1.2.26.md) · [版本记录](docs/releases/README.md)
+> **1.2.27 更新亮点**　Windows 桌面端封面缩略图从 360px 固定上限提升到 576–720px，沿用和 Android 一致的 2 的幂次采样加等比封顶策略（小图不放大），PDF 封面同步提至最高 720px；升级封面缓存版本，覆盖安装后旧封面会自动刷新，阅读器和详情页内页预览保持 360px 不变。Android、macOS 保持 1.2.26。 [本次更新](docs/releases/v1.2.27.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

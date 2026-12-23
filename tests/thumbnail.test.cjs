@@ -9,11 +9,12 @@ function serviceWith(archive, nativeImage) {
   const original = Module._load;
   Module._load = function(id, ...args) {
     if (id === 'electron') return { nativeImage, app: {getPath: () => os.tmpdir()} };
-    if (id === './thumbnailDecoder') return {thumbnailConcurrency:()=>1,decodeThumbnail:async(file,load)=>{
+    if (id === './thumbnailDecoder') return {thumbnailConcurrency:()=>1,decodeThumbnail:async(file,load,_signal,options)=>{
       if(!nativeImage.createThumbnailFromPath)throw Error('Decoder not provided');
       if(load)assert.ok((await load()).length>0);
-      const image=await nativeImage.createThumbnailFromPath(file,{width:360,height:360});
-      return {url:image.toDataURL(),width:360,height:360};
+      const edge=options?.maxEdge??360;
+      const image=await nativeImage.createThumbnailFromPath(file,{width:edge,height:edge});
+      return {url:image.toDataURL(),width:edge,height:edge};
     }};
     if (id === './archiveService') return {
       是压缩包服务错误: error => Boolean(error.code), ...archive,
@@ -69,7 +70,7 @@ test('file and archive covers use the asynchronous bounded native decode lane', 
   },{
     createFromBuffer(){throw Error('Synchronous cover decode must not run');},
     async createThumbnailFromPath(filename,size){
-      calls++;peak=Math.max(peak,++active);assert.deepEqual(size,{width:360,height:360});
+      calls++;peak=Math.max(peak,++active);assert.deepEqual(size,{width:720,height:720});
       if(filename===file)assert.deepEqual(await fs.readFile(filename),data);await new Promise(r=>setImmediate(r));active--;
       return {isEmpty:()=>false,toDataURL:()=> 'data:image/png;base64,async'};
     },
@@ -84,7 +85,7 @@ for (const name of ['000.png', 'cover.png']) {
     const decoded = [];
     const service = serviceWith({}, decoder(data => decoded.push(data.readUInt32BE(16))));
 
-    assert.equal((await service.获取缩略图({ path: folder, type: 'folder' })).url, 'resized:240x360');
+    assert.equal((await service.获取缩略图({ path: folder, type: 'folder' })).url, 'resized:480x720');
     assert.deepEqual(decoded, [1000]);
   });
 }
@@ -129,7 +130,7 @@ test('folder covers recompute instead of reading a valid folder-v2 disk entry', 
   assert.deepEqual(await disk.readThumbnailDisk(oldKey, signature), oldCover);
 
   const service = serviceWith({}, decoder());
-  assert.equal((await service.获取缩略图({ path: folder, type: 'folder' })).url, 'resized:240x360');
+  assert.equal((await service.获取缩略图({ path: folder, type: 'folder' })).url, 'resized:480x720');
 });
 
 test('folder covers reuse memory and disk pixels and invalidate a changed nested source', async t => {
@@ -179,7 +180,7 @@ test('18.2 MP / >12 MiB archive cover keeps priority over a smaller later page a
     读取压缩包图片列表: async () => [{virtualPath:'001.png',size:data.length},{virtualPath:'002-cover.png',size:100}],
     读取压缩包单张图片: async (_file, name, limit) => { reads.push(name); assert.ok(limit >= data.length); return data; },
   }, decoder());
-  assert.equal((await service.获取缩略图({path:file,type:'archive'})).url, 'resized:242x360');
+  assert.equal((await service.获取缩略图({path:file,type:'archive'})).url, 'resized:437x650');
   assert.deepEqual(reads, ['001.png']);
 });
 
@@ -229,4 +230,68 @@ test('encrypted archives do not request a retry, failed native decoding never re
     读取压缩包单张图片: async () => image(100,100),
   }, {createFromBuffer: () => ({isEmpty: () => true})});
   assert.equal((await broken.获取缩略图({path:file,type:'archive'})).url,null);
+});
+
+test('cover sizing mirrors Android power-of-2 sampling and max clamp within 576-720px', () => {
+  const {
+    DESKTOP_COVER_MIN_EDGE,
+    DESKTOP_COVER_MAX_EDGE,
+    coverSampleSize,
+    coverTargetSize,
+    resolveDesktopCoverSize,
+  } = require('../dist-electron/shared/coverSizing');
+  assert.equal(DESKTOP_COVER_MIN_EDGE, 576);
+  assert.equal(DESKTOP_COVER_MAX_EDGE, 720);
+
+  // Never upscale small images; keep [576, 720] images untouched.
+  assert.deepEqual(resolveDesktopCoverSize(320, 480), { width: 320, height: 480 });
+  assert.deepEqual(resolveDesktopCoverSize(576, 432), { width: 576, height: 432 });
+  assert.deepEqual(resolveDesktopCoverSize(480, 720), { width: 480, height: 720 });
+
+  // Largest power-of-2 sample preserving >= 576px lands cleanly in [576, 720].
+  const sampledCases = [
+    [1152, 864, 2, 576, 432],
+    [1200, 900, 2, 600, 450],
+    [1400, 1400, 2, 700, 700],
+    [1440, 1080, 2, 720, 540],
+    [2400, 2400, 4, 600, 600],
+    [2560, 1920, 4, 640, 480],
+    [3500, 5200, 8, 437, 650],
+  ];
+  for (const [w, h, expectedSample, expectedW, expectedH] of sampledCases) {
+    assert.equal(coverSampleSize(w, h), expectedSample, `sample ${w}x${h}`);
+    assert.deepEqual(resolveDesktopCoverSize(w, h), { width: expectedW, height: expectedH }, `resolve ${w}x${h}`);
+  }
+
+  // When power-of-2 sample stays above 720px, clamp longest edge to 720px keeping aspect ratio.
+  const clampedCases = [
+    [1000, 1500, 2, 480, 720],
+    [1600, 1200, 2, 720, 540],
+    [1920, 1080, 2, 720, 405],
+    [6000, 4000, 8, 720, 480],
+    [1, 4000, 4, 1, 720],
+  ];
+  for (const [w, h, expectedSample, expectedW, expectedH] of clampedCases) {
+    assert.equal(coverSampleSize(w, h), expectedSample, `sample ${w}x${h}`);
+    assert.deepEqual(coverTargetSize(w, h), { width: expectedW, height: expectedH }, `target ${w}x${h}`);
+    assert.deepEqual(resolveDesktopCoverSize(w, h), { width: expectedW, height: expectedH }, `resolve ${w}x${h}`);
+  }
+});
+
+test('cover-v2 disk cache ignores legacy cover-v1 entries', async t => {
+  const { folder } = await folderWithCover(t, '000.png', image(1000, 1500));
+  const disk = require('../dist-electron/services/thumbnailDiskCache');
+  disk.configureThumbnailDiskCache(path.join(path.dirname(folder), 'cover-v2-cache'));
+  t.after(() => disk.configureThumbnailDiskCache(undefined));
+  const stat = await fs.stat(folder);
+  const key = `folder-v3:${folder}`;
+  const signature = `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:d`;
+  const pixel = await fs.readFile(path.join(__dirname, 'fixtures/images/pixel.png'));
+  const legacyCover = { url: `data:image/png;base64,${pixel.toString('base64')}` };
+  await disk.writeThumbnailDisk(key, signature, legacyCover, 'cover-v1');
+  assert.deepEqual(await disk.readThumbnailDisk(key, signature, 'cover-v1'), legacyCover);
+  assert.equal(await disk.readThumbnailDisk(key, signature), undefined);
+
+  const service = serviceWith({}, decoder());
+  assert.equal((await service.获取缩略图({ path: folder, type: 'folder' })).url, 'resized:480x720');
 });

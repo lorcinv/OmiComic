@@ -70,10 +70,10 @@ test('PC large scan covers decode, coalesce, retain first-page order, and render
   const cards=page.locator('.resource-card'); await expect(cards).toHaveCount(7);
   await expect.poll(()=>cards.locator('.resource-preview img').evaluateAll(images=>images.filter(image=>image.complete&&image.naturalWidth>0).length),{timeout:25000}).toBe(7);
   const sizes=await cards.locator('.resource-preview img').evaluateAll(images=>images.map(image=>({width:image.naturalWidth,height:image.naturalHeight})));
-  assert.deepEqual(sizes[0],{width:242,height:360});
-  assert.deepEqual(sizes[1],{width:360,height:360});
-  assert.deepEqual(sizes[2],{width:242,height:360});
-  assert.ok(sizes.every(size=>Math.max(size.width,size.height)<=360));
+  assert.deepEqual(sizes[0],{width:437,height:650});
+  assert.deepEqual(sizes[1],{width:600,height:600});
+  assert.deepEqual(sizes[2],{width:437,height:650});
+  assert.ok(sizes.every(size=>Math.max(size.width,size.height)<=720));
   await page.screenshot({path:'test-results/pc-large-covers.png'});
   let sampleResult;
   if(sample) {
@@ -88,7 +88,7 @@ test('PC large scan covers decode, coalesce, retain first-page order, and render
       return {requests:results.length,allEqual:results.every(result=>result.data.url===url),width:image.naturalWidth,height:image.naturalHeight,coldMs,warmMs:Math.round(performance.now()-warmStart),cachedEqual:cached.ok&&cached.data.url===url,outputBytes:url.length};
     },sample);
     assert.equal(sampleResult.allEqual,true);assert.equal(sampleResult.cachedEqual,true);
-    assert.deepEqual([sampleResult.width,sampleResult.height],[242,360]);
+    assert.deepEqual([sampleResult.width,sampleResult.height],[437,650]);
     const after=await fs.stat(sample); assert.equal(after.size,before.stat.size);assert.equal(after.mtimeMs,before.stat.mtimeMs);
     assert.equal(await hash(sample),before.hash);
     sampleResult={...sampleResult,archiveBytes:after.size,sourceUnchanged:true};
@@ -153,6 +153,6 @@ test('PC image folders display large priority covers in the real library', { tim
     const card = page.locator('.resource-card').filter({ has: page.getByText(name, { exact: true }) });
     const cover = card.locator('.resource-preview img');
     await expect(cover).toBeVisible({ timeout: 15000 });
-    await expect.poll(() => cover.evaluate(img => [img.naturalWidth, img.naturalHeight])).toEqual([360, 360]);
+    await expect.poll(() => cover.evaluate(img => [img.naturalWidth, img.naturalHeight])).toEqual([700, 700]);
   }
 });

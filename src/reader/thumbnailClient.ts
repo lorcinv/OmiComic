@@ -3,6 +3,7 @@ import { isAndroid } from "../platform";
 import { clearMobilePagePreviews } from "./mobilePagePreviews";
 import {readPdfCover,savePdfCover,clearPdfCovers} from './pdfCoverStore';
 import {loadPdfRuntime} from './loadPdfRuntime';
+import { DESKTOP_COVER_MAX_EDGE } from '../../electron/shared/coverSizing';
 
 const cache = new Map<string, string>();
 const pending = new Map<string, Promise<string | null>>();
@@ -119,7 +120,7 @@ async function renderPdf(path: string): Promise<string | null> {
   try {
     const { DocumentSource } = await import("./documentSource");
     const key = `pdf:${path}`;
-    const source = new DocumentSource({ key, resourceKey: key, sourcePath: path, sourceType: "pdf", title: "", pages: [], total: 0 }, "thumbnail");
+    const source = new DocumentSource({ key, resourceKey: key, sourcePath: path, sourceType: "pdf", title: "", pages: [], total: 0 }, "thumbnail", 0, isAndroid() ? undefined : DESKTOP_COVER_MAX_EDGE);
     dispose = () => source.dispose();
     return await Promise.race([
       (async () => {
@@ -162,7 +163,7 @@ async function completeCover(result: 操作结果<缩略图结果>): Promise<操
   // render below; prewarming it for every visible PDF stalls a cold library.
   if(!isAndroid())void loadPdfRuntime().then(runtime=>runtime.warmPdfWorker()).catch(()=>undefined);
   // Replace covers that may have been rendered blank by the previous image limit.
-  const key = JSON.stringify([2, result.data.pdfPath, result.data.sourceVersion ?? ""]);
+  const key = JSON.stringify([isAndroid() ? 2 : 3, result.data.pdfPath, result.data.sourceVersion ?? ""]);
   let url = cache.get(key) ?? null;
   if(!url)url=await readPdfCover(key);
   if (!url) {
