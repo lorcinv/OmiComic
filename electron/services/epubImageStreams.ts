@@ -43,6 +43,10 @@ export async function epubImageResponse(url: URL, signal?: AbortSignal): Promise
       if (entry.isEncrypted() || entry.uncompressedSize !== image.bytes || entry.uncompressedSize / Math.max(1, entry.compressedSize) > 1000) throw Error('EPUB 图片已改变或超过安全上限。');
       signal?.throwIfAborted();
       const source = await zip.openReadStreamPromise(entry);
+      if (entry.compressionMethod === 0 && image.mime === 'image/webp' && image.bytes > 8 * 1024 ** 2 && source.readableLength === 0 && !source.readableEnded && source.readableFlowing !== true) {
+        const first = source.read(512 * 1024);
+        if (first !== null) source.unshift(first);
+      }
       let bytes = 0, checksum = 0;
       const stream = new Transform({
         transform(chunk: Buffer, _encoding, done) {

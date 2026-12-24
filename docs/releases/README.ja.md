@@ -2,13 +2,13 @@
 
 # リリース履歴
 
-最新版は Windows が **1.2.27**、Android・macOS が **1.2.26** です。 [更新内容](v1.2.27.md)
+最新版は Windows・macOS が **1.2.27**、Android が **1.2.26** です。 [更新内容](v1.2.27.md)
 
-[Windows 版を見る](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.27) · [Android / macOS 版を見る](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.26)
+[Windows / macOS 版を見る](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.27) · [Android 版を見る](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.26)
 
 | バージョン | 対応環境 | リリース |
 | --- | --- | --- |
-| v1.2.27 | Windows x64 | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.27) |
+| v1.2.27 | Windows x64 / macOS arm64, x64 | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.27) |
 | v1.2.26 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.26) |
 | v1.2.25 | Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.25) |
 | v1.2.24 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.24) |

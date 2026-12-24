@@ -177,7 +177,7 @@ export class DocumentSource {
   }
   private async image(url:string):Promise<HTMLImageElement> {
     const existing=this.imagePending.get(url);if(existing)return existing;
-    const task=(async()=>{const image=new Image(),signal=this.abortController.signal,abort=()=>{image.src='';};signal.addEventListener('abort',abort,{once:true});try{signal.throwIfAborted();image.src=url;await image.decode();this.assertOpen();return image;}finally{signal.removeEventListener('abort',abort);}})();
+    const task=(async()=>{const image=new Image(),signal=this.abortController.signal,abort=()=>{image.src='';};signal.addEventListener('abort',abort,{once:true});try{signal.throwIfAborted();if(url.startsWith('omicomic-image:'))image.crossOrigin='anonymous';image.src=url;await image.decode();this.assertOpen();return image;}finally{signal.removeEventListener('abort',abort);}})();
     this.imagePending.set(url,task);
     try{return await task;}finally{this.imagePending.delete(url);}
   }
