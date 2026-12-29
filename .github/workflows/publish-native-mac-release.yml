@@ -1,0 +1,161 @@
+name: Append verified macOS release ZIPs
+on:
+  push:
+    branches: ['release-ops/macos']
+    paths: ['.github/workflows/publish-native-mac-release.yml']
+permissions: {}
+concurrency:
+  group: guarded-mac-release-assets
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'lorcinv/OmiComic' && github.ref == 'refs/heads/release-ops/macos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Reverify native artifacts and release; append without overwriting
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, plistlib, re, shutil, stat, struct, subprocess, zipfile
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          
+          REPO = 'lorcinv/OmiComic'
+          V, TAG, RID = '1.2.28', 'v1.2.28', 502576943
+          SHA = '7fdce933d43ba7f79c9af79aee0caa590a819fec'
+          BRANCH = 'release-ops/macos'
+          WORKFLOW = '.github/workflows/native-mac-release-qa.yml'
+          SOURCES = {"arm64":{"run":52559846211,"run_result":"success","build_head":"ec0cacbe00034700361f579588cc20bbddd34180","job":162652217375,"artifact":18164457743,"wrapper_size":118663410,"wrapper":"eb1959acf16fbbc33efeb23dce522ba759a2cef6ac1f99cd4b2f8e4dd1a21854","inner_size":118663921,"inner":"05da6f7eb012169a5ed704d1f07c060f83fbb2261a0ddbf048d1eaed04bfba45","asar":"f9baf34af93e9d42f89955a7ddc8bb578e92f9bf71074726d627a3ce327980b5","tests":29}}
+          ORIGINAL = {
+              'OmiComic-1.2.28-android.apk': (965806686,16348086,'d2cd8bf5052218e6ae4ca0aa5a2d1ecd11eb1ab690c62d60004b2fcfe3b47865'),
+              'OmiComic-1.2.28-source.zip': (965808050,6870534,'710451205c799afcf64f091a488172dc9bd4f18668b665d93e8964527c9dd509'),
+              'OmiComic-Portable-1.2.28-x64.zip': (965805508,142216978,'27029459aa29611301eeb7b05368cc625b553b9a99e99518508e20827f790be9'),
+              'OmiComic-Setup-1.2.28-x64.exe': (965798312,100998742,'7d462941e78dea7b5d5df170be78675d6efc2bb3013da8d4b0037009eabd0d9a'),
+              'SHA256SUMS.txt': (965808206,382,'dcf3873295b9ff70cb35262d01eb85ef561d690e6784e94b945b161da2c2ad6f'),
+          }
+          ORIGINAL_BODY = '942b9cbd7b8821d3d3dfd6f7e1e2d042f131d59474ef2080cd7e3ef904c17a45'
+          ALLOWED, NAMING = ('arm64','x64'), {'arm64':'M 系列 Mac（Apple Silicon）','x64':'Intel Mac'}
+          CPU = {'arm64':0x0100000c,'x64':0x01000007}
+          def need(x, desc):
+              if not x: raise RuntimeError(desc)
+          def api(path):
+              return json.loads(subprocess.check_output(['gh','api',f'repos/{REPO}/{path}']))
+          def filesha(p):
+              with open(p,'rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def zipname(a):return f'OmiComic-{V}-mac-{a}.zip'
+          def publicpath(a):return f'https://github.com/{REPO}/releases/download/{TAG}/{zipname(a)}'
+          def replacement():
+              approved = [a for a in ALLOWED if a in SOURCES]
+              old = [a for a in ALLOWED if a not in SOURCES]
+              f = 'Windows、Android、macOS（Apple Silicon 和 Intel）统一更新至 1.2.28。' if not old else 'Windows、Android 和 '+NAMING[approved[0]]+' 已更新至 1.2.28；'+NAMING[old[0]]+' 保持 1.2.27。'
+              links = ['- ['+NAMING[a]+' ZIP]('+publicpath(a)+')' for a in approved]
+              links += ['- ['+NAMING[a]+' ZIP（仍为 1.2.27）](https://github.com/'+REPO+'/releases/download/v1.2.27/OmiComic-1.2.27-mac-'+a+'.zip)' for a in old]
+              return [('Windows、Android 统一版本更新（macOS 保持 1.2.27）。', f), ('macOS 最新版仍为 [v1.2.27](https://github.com/'+REPO+'/releases/tag/v1.2.27)。','\n'.join(links))]
+          def bodypair(current):
+              def digest(s):return hashlib.sha256(s.encode()).hexdigest()
+              pairs=replacement(); before=current
+              if digest(before)!=ORIGINAL_BODY:
+                  for old,new in pairs:
+                      need(before.count(new)==1 and old not in before,'release body has unreviewed changes');before=before.replace(new,old,1)
+              need(digest(before)==ORIGINAL_BODY,'unexpected release body')
+              after=before
+              for old,new in pairs:
+                  need(after.count(old)==1 and new not in after,'ambiguous release body replacement');after=after.replace(old,new,1)
+              need(current in (before,after),'partially edited release body')
+              return before,after
+          def state():
+              ob=api('git/ref/tags/'+TAG)['object']
+              need((ob['type'],ob['sha'])==('commit',SHA),'release tag changed')
+              r=api('releases/tags/'+TAG)
+              need((r['id'],r['tag_name'],r['draft'],r['prerelease'])==(RID,TAG,False,False) and not r.get('immutable'),'incorrect release')
+              need(api('releases/latest')['id']==RID,'latest release changed')
+              bodypair(r['body'])
+              items={a['name']:a for a in r['assets']}
+              need(len(items)==len(r['assets']) and set(ORIGINAL)<=set(items)<=set(ORIGINAL)|{zipname(a) for a in SOURCES},'original, candidate or unexpected asset inventory changed')
+              for n,(i,s,h) in ORIGINAL.items():
+                  a=items[n];need((a['id'],a['size'],a['digest'],a['state'])==(i,s,'sha256:'+h,'uploaded'),'original asset changed: '+n)
+              return r,items
+          def metadata(r):
+              return tuple(r.get(k) for k in ('id','name','tag_name','target_commitish','published_at','created_at','draft','prerelease','immutable','html_url'))
+          def checkasset(a,arch):
+              h=SOURCES[arch]['inner'];s=SOURCES[arch]['inner_size']
+              need((a['name'],a['size'],a['digest'],a['state'],a['browser_download_url'])==(zipname(arch),s,'sha256:'+h,'uploaded',publicpath(arch)),'published bytes differ')
+          def cpus(b):
+              magic=b[:4]
+              if magic in (b'\xcf\xfa\xed\xfe',b'\xce\xfa\xed\xfe'):return {struct.unpack_from('<I',b,4)[0]}
+              if magic in (b'\xfe\xed\xfa\xcf',b'\xfe\xed\xfa\xce'):return {struct.unpack_from('>I',b,4)[0]}
+              fm={b'\xca\xfe\xba\xbe':('>',20),b'\xca\xfe\xba\xbf':('>',32),b'\xbe\xba\xfe\xca':('<',20),b'\xbf\xba\xfe\xca':('<',32)}
+              need(magic in fm,'not Mach-O');order,stride=fm[magic];n=struct.unpack_from(order+'I',b,4)[0]
+              need(0<n<=16 and len(b)>=8+n*stride,'invalid fat Mach-O')
+              return {struct.unpack_from(order+'I',b,8+i*stride)[0] for i in range(n)}
+          def safepaths(names):
+              need(len(names)==len(set(names)) and all(not n.startswith(('/',chr(92))) and chr(92) not in n and '..' not in n.split('/') and not re.match('^[A-Za-z]:',n) for n in names),'unsafe/duplicate ZIP paths')
+          def fetch(url,dest,auth=False):
+              cmd=['curl','--silent','--show-error','--fail','--location','--proto','=https','--proto-redir','=https','--retry','4','--retry-all-errors','--retry-delay','3','--max-time','240']
+              if auth: cmd += ['--header','@-']
+              subprocess.run(cmd+[url,'--output',str(dest)],input=('Authorization: Bearer '+os.environ['GH_TOKEN']+'\n').encode() if auth else None,check=True)
+          def check_source(a,out):
+              c=SOURCES[a];BUILD_HEAD=c['build_head'];RUN=c['run'];run=api(f'actions/runs/{RUN}');
+              need((run['head_sha'],run['head_branch'],run['path'],run['event'],run['status'],run['conclusion'])==(BUILD_HEAD,BRANCH,WORKFLOW,'push','completed',c['run_result']),'run provenance changed')
+              j=api(f"actions/jobs/{c['job']}");st={s['name']:s['conclusion'] for s in j['steps']}
+              need((j['run_id'],j['head_sha'],j['name'],j['status'],j['conclusion'])==(RUN,BUILD_HEAD,'Official ZIP on native '+a,'completed','success'),'native job not green')
+              need(all(st.get(s)=='success' for s in ('Verify exact released source','Check version and native architecture','Package unmodified release','Extract and verify the actual ZIP','Exercise packaged native reader','Run actions/upload-artifact@v4')),'missing successful original test/zip step')
+              art=api(f"actions/artifacts/{c['artifact']}")
+              need((art['name'],art['size_in_bytes'],art['digest'],art['expired'],art['workflow_run']['id'],art['workflow_run']['head_sha'])==(f'OmiComic-{V}-native-{a}',c['wrapper_size'],'sha256:'+c['wrapper'],False,RUN,BUILD_HEAD),'wrong GitHub Actions artifact')
+              root='OmiComic.app/Contents/';pkg=out/zipname(a);wrapper=out/(a+'-wrapper.zip')
+              fetch(f"https://api.github.com/repos/{REPO}/actions/artifacts/{c['artifact']}/zip",wrapper,True)
+              need(wrapper.stat().st_size==c['wrapper_size'] and filesha(wrapper)==c['wrapper'],'wrapper digest differs')
+              with zipfile.ZipFile(wrapper) as z:
+                  safepaths(z.namelist());need(z.testzip() is None,'bad wrapper CRC')
+                  need(z.getinfo('release/'+zipname(a)).file_size==c['inner_size'],'wrong size within wrapper')
+                  txt=z.read('mac-qa/native.tap').decode();need('# tests '+str(c['tests']) in txt and re.search(r'^# pass '+str(c['tests'])+r'$',txt,re.M),'native test count')
+                  need(all(re.search(r'^# '+k+r' 0$',txt,re.M) for k in ('fail','cancelled','skipped','todo')),'native errors or tests skipped')
+                  need(re.search(r'^ok [0-9]+ - large epub webp plays and returns',txt,re.M),'missing large EPUB WebP check')
+                  r=json.loads(z.read('test-results/apple-desktop/result.json'))
+                  need((r['info']['platform'],r['info']['arch'],r['info']['version'],r['archives'],r['pdf'],r['reopened'])==('darwin',a,V,4,True,True) and len(r['animations'])==12 and len(r['minimumZoom'])==3 and len(r['largeAnimations'])>0,'native test report inconsistent')
+                  with z.open('release/'+zipname(a)) as src,pkg.open('wb') as dst:shutil.copyfileobj(src,dst)
+              need(pkg.stat().st_size==c['inner_size'] and filesha(pkg)==c['inner'],'wrong package')
+              with zipfile.ZipFile(pkg) as z:
+                  safepaths(z.namelist());need(z.testzip() is None,'invalid package CRC')
+                  p=plistlib.loads(z.read(root+'Info.plist'))
+                  need((p['CFBundleShortVersionString'],p['CFBundleVersion'],p['CFBundleExecutable'],p['LSMinimumSystemVersion'])==(V,V,'OmiComic','12.0'),'wrong Info.plist')
+                  helpers=[n for n in z.namelist() if '.app/Contents/MacOS/OmiComic Helper' in n and not n.endswith('/')]
+                  need(len(helpers)==4,'wrong helper count')
+                  exe=root+'MacOS/OmiComic';seven=root+'Resources/7zip/7zz'
+                  for n in [exe,seven]+helpers:
+                      mode=z.getinfo(n).external_attr>>16;need(stat.S_ISREG(mode) and mode&0o111,'not executable: '+n)
+                      with z.open(n) as f:available=cpus(f.read(1024));need(CPU[a] in available and (n==seven or available=={CPU[a]}),'wrong CPU: '+n)
+                  with z.open(root+'Resources/app.asar') as f:need(hashlib.file_digest(f,'sha256').hexdigest()==c['asar'],'wrong application')
+              print('Prepared exact stock package',a,c['inner'],c['inner_size'],flush=True)
+              return pkg
+          
+          need(0<len(SOURCES)<=2 and set(SOURCES)<=set(ALLOWED),'invalid architecture selection')
+          init,initial_assets=state();before,after=bodypair(init['body'])
+          need(init['body']==before or all(zipname(a) in initial_assets for a in SOURCES),'existing text promises an absent download')
+          with TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
+              out=Path(tmp);pkgs={a:check_source(a,out) for a in SOURCES}
+              for a,pkg in pkgs.items():
+                  r,items=state();need(metadata(r)==metadata(init),'release metadata changed')
+                  if zipname(a) in items:checkasset(items[zipname(a)],a);continue
+                  subprocess.run(['gh','release','upload',TAG,str(pkg),'--repo',REPO],check=True)
+              r,items=state();need(metadata(r)==metadata(init) and len(items)==len(ORIGINAL)+len(SOURCES),'post-upload release changed')
+              for a in SOURCES:
+                  asset=items[zipname(a)];checkasset(asset,a)
+                  path=out/('public-'+a+'.zip');fetch(asset['browser_download_url'],path)
+                  need(path.stat().st_size==SOURCES[a]['inner_size'] and filesha(path)==SOURCES[a]['inner'],'public download mismatch')
+                  with zipfile.ZipFile(path) as z:need(z.testzip() is None,'public download CRC mismatch')
+                  print('Verified public asset',asset['id'],asset['browser_download_url'],SOURCES[a]['inner'],flush=True)
+              ready,items=state();need(metadata(ready)==metadata(init) and len(items)==len(ORIGINAL)+len(SOURCES),'release changed before labels');[checkasset(items[zipname(a)],a) for a in SOURCES]
+              if ready['body']==before:
+                  subprocess.run(['gh','api','--silent','--method','PATCH',f'repos/{REPO}/releases/{RID}','--input','-'],input=json.dumps({'body':after}).encode(),check=True)
+              final,items=state();need(metadata(final)==metadata(init) and final['body']==after and len(items)==len(ORIGINAL)+len(SOURCES),'final verification failed');[checkasset(items[zipname(a)],a) for a in SOURCES]
+              print('Only matching Mac ZIP(s) appended and two Mac platform labels updated. Five original assets and tag preserved. Final body SHA256:',hashlib.sha256(after.encode()).hexdigest(),flush=True)
+          
+          PY
