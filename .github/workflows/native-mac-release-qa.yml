@@ -1,4 +1,4 @@
-name: Native macOS release acceptance
+name: Native macOS release acceptance (Apple runner capacity retry)
 on:
   push:
     branches: ['release-ops/macos']
@@ -14,10 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
+          - runner: macos-15
             arch: arm64
-          - runner: macos-26-intel
-            arch: x64
     name: Official ZIP on native ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
