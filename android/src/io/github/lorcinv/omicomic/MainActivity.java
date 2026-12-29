@@ -215,6 +215,10 @@ public final class MainActivity extends Activity {
                   int canvasHeight=rootFrame.getHeight()-(args.has("fitAxis")?0:rootFrame.getPaddingBottom());
                   if(canvasHeight>args.optInt("height"))args.put("height",canvasHeight);
                 }
+                if(rootFrame.getWidth()>0&&"width".equals(args.optString("fitAxis"))){
+                  int canvasWidth=rootFrame.getWidth();
+                  if(canvasWidth>args.optInt("width"))args.put("width",canvasWidth);
+                }
                 readerSurface.prepare(args,(value,error)->reply(id,value,error==null?null:explain(error),ReaderCancelledException.causedBy(error)?"READER_CANCELLED":null));return;}
               if(method.equals("readerStats")){reply(id,readerSurface.stats(),null);return;}
               if(method.equals("beginScene")){
@@ -252,8 +256,11 @@ public final class MainActivity extends Activity {
               }
               if(method.equals("isSystemDark")){reply(id,isSystemDark(),null);return;}
               if(method.equals("setFullscreen")){
-                fullscreen=args.optBoolean("enabled");
-                applySystemBars();
+                boolean next=args.optBoolean("enabled");
+                if(fullscreen!=next){
+                  fullscreen=next;
+                  applySystemBars();
+                }
                 reply(id,fullscreen,null);return;
               }
               if(method.equals("setReaderChrome")){

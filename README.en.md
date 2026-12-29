@@ -19,12 +19,12 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-The latest version is **1.2.27** for Windows and macOS, and **1.2.26** for Android.
+The latest version is **1.2.28** for Windows and Android, and **1.2.27** for macOS.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Setup-1.2.27-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Portable-1.2.27-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.26 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-android.apk) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Setup-1.2.28-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Portable-1.2.28-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.28 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-android.apk) |
 | macOS · Apple Silicon (M-series, arm64) | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-arm64.zip) |
 | macOS · Intel (x64) | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip) |
 
@@ -33,7 +33,7 @@ The latest version is **1.2.27** for Windows and macOS, and **1.2.26** for Andro
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.27**　Raises Windows and macOS desktop cover thumbnails from a fixed 360px cap to 576–720px using Android’s power-of-two sampling and aspect-preserving cap (small images are never upscaled), lifts PDF covers up to 720px, and bumps cover cache versions so old 360px covers refresh automatically on update. Reader and detail page previews remain at 360px. Android remains on 1.2.26. [Release notes](docs/releases/v1.2.27.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.28**　Unified 1.2.28 release for Windows and Android: pure-image EPUB / MOBI / AZW3 pages now support wide-spread splitting and rotation on both platforms (with locked rotation across pure-image turns and no double rotation on Android native surfaces), while HTML text pages stay isolated. Windows adds off-thread direct-URL denoise for double-page spreads, bounded WebGL2 texture reuse, and motion-aware panorama inertia throttling for smooth deceleration; Android accelerates native denoise and single-pass color adjustments, refines panorama entry gather transitions, and dynamically lowers filter thread priority during panorama drags to preserve 120Hz smoothness. macOS remains on 1.2.27. [Release notes](docs/releases/v1.2.28.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

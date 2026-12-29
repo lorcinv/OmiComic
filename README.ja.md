@@ -19,12 +19,12 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・macOS が **1.2.27**、Android が **1.2.26** です。
+最新版は Windows・Android が **1.2.28**、macOS が **1.2.27** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Setup-1.2.27-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Portable-1.2.27-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.26 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-android.apk) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Setup-1.2.28-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Portable-1.2.28-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.28 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-android.apk) |
 | macOS · Apple Silicon（M シリーズ、arm64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-arm64.zip) |
 | macOS · Intel（x64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip) |
 
@@ -33,7 +33,7 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.27 の主な更新**　Windows・macOS デスクトップ版の表紙サムネイルを固定 360px 上限から 576–720px に引き上げました。Android と同じ 2 の累乗サンプリングと縦横比維持の上限縮小（小画像は拡大なし）を採用し、PDF 表紙も最大 720px に対応します。キャッシュバージョンを更新したため旧 360px 表紙は自動再生成され、リーダーと詳細ページのプレビューは 360px のまま維持されます。Android は 1.2.26 のままです。 [更新内容](docs/releases/v1.2.27.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.28 の主な更新**　Windows・Android を 1.2.28 に統一しました。両端で EPUB / MOBI / AZW3 の純画像ページの見開き分割と画面回転に対応し（純画像ページ間の回転ロック維持・Android ネイティブの二重回転防止）、HTML テキストページは引き続き保護・分離されます。Windows では見開き時のノイズ除去を高速化し、パノラマ慣性スクロール中の GPU 同時実行制限・リフロー回避アライメント・テクスチャプール上限を追加しました。Android ではネイティブノイズ除去と色補正を高速化し、パノラマ入場の集約アニメーションを整えつつ、ドラッグ中はフィルタ処理の優先度を動的に下げて 120Hz の滑らかさを維持します。macOS は 1.2.27 のままです。 [更新内容](docs/releases/v1.2.28.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

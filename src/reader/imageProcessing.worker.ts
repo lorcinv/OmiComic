@@ -100,10 +100,21 @@ type Pipeline = {
 
 let pipeline: Pipeline | null = null;
 let maxTextureSize = 0;
+let fboVerified = false;
 
 const GPU_SRC_CACHE_TTL_MS = 20_000;
 const MAX_CACHED_SRC_PIXELS = 16_000_000;
+const MAX_WEIGHT_CACHE = 12;
+const MAX_SCRATCH_TEXTURES = 8;
+const MAX_SCRATCH_PIXELS = 24_000_000;
+type PooledScratch = { tex: WebGLTexture; pixels: number };
 let cachedSrcTex: { url: string; tex: WebGLTexture; width: number; height: number; timer: number } | null = null;
+const weightCache = new Map<string, WebGLTexture>();
+const scratchPool = new Map<string, PooledScratch[]>();
+let scratchCount = 0;
+let scratchPixels = 0;
+let scratchIdleTimer = 0;
+type UsedScratch = { key: string; tex: WebGLTexture; pixels: number };
 
 function clearCachedSrcTex() {
   if (!cachedSrcTex) return;
@@ -113,6 +124,116 @@ function clearCachedSrcTex() {
   if (gl && !gl.isContextLost()) {
     try { gl.deleteTexture(entry.tex); } catch {}
   }
+}
+
+function clearScratchAndWeights() {
+  if (scratchIdleTimer && typeof clearTimeout === 'function') {
+    clearTimeout(scratchIdleTimer);
+    scratchIdleTimer = 0;
+  }
+  const lost = !gl || gl.isContextLost();
+  for (const tex of weightCache.values()) {
+    if (!lost) try { gl!.deleteTexture(tex); } catch {}
+  }
+  weightCache.clear();
+  for (const list of scratchPool.values()) {
+    for (const entry of list) {
+      if (!lost) try { gl!.deleteTexture(entry.tex); } catch {}
+    }
+  }
+  scratchPool.clear();
+  scratchCount = 0;
+  scratchPixels = 0;
+}
+
+function touchGpuScratchTtl() {
+  if (scratchIdleTimer && typeof clearTimeout === 'function') clearTimeout(scratchIdleTimer);
+  if (typeof setTimeout === 'function') {
+    scratchIdleTimer = setTimeout(() => {
+      scratchIdleTimer = 0;
+      clearCachedSrcTex();
+      clearScratchAndWeights();
+    }, GPU_SRC_CACHE_TTL_MS) as unknown as number;
+  } else {
+    scratchIdleTimer = 0;
+  }
+}
+
+function acquireScratchTexture(width: number, height: number, usedScratch: UsedScratch[]): WebGLTexture | null {
+  const key = `${width}x${height}`;
+  const pixels = width * height;
+  const bucket = scratchPool.get(key);
+  let tex: WebGLTexture | null = null;
+  if (bucket && bucket.length > 0) {
+    const entry = bucket.pop()!;
+    tex = entry.tex;
+    scratchCount--;
+    scratchPixels -= entry.pixels;
+    if (bucket.length === 0) scratchPool.delete(key);
+  } else {
+    tex = createNearestTexture(gl!.RGBA8, width, height, gl!.RGBA, gl!.UNSIGNED_BYTE, null);
+  }
+  if (tex) usedScratch.push({ key, tex, pixels });
+  return tex;
+}
+
+function releaseScratchTextures(usedScratch: UsedScratch[], succeeded: boolean, preferredKeys: Set<string>) {
+  const lost = !gl || gl.isContextLost();
+  if (lost || !succeeded) {
+    if (!lost) {
+      for (const item of usedScratch) {
+        try { gl!.deleteTexture(item.tex); } catch {}
+      }
+    }
+    return;
+  }
+  const preferred: UsedScratch[] = [];
+  const other: UsedScratch[] = [];
+  for (const item of usedScratch) {
+    if (preferredKeys.has(item.key)) preferred.push(item);
+    else other.push(item);
+  }
+  for (const item of [...preferred, ...other]) {
+    if (item.pixels > MAX_SCRATCH_PIXELS) {
+      try { gl!.deleteTexture(item.tex); } catch {}
+      continue;
+    }
+    let reject = false;
+    while (scratchCount >= MAX_SCRATCH_TEXTURES || scratchPixels + item.pixels > MAX_SCRATCH_PIXELS) {
+      if (!preferredKeys.has(item.key)) {
+        reject = true;
+        break;
+      }
+      let evicted = false;
+      for (const [k, list] of scratchPool) {
+        if (preferredKeys.has(k) || list.length === 0) continue;
+        const stale = list.pop()!;
+        scratchCount--;
+        scratchPixels -= stale.pixels;
+        if (list.length === 0) scratchPool.delete(k);
+        try { gl!.deleteTexture(stale.tex); } catch {}
+        evicted = true;
+        break;
+      }
+      if (!evicted) {
+        reject = true;
+        break;
+      }
+    }
+    if (reject) {
+      try { gl!.deleteTexture(item.tex); } catch {}
+      continue;
+    }
+    let bucket = scratchPool.get(item.key);
+    if (!bucket) {
+      bucket = [];
+      scratchPool.set(item.key, bucket);
+    }
+    bucket.push({ tex: item.tex, pixels: item.pixels });
+    scratchCount++;
+    scratchPixels += item.pixels;
+  }
+  touchGpuScratchTtl();
 }
 
 function touchCachedSrcTex(entry: { url: string; tex: WebGLTexture; width: number; height: number; timer: number }) {
@@ -128,6 +249,8 @@ function touchCachedSrcTex(entry: { url: string; tex: WebGLTexture; width: numbe
 
 function resetPipeline() {
   clearCachedSrcTex();
+  clearScratchAndWeights();
+  fboVerified = false;
   pipeline = null;
 }
 
@@ -595,6 +718,13 @@ function createWeightTexture(
   filterWidth: number,
   useBspline: boolean,
 ): WebGLTexture | null {
+  const key = `${useBspline ? 'b' : 'l'}:${source}:${target}:${Math.round(cropOffset * 1000)}:${Math.round(cropSpan * 1000)}:${Math.round(filterWidth * 10000)}`;
+  const cached = weightCache.get(key);
+  if (cached) {
+    weightCache.delete(key);
+    weightCache.set(key, cached);
+    return cached;
+  }
   const rows = useBspline
     ? bsplineWeights(source, target, cropOffset, cropSpan, filterWidth)
     : lanczosCropWeights(source, target, cropOffset, cropSpan, filterWidth);
@@ -613,13 +743,27 @@ function createWeightTexture(
     data[base + 1] = row.weights.length;
     for (let k = 0; k < row.weights.length; k++) data[base + 2 + k] = row.weights[k];
   }
-  return createNearestTexture(gl!.R32F, stride, target, gl!.RED, gl!.FLOAT, data);
+  const tex = createNearestTexture(gl!.R32F, stride, target, gl!.RED, gl!.FLOAT, data);
+  if (tex) {
+    weightCache.set(key, tex);
+    while (weightCache.size > MAX_WEIGHT_CACHE) {
+      const oldestKey = weightCache.keys().next().value!;
+      const oldestTex = weightCache.get(oldestKey)!;
+      weightCache.delete(oldestKey);
+      try { gl!.deleteTexture(oldestTex); } catch {}
+    }
+  }
+  return tex;
 }
 
 function attachFboTexture(fbo: WebGLFramebuffer, tex: WebGLTexture): boolean {
   gl!.bindFramebuffer(gl!.FRAMEBUFFER, fbo);
   gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, tex, 0);
-  return gl!.checkFramebufferStatus(gl!.FRAMEBUFFER) === gl!.FRAMEBUFFER_COMPLETE;
+  if (!fboVerified) {
+    if (gl!.checkFramebufferStatus(gl!.FRAMEBUFFER) !== gl!.FRAMEBUFFER_COMPLETE) return false;
+    fboVerified = true;
+  }
+  return true;
 }
 
 function bindTextureUnit(unit: number, tex: WebGLTexture, uniform: WebGLUniformLocation | null) {
@@ -641,7 +785,7 @@ function runSeparableResample(
   spanY: number,
   fw: number,
   useBspline: boolean,
-  track: (tex: WebGLTexture | null) => WebGLTexture | null,
+  usedScratch: UsedScratch[],
 ): WebGLTexture | null {
   const needH = outW !== srcW || Math.abs(spanX - srcW) > 0.01 || offX > 0.001;
   const needV = outH !== srcH || Math.abs(spanY - srcH) > 0.01 || offY > 0.001;
@@ -650,8 +794,8 @@ function runSeparableResample(
   let workingW = srcW;
   let workingH = srcH;
   if (needH) {
-    const wTex = track(createWeightTexture(srcW, outW, offX, spanX, fw, useBspline));
-    const hTex = track(createNearestTexture(gl!.RGBA8, outW, workingH, gl!.RGBA, gl!.UNSIGNED_BYTE, null));
+    const wTex = createWeightTexture(srcW, outW, offX, spanX, fw, useBspline);
+    const hTex = acquireScratchTexture(outW, workingH, usedScratch);
     if (!wTex || !hTex || !attachFboTexture(pipe.fbo, hTex)) return null;
     gl!.viewport(0, 0, outW, workingH);
     gl!.useProgram(pipe.lanczosProgram);
@@ -664,8 +808,8 @@ function runSeparableResample(
     workingW = outW;
   }
   if (needV) {
-    const wTex = track(createWeightTexture(srcH, outH, offY, spanY, fw, useBspline));
-    const vTex = track(createNearestTexture(gl!.RGBA8, workingW, outH, gl!.RGBA, gl!.UNSIGNED_BYTE, null));
+    const wTex = createWeightTexture(srcH, outH, offY, spanY, fw, useBspline);
+    const vTex = acquireScratchTexture(workingW, outH, usedScratch);
     if (!wTex || !vTex || !attachFboTexture(pipe.fbo, vTex)) return null;
     gl!.viewport(0, 0, workingW, outH);
     gl!.useProgram(pipe.lanczosProgram);
@@ -687,18 +831,18 @@ function runSeparableGauss(
   height: number,
   sigma: number,
   premul: boolean,
-  track: (tex: WebGLTexture | null) => WebGLTexture | null,
+  usedScratch: UsedScratch[],
 ): WebGLTexture | null {
   if (sigma > 4.8) {
     const sigmaSub = sigma / Math.SQRT2;
-    const mid = runSeparableGauss(pipe, inTex, width, height, sigmaSub, premul, track);
+    const mid = runSeparableGauss(pipe, inTex, width, height, sigmaSub, premul, usedScratch);
     if (!mid) return null;
-    return runSeparableGauss(pipe, mid, width, height, sigmaSub, premul, track);
+    return runSeparableGauss(pipe, mid, width, height, sigmaSub, premul, usedScratch);
   }
   const radius = Math.min(11, Math.max(1, Math.ceil(sigma * 2.3)));
   const invTwoSigmaSq = 1 / (2 * sigma * sigma);
-  const hTex = track(createNearestTexture(gl!.RGBA8, width, height, gl!.RGBA, gl!.UNSIGNED_BYTE, null));
-  const vTex = track(createNearestTexture(gl!.RGBA8, width, height, gl!.RGBA, gl!.UNSIGNED_BYTE, null));
+  const hTex = acquireScratchTexture(width, height, usedScratch);
+  const vTex = acquireScratchTexture(width, height, usedScratch);
   if (!hTex || !vTex) return null;
   gl!.useProgram(pipe.gaussBlurProgram);
   gl!.uniform2i(pipe.gaussBlurUniforms.size, width, height);
@@ -748,6 +892,7 @@ function gpuProcess(
     return null;
   }
   const textures: WebGLTexture[] = [];
+  const usedScratch: UsedScratch[] = [];
   const track = (tex: WebGLTexture | null) => {
     if (tex) textures.push(tex);
     return tex;
@@ -792,7 +937,7 @@ function gpuProcess(
 
     // Sharp base S (also the entire resample stage when denoise is disabled).
     const sharpTex = runSeparableResample(
-      pipe, srcTex, srcW, srcH, outW, outH, offX, offY, spanX, spanY, DISPLAY_FILTER_WIDTH, false, track,
+      pipe, srcTex, srcW, srcH, outW, outH, offX, offY, spanX, spanY, DISPLAY_FILTER_WIDTH, false, usedScratch,
     );
     if (!sharpTex) return null;
 
@@ -824,19 +969,19 @@ function gpuProcess(
     // Smooth halftone-suppressing base L.
     const smoothTex = (needH || needV) && ratio < 0.98
       ? runSeparableResample(
-        pipe, srcTex, srcW, srcH, outW, outH, offX, offY, spanX, spanY, Math.max(0.52, 0.86 - 0.34 * noise), true, track,
+        pipe, srcTex, srcW, srcH, outW, outH, offX, offY, spanX, spanY, Math.max(0.52, 0.86 - 0.34 * noise), true, usedScratch,
       )
-      : runSeparableGauss(pipe, sharpTex, outW, outH, (0.68 + 0.82 * noise) * zscale, true, track);
+      : runSeparableGauss(pipe, sharpTex, outW, outH, (0.68 + 0.82 * noise) * zscale, true, usedScratch);
     if (!smoothTex) return null;
 
     // Scale-removal initial guide J0 (clears 3px and 7-10px H/V moiré waves).
-    const guideTex = runSeparableGauss(pipe, smoothTex, outW, outH, (1.8 + 2.0 * noise) * zscale, true, track);
+    const guideTex = runSeparableGauss(pipe, smoothTex, outW, outH, (1.8 + 2.0 * noise) * zscale, true, usedScratch);
     if (!guideTex) return null;
 
     // Rolling Guidance Pass 1 (dilated 7x7, stride 2 -> covers 13x13) with high-contrast ink barrier.
     const sigmaR1 = 10.0 + 18.0 * noise;
     const sigmaS1 = (2.5 + 2.0 * noise) * zscale;
-    const jointTex1 = track(createNearestTexture(gl.RGBA8, outW, outH, gl.RGBA, gl.UNSIGNED_BYTE, null));
+    const jointTex1 = acquireScratchTexture(outW, outH, usedScratch);
     if (!jointTex1 || !attachFboTexture(pipe.fbo, jointTex1)) return null;
     gl.viewport(0, 0, outW, outH);
     gl.useProgram(pipe.jointBilateralProgram);
@@ -855,7 +1000,7 @@ function gpuProcess(
     // Rolling Guidance Pass 2 (dense 7x7, stride 1) guided by J1 to sharpen recovered macro edges.
     const sigmaR2 = 8.0 + 14.0 * noise;
     const sigmaS2 = (1.7 + 1.1 * noise) * zscale;
-    const jointTex2 = track(createNearestTexture(gl.RGBA8, outW, outH, gl.RGBA, gl.UNSIGNED_BYTE, null));
+    const jointTex2 = acquireScratchTexture(outW, outH, usedScratch);
     if (!jointTex2 || !attachFboTexture(pipe.fbo, jointTex2)) return null;
     gl.viewport(0, 0, outW, outH);
     gl.useProgram(pipe.jointBilateralProgram);
@@ -872,18 +1017,18 @@ function gpuProcess(
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     // Structure tensor on sharp base S (RGBA8).
-    const tensorRawTex = track(createNearestTexture(gl.RGBA8, outW, outH, gl.RGBA, gl.UNSIGNED_BYTE, null));
+    const tensorRawTex = acquireScratchTexture(outW, outH, usedScratch);
     if (!tensorRawTex || !attachFboTexture(pipe.fbo, tensorRawTex)) return null;
     gl.viewport(0, 0, outW, outH);
     gl.useProgram(pipe.tensorInitProgram);
     bindTextureUnit(0, sharpTex, pipe.tensorInitUniforms.sharp);
     gl.uniform2i(pipe.tensorInitUniforms.size, outW, outH);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    const tensorTex = runSeparableGauss(pipe, tensorRawTex, outW, outH, 1.4, false, track);
+    const tensorTex = runSeparableGauss(pipe, tensorRawTex, outW, outH, 1.4, false, usedScratch);
     if (!tensorTex) return null;
 
     // Single-pass Peak-Asymmetry + Macro-Range + Smooth-Valley tone blend mask (.r channel).
-    const maskTex = track(createNearestTexture(gl.RGBA8, outW, outH, gl.RGBA, gl.UNSIGNED_BYTE, null));
+    const maskTex = acquireScratchTexture(outW, outH, usedScratch);
     if (!maskTex || !attachFboTexture(pipe.fbo, maskTex)) return null;
     gl.viewport(0, 0, outW, outH);
     gl.useProgram(pipe.toneMaskProgram);
@@ -913,7 +1058,7 @@ function gpuProcess(
       gl.uniform1i(pipe.composeUniforms.flipY, 1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     } else {
-      const composedTex = track(createNearestTexture(gl.RGBA8, outW, outH, gl.RGBA, gl.UNSIGNED_BYTE, null));
+      const composedTex = acquireScratchTexture(outW, outH, usedScratch);
       if (!composedTex || !attachFboTexture(pipe.fbo, composedTex)) return null;
       gl.viewport(0, 0, outW, outH);
       gl.useProgram(pipe.composeProgram);
@@ -957,6 +1102,7 @@ function gpuProcess(
       gl.bindTexture(gl.TEXTURE_2D, null);
     }
     for (const tex of textures) gl.deleteTexture(tex);
+    releaseScratchTextures(usedScratch, succeeded, new Set([`${outW}x${outH}`, `${outW}x${srcH}`]));
   }
 }
 

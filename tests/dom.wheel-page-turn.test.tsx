@@ -417,4 +417,32 @@ describe('ReaderPage wheel turning and cascading pre-sampling', () => {
     await waitFor(() => expect(document.querySelector('.reader-turn-loading-pill')).toBeNull());
     expect(document.querySelector<HTMLElement>('figure:not([aria-hidden])')?.dataset.readerPageIndex).toBe('4');
   });
+
+  it('uses direct worker URL without mounting eager img for <=12MP ZIP pages with 2% denoise in double-page mode', async () => {
+    const { ready } = await openBook(
+      {
+        readerPageMode: 'double',
+        doublePageFirstSingle: false,
+        smartDetectSpreadPage: false,
+        readerPreloadPages: 0,
+        readerImageAdjustments: { enabled: true, brightness: 100, contrast: 100, gamma: 1, warmth: 0, grayscale: false, invert: false, denoise: 2, sharpen: 0 },
+      },
+      0,
+      { ext: 'jpg', width: 2000, height: 3000, staticJpeg: true, encodedBytes: 1_200_000 },
+    );
+    await waitFor(() => expect(requests.map(r => r.url).sort()).toEqual([url + 'page0.jpg', url + 'page1.jpg']));
+    expect(document.querySelector('.reader-effects-original img')).toBeNull();
+    act(() => {
+      requests[0].reply();
+      requests[1].reply();
+    });
+    await frame();
+    await waitFor(() => expect(ready).toHaveBeenCalled());
+    expect(document.querySelectorAll('.reader-effects.has-processed-image')).toHaveLength(2);
+    expect(document.querySelector('.reader-effects-original img')).toBeNull();
+
+    const stage = document.querySelector<HTMLElement>('.reader-stage')!;
+    fireEvent.wheel(stage, { deltaY: -120, ctrlKey: true });
+    await waitFor(() => expect(document.querySelector('.reader-effects-original img')).not.toBeNull());
+  });
 });

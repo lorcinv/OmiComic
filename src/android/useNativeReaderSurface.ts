@@ -244,9 +244,13 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         if(record.type!=='childList'||!element?.contains(record.target))return false;
         return [...record.addedNodes,...record.removedNodes].some(node=>node instanceof Element&&(node.matches(resizeSelector)||!!node.querySelector(resizeSelector)));
       });
+      const entryStarted=records.some(record=>
+        record.type==='attributes'&&record.attributeName==='data-panorama-entry-phase'&&element?.hasAttribute('data-panorama-entry-phase'));
       if(changed){
         observeLayout();
-        if(!element?.classList.contains('is-panorama'))sendFrame();
+        if(!element?.classList.contains('is-panorama')||entryStarted)sendFrame();
+      }else if(entryStarted){
+        sendFrame();
       }
     });
     if(scene)observer.observe(scene,{attributes:true,childList:true,subtree:true,attributeFilter:['style','class','hidden','aria-hidden','width','height','data-native-image','data-native-preview','data-native-work-key','data-reader-page-crop','data-reader-zoom','data-reader-zoom-anim','data-reader-rotation','data-reader-restoring','data-reader-scrubbing','data-reader-scrub-target','data-reader-entry-pending','data-viewport-ready','data-panorama-jump-phase','data-panorama-entry-phase','data-panorama-jump-direction','data-panorama-transition-role','data-swipe-active','data-mobile-swiping']});
@@ -276,9 +280,16 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
         const stripRectByNode=new Map<HTMLElement,{rect:number[];joinPrevious?:boolean;prevNode?:HTMLElement}>();
         let nativePanorama;
         const missingPages:number[][]=[];
+        const panoramaTransition=element.classList.contains('is-panorama')
+          &&(element.hasAttribute('data-panorama-entry-phase')||element.hasAttribute('data-panorama-jump-phase'));
         if(panoramaRef.current&&element.classList.contains('is-panorama')){
           const {enabled,vertical,rtl,anchorKey,bounds,gestureArea}=panoramaRef.current;
           const state=bounds();
+          if(panoramaTransition){
+            nativePanorama={...state,vertical,rtl,anchorKey,strip:[],missingPages:[],
+              safeArea:safeArea(scene,clip,styleFor,rectFor,vertical),enabled:false};
+            if(gestureArea)gestureArea.current=undefined;
+          }else{
           const dpr=window.devicePixelRatio||1;
           type StripItem={node?:HTMLElement;workKey?:string;url:string;r:DOMRect;rect:number[];alpha:number;cropRect?:number[];half?:string;joinPrevious?:boolean;prevNode?:HTMLElement};
           const readyItems:StripItem[]=[];
@@ -371,6 +382,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
             enabled:!webOwned&&enabled&&state.enabled&&!!element.querySelector('.reader-page-spread.is-panorama-strip')&&!modal&&!previewsOpen
               &&!element.matches('[data-reader-restoring],[data-reader-scrubbing],[data-panorama-jump-phase],[data-panorama-entry-phase]')};
           if(gestureArea)gestureArea.current=nativePanorama.enabled?nativePanorama.safeArea:undefined;
+          }
         }
         const scrubTarget=element.dataset.readerScrubTarget;
         const slots:Array<{url:string;rect:number[];alpha:number;clip?:number[];half?:string;target?:boolean;anchor?:number[];joinPrevious?:boolean;joinAxis?:'x'|'y'}>=[];
@@ -514,7 +526,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
             left:zoomSide(config.left,config,clip,x,y,zoom,-1),
             right:zoomSide(config.right,config,clip,x,y,zoom,1)}});
         }
-        const message={session,pendingSlots,nativePanorama,panoramaSyncAck:nativePanorama?.syncAck,nativeZoomPan,zoomPanSyncAck:nativeZoomPan?.syncAck,zoomAnim,commitAck:config?.commitAck??0,retainedFor:config?.retainedFor,pageKey:config?.pageKey,nativeSwipe,viewportWidth:window.innerWidth,clip:rectangle(clip),rotation,rotationPivot:[roundCssPx(pivot.x),roundCssPx(pivot.y)],slots,expected,visible:[...visible],previews,nativeExpected:expected.length>0,loading:expected.length>slots.length,panorama:element.classList.contains('is-panorama'),panoramaVertical:verticalStrip,scrubbing:element.hasAttribute('data-reader-scrubbing'),zoom,restoring:element.hasAttribute('data-reader-restoring')};
+        const message={session,pendingSlots,nativePanorama,panoramaSyncAck:nativePanorama?.syncAck,panoramaTransition:panoramaTransition||undefined,nativeZoomPan,zoomPanSyncAck:nativeZoomPan?.syncAck,zoomAnim,commitAck:config?.commitAck??0,retainedFor:config?.retainedFor,pageKey:config?.pageKey,nativeSwipe,viewportWidth:window.innerWidth,clip:rectangle(clip),rotation,rotationPivot:[roundCssPx(pivot.x),roundCssPx(pivot.y)],slots,expected,visible:[...visible],previews,nativeExpected:expected.length>0,loading:expected.length>slots.length,panorama:element.classList.contains('is-panorama'),panoramaVertical:verticalStrip,scrubbing:element.hasAttribute('data-reader-scrubbing'),zoom,restoring:element.hasAttribute('data-reader-restoring')};
         const key=JSON.stringify(message);if(key!==last){last=key;if(zoomAnimToken&&zoomAnim)lastZoomAnimToken=zoomAnimToken;androidNotify('readerFrame',{...message,sequence:++geometrySequence});}
       }
     };

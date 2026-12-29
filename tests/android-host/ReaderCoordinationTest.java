@@ -276,4 +276,221 @@ public class ReaderCoordinationTest {
       assertFalse(waiter.isAlive());
     }finally{surface.close();library.close();}
   }
+
+  @Test public void panoramaPreviewYieldsToForegroundBodyAndCancelsWhenSessionChanges()throws Exception{
+    Context context=RuntimeEnvironment.getApplication();
+    LocalLibrary library=new LocalLibrary(context);
+    NativeReaderSurface surface=new NativeReaderSurface(context,library);
+    ExecutorService pool=Executors.newSingleThreadExecutor();
+    try{
+      surface.configure(new org.json.JSONObject().put("session",1).put("active",true).put("reading",true).put("memoryMb",100).put("concurrency",2));
+      CountDownLatch done=new CountDownLatch(1),cancelledDone=new CountDownLatch(1);
+      java.util.concurrent.atomic.AtomicReference<Exception> firstErr=new java.util.concurrent.atomic.AtomicReference<>(),secondErr=new java.util.concurrent.atomic.AtomicReference<>();
+      try(Closeable fg=library.foregroundBody()){
+        surface.panoramaPreview(new org.json.JSONObject().put("session",1).put("sourcePath","/local/missing/a.jpg"),(v,e)->{firstErr.set(e);done.countDown();});
+        assertFalse("panoramaPreview must wait while foregroundBody is active",done.await(150,TimeUnit.MILLISECONDS));
+      }
+      assertTrue("panoramaPreview must resume after foregroundBody completes",done.await(3,TimeUnit.SECONDS));
+      assertNotNull(firstErr.get());
+      assertFalse(ReaderCancelledException.causedBy(firstErr.get()));
+
+      try(Closeable fg=library.foregroundBody()){
+        surface.panoramaPreview(new org.json.JSONObject().put("session",1).put("sourcePath","/local/missing/b.jpg"),(v,e)->{secondErr.set(e);cancelledDone.countDown();});
+        Thread.sleep(60);
+        surface.configure(new org.json.JSONObject().put("session",2).put("active",true).put("reading",true).put("memoryMb",100).put("concurrency",2));
+      }
+      assertTrue(cancelledDone.await(3,TimeUnit.SECONDS));
+      assertTrue("session change must cancel waiting panoramaPreview",ReaderCancelledException.causedBy(secondErr.get()));
+    }finally{pool.shutdownNow();surface.close();library.close();}
+  }
+
+  @Test public void diskCacheClearWithAbortStopsEarlyWhileDefaultClearRemovesAll()throws Exception{
+    File dir=Files.createTempDirectory("omi-cache-abort").toFile();
+    try{
+      DiskCache cache=new DiskCache(dir,4L*1024*1024);
+      for(int i=0;i<5;i++)cache.put("k"+i,new byte[]{1,2,3});
+      assertEquals(5,dir.listFiles().length);
+      cache.clear(()->true);
+      assertEquals("aborting clear immediately must keep all files",5,dir.listFiles().length);
+      java.util.concurrent.atomic.AtomicInteger checks=new java.util.concurrent.atomic.AtomicInteger();
+      cache.clear(()->checks.incrementAndGet()>2);
+      assertEquals("abort after 2 checks must keep at least 3 files",3,dir.listFiles().length);
+      cache.clear();
+      assertEquals("default clear must delete every file",0,dir.listFiles().length);
+    }finally{
+      File[] rest=dir.listFiles();if(rest!=null)for(File f:rest)f.delete();
+      dir.delete();
+    }
+  }
+
+  private static int refClamp(double n){return Math.max(0,Math.min(255,(int)Math.round(n)));}
+  private static double refDetail(double n){return Math.abs(n)<3?0:Math.max(-24,Math.min(24,n));}
+  private static int[] refAdjust(int[] src,int w,int h,org.json.JSONObject s){
+    int[] pixels=src.clone();
+    double noise=s.optDouble("denoise")/100,sharp=s.optDouble("sharpen")*.007;
+    if(noise>0||sharp>0){
+      int[] out=new int[pixels.length];double[] range=new double[256];double sigma=5+noise*14;
+      for(int i=0;i<256;i++)range[i]=Math.exp(-i*i/(2*sigma*sigma));
+      for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+        int p=pixels[y*w+x],r=(p>>16)&255,g=(p>>8)&255,b=p&255;double weight=0,br=0,bg=0,bb=0,rr=0,gg=0,bb2=0,ws=0;
+        for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+          int q=pixels[Math.min(h-1,Math.max(0,y+dy))*w+Math.min(w-1,Math.max(0,x+dx))];int qr=(q>>16)&255,qg=(q>>8)&255,qb=q&255;
+          int spatial=dx==0&&dy==0?4:dx==0||dy==0?2:1;double weightQ=spatial*range[Math.max(Math.abs(qr-r),Math.max(Math.abs(qg-g),Math.abs(qb-b)))];
+          weight+=weightQ;rr+=qr*weightQ;gg+=qg*weightQ;bb2+=qb*weightQ;br+=qr*spatial;bg+=qg*spatial;bb+=qb*spatial;ws+=spatial;
+        }
+        double nr=r+(rr/weight-r)*noise,ng=g+(gg/weight-g)*noise,nb=b+(bb2/weight-b)*noise;
+        out[y*w+x]=(p&0xff000000)|(refClamp(nr+refDetail(nr-br/ws)*sharp)<<16)|(refClamp(ng+refDetail(ng-bg/ws)*sharp)<<8)|refClamp(nb+refDetail(nb-bb/ws)*sharp);
+      }pixels=out;
+    }
+    double gamma=1/Math.max(.5,Math.min(2,s.optDouble("gamma",1))),brightness=s.optDouble("brightness",100)/100,contrast=s.optDouble("contrast",100)/100,sepia=s.optDouble("warmth")*.0035;
+    int[] lut=new int[256];for(int i=0;i<256;i++)lut[i]=refClamp((255*Math.pow(i/255.0,gamma)*brightness-127.5)*contrast+127.5);
+    for(int i=0;i<pixels.length;i++){
+      int p=pixels[i];double r=lut[(p>>16)&255],g=lut[(p>>8)&255],b=lut[p&255];
+      double nr=r*(1-sepia)+(.393*r+.769*g+.189*b)*sepia,ng=g*(1-sepia)+(.349*r+.686*g+.168*b)*sepia,nb=b*(1-sepia)+(.272*r+.534*g+.131*b)*sepia;
+      if(s.optBoolean("grayscale"))nr=ng=nb=.2126*nr+.7152*ng+.0722*nb;
+      if(s.optBoolean("invert")){nr=255-nr;ng=255-ng;nb=255-nb;}
+      pixels[i]=(p&0xff000000)|(refClamp(nr)<<16)|(refClamp(ng)<<8)|refClamp(nb);
+    }
+    return pixels;
+  }
+
+  @Test public void nativeImageAdjustmentsMatchReferenceAndHandleTinyBitmaps()throws Exception{
+    org.json.JSONObject[] cases={
+      new org.json.JSONObject().put("enabled",true).put("denoise",2).put("sharpen",0).put("brightness",100).put("contrast",100).put("gamma",1).put("warmth",0).put("grayscale",false).put("invert",false),
+      new org.json.JSONObject().put("enabled",true).put("denoise",40).put("sharpen",40).put("brightness",100).put("contrast",100).put("gamma",1).put("warmth",0).put("grayscale",false).put("invert",false),
+      new org.json.JSONObject().put("enabled",true).put("denoise",0).put("sharpen",0).put("brightness",115).put("contrast",120).put("gamma",1.2).put("warmth",0).put("grayscale",false).put("invert",false),
+      new org.json.JSONObject().put("enabled",true).put("denoise",15).put("sharpen",20).put("brightness",92).put("contrast",112).put("gamma",0.85).put("warmth",25).put("grayscale",true).put("invert",true),
+    };
+    int[][] dims={{1,1},{2,3},{17,13}};
+    for(int[] dim:dims){
+      int w=dim[0],h=dim[1];
+      int[] src=new int[w*h];
+      Random rng=new Random(1234L+w*31L+h);
+      for(int i=0;i<src.length;i++)src[i]=0xff000000|(rng.nextInt(256)<<16)|(rng.nextInt(256)<<8)|rng.nextInt(256);
+      Bitmap input=Bitmap.createBitmap(src,w,h,Bitmap.Config.ARGB_8888);
+      try{
+        for(org.json.JSONObject fx:cases){
+          int[] expected=refAdjust(src,w,h,fx);
+          Bitmap out=NativeImageAdjustments.apply(input,fx);
+          try{
+            int[] actual=new int[w*h];
+            out.getPixels(actual,0,w,0,0,w,h);
+            int maxDiff=0;
+            for(int i=0;i<actual.length;i++){
+              assertEquals(actual[i]>>>24,expected[i]>>>24);
+              for(int shift:new int[]{16,8,0}){
+                maxDiff=Math.max(maxDiff,Math.abs(((actual[i]>>shift)&255)-((expected[i]>>shift)&255)));
+              }
+            }
+            assertTrue("maxDiff="+maxDiff+" for "+w+"x"+h+" "+fx,maxDiff<=1);
+          }finally{out.recycle();}
+        }
+      }finally{input.recycle();}
+    }
+  }
+
+  private static void pumpMainUntil(CountDownLatch latch,long timeoutMs)throws Exception{
+    long deadline=System.currentTimeMillis()+timeoutMs;
+    while(latch.getCount()>0&&System.currentTimeMillis()<deadline){
+      org.robolectric.shadows.ShadowLooper.idleMainLooper();
+      latch.await(10,TimeUnit.MILLISECONDS);
+    }
+  }
+
+  @Test public void foregroundPrepareWaitsForAdjustmentWhileSpeculativeDoesNotAndConfigureDrainsWaiters()throws Exception{
+    try(org.robolectric.android.controller.ActivityController<android.app.Activity> controller=Robolectric.buildActivity(android.app.Activity.class).setup()){
+      android.app.Activity activity=controller.get();
+      android.widget.FrameLayout parent=new android.widget.FrameLayout(activity);
+      activity.setContentView(parent);
+      LocalLibrary library=new LocalLibrary(activity);
+      NativeReaderSurface surface=new NativeReaderSurface(activity,library);
+      parent.addView(surface);
+      Bitmap bm=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888);
+      bm.eraseColor(Color.rgb(120,140,160));
+      CountDownLatch releaseBlock=new CountDownLatch(1);
+      try{
+        org.json.JSONObject fx=new org.json.JSONObject().put("enabled",true).put("denoise",2).put("sharpen",0).put("brightness",100).put("contrast",100).put("gamma",1).put("warmth",0).put("grayscale",false).put("invert",false);
+        surface.configure(new org.json.JSONObject().put("session",1).put("active",true).put("reading",true).put("memoryMb",100).put("concurrency",2).put("effects",fx));
+        String url="https://omi.local/media/adj-test?v=1";
+        Class<?> rasterCls=Class.forName(NativeReaderSurface.class.getName()+"$Raster");
+        Constructor<?> ctor=rasterCls.getDeclaredConstructor(String.class,Bitmap.class,int.class,int.class,int.class,int.class);
+        ctor.setAccessible(true);
+        Object raster=ctor.newInstance(url,bm,32,32,1,1);
+        synchronized(field(surface,"cacheLock")){
+          ((Map<String,Object>)field(surface,"cache")).put(url,raster);
+        }
+        Method displayReady=NativeReaderSurface.class.getDeclaredMethod("displayReady",rasterCls);
+        displayReady.setAccessible(true);
+        assertFalse((boolean)displayReady.invoke(surface,raster));
+
+        // Block adjustWork so we can verify gating deterministically.
+        ThreadPoolExecutor adjustWork=(ThreadPoolExecutor)field(surface,"adjustWork");
+        CountDownLatch blockStarted=new CountDownLatch(adjustWork.getMaximumPoolSize());
+        for(int i=0;i<adjustWork.getMaximumPoolSize();i++){
+          adjustWork.execute(()->{blockStarted.countDown();try{releaseBlock.await(5,TimeUnit.SECONDS);}catch(InterruptedException ignored){}});
+        }
+        assertTrue(blockStarted.await(2,TimeUnit.SECONDS));
+
+        CountDownLatch specDone=new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Exception> specErr=new java.util.concurrent.atomic.AtomicReference<>();
+        surface.prepare(new org.json.JSONObject().put("session",1).put("url",url).put("workKey","k1").put("prefetch",true).put("width",32).put("height",32),(v,e)->{specErr.set(e);specDone.countDown();});
+        pumpMainUntil(specDone,2000);
+        assertEquals("speculative prepare must not wait for adjustWork",0,specDone.getCount());
+        assertNull(specErr.get());
+        assertTrue("adjustWork must stay capped at 2 background threads",adjustWork.getMaximumPoolSize()<=2);
+
+        Field panoramaBaseField=NativeReaderSurface.class.getDeclaredField("panoramaBase");
+        panoramaBaseField.setAccessible(true);
+        Class<?> frameCls=Class.forName(NativeReaderSurface.class.getName()+"$Frame");
+        Constructor<?> frameCtor=frameCls.getDeclaredConstructor();
+        frameCtor.setAccessible(true);
+        panoramaBaseField.set(surface,frameCtor.newInstance());
+        CountDownLatch panoMotionDone=new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Exception> panoMotionErr=new java.util.concurrent.atomic.AtomicReference<>();
+        surface.prepare(new org.json.JSONObject().put("session",1).put("url",url).put("workKey","k1").put("prefetch",false).put("fitAxis","width").put("width",32).put("height",32),(v,e)->{panoMotionErr.set(e);panoMotionDone.countDown();});
+        pumpMainUntil(panoMotionDone,2000);
+        assertEquals("panorama foreground prepare during active motion must not wait for adjustWork",0,panoMotionDone.getCount());
+        assertNull(panoMotionErr.get());
+        panoramaBaseField.set(surface,null);
+
+        CountDownLatch panoEntryDone=new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean panoReadyAtReply=new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<Exception> panoEntryErr=new java.util.concurrent.atomic.AtomicReference<>();
+        surface.prepare(new org.json.JSONObject().put("session",1).put("url",url).put("workKey","k1").put("prefetch",false).put("fitAxis","width").put("width",32).put("height",32),(v,e)->{
+          panoEntryErr.set(e);
+          try{panoReadyAtReply.set((boolean)displayReady.invoke(surface,raster));}catch(Exception ex){throw new RuntimeException(ex);}
+          panoEntryDone.countDown();
+        });
+
+        CountDownLatch fgDone=new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean readyAtReply=new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<Exception> fgErr=new java.util.concurrent.atomic.AtomicReference<>();
+        surface.prepare(new org.json.JSONObject().put("session",1).put("url",url).put("workKey","k1").put("prefetch",false).put("width",32).put("height",32),(v,e)->{
+          fgErr.set(e);
+          try{readyAtReply.set((boolean)displayReady.invoke(surface,raster));}catch(Exception ex){throw new RuntimeException(ex);}
+          fgDone.countDown();
+        });
+        pumpMainUntil(fgDone,180);
+        assertEquals("panorama entry foreground prepare must wait for adjustment completion",1,panoEntryDone.getCount());
+        assertEquals("foreground prepare must wait for adjustment completion",1,fgDone.getCount());
+        releaseBlock.countDown();
+        pumpMainUntil(panoEntryDone,3000);
+        pumpMainUntil(fgDone,3000);
+        assertEquals(0,panoEntryDone.getCount());
+        assertNull(panoEntryErr.get());
+        assertTrue("displayReady must be true when panorama entry prepare replies",panoReadyAtReply.get());
+        assertEquals(0,fgDone.getCount());
+        assertNull(fgErr.get());
+        assertTrue("displayReady must be true when foreground prepare replies",readyAtReply.get());
+
+        // Verify configure() changing effects drains pending adjustWaiters without hanging.
+        org.json.JSONObject fx2=new org.json.JSONObject().put("enabled",true).put("denoise",6).put("sharpen",0).put("brightness",100).put("contrast",100).put("gamma",1).put("warmth",0).put("grayscale",false).put("invert",false);
+        CountDownLatch drained=new CountDownLatch(1);
+        Map<String,List<Runnable>> waiters=(Map<String,List<Runnable>>)field(surface,"adjustWaiters");
+        waiters.computeIfAbsent("synthetic\n"+fx.toString(),ignored->new ArrayList<>()).add(drained::countDown);
+        surface.configure(new org.json.JSONObject().put("session",1).put("active",true).put("reading",true).put("memoryMb",100).put("concurrency",2).put("effects",fx2));
+        assertTrue("configure changing effects must drain adjustWaiters",drained.await(1,TimeUnit.SECONDS));
+      }finally{releaseBlock.countDown();surface.close();library.close();bm.recycle();}
+    }
+  }
 }

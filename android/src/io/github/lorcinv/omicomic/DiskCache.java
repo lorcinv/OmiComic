@@ -58,10 +58,14 @@ final class DiskCache {
       if (file.delete() && retainedBytes >= 0) retainedBytes = Math.max(0, retainedBytes - len);
     } catch (Exception ignored) {}
   }
-  synchronized void clear() {
+  synchronized void clear() { clear(null); }
+  synchronized void clear(java.util.function.BooleanSupplier abort) {
     epoch++;
     File[] files=directory.listFiles();
-    if(files!=null)for(File file:files)if(file.isFile())file.delete();
+    if(files!=null)for(File file:files){
+      if(abort!=null&&abort.getAsBoolean())break;
+      if(file.isFile())file.delete();
+    }
     retainedBytes=-1;
   }
 }

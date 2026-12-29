@@ -19,12 +19,12 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows 和 macOS 最新版为 **1.2.27**，Android 最新版为 **1.2.26**。
+Windows 和 Android 最新版为 **1.2.28**，macOS 最新版为 **1.2.27**。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Setup-1.2.27-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-Portable-1.2.27-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.26 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.26/OmiComic-1.2.26-android.apk) |
+| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Setup-1.2.28-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Portable-1.2.28-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.28 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-android.apk) |
 | macOS · Apple Silicon（M 系列，arm64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-arm64.zip) |
 | macOS · Intel（x64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip) |
 
@@ -33,7 +33,7 @@ Windows 和 macOS 最新版为 **1.2.27**，Android 最新版为 **1.2.26**。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.27 更新亮点**　Windows、macOS 桌面端封面缩略图从 360px 固定上限提升到 576–720px，沿用和 Android 一致的 2 的幂次采样加等比封顶策略（小图不放大），PDF 封面同步提至最高 720px；升级封面缓存版本，覆盖安装后旧封面会自动刷新，阅读器和详情页内页预览保持 360px 不变。Android 保持 1.2.26。 [本次更新](docs/releases/v1.2.27.md) · [版本记录](docs/releases/README.md)
+> **1.2.28 更新亮点**　Windows、Android 统一升级至 1.2.28：双端 EPUB / MOBI / AZW3 纯图页恢复跨页拆分和画面旋转（支持锁旋转、避免 Android 双重旋转），HTML 文字页继续隔离保护；Windows 优化双页降噪响应并为全景惯性期补齐 GPU 并发限流、无回流对齐与纹理池上限；Android 优化原生降噪与单通道色彩调整速度、完善全景入场聚拢衔接，并在全景拖动期将滤镜动态降为后台优先级以保持 120Hz 流畅度。macOS 保持 1.2.27。 [本次更新](docs/releases/v1.2.28.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

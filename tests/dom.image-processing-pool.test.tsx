@@ -449,3 +449,163 @@ it('reuses cachedKey GPU fast-path to skip prepare and falls back transparently 
 
   cancel1(); cancel2();
 });
+
+it('throttles GPU processing to one urgent URL lane with cooldown and defers non-URL bitmaps during inertia', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+  const { holdDisplayInertia, displaySamplingMoving } = await import('../src/reader/displaySampling');
+  const { queueImageProcessing } = await import('../src/reader/processingClient');
+
+  const results: string[] = [];
+  const prepare1 = vi.fn(async () => makeBitmap(1200, 1800));
+  const prepare2 = vi.fn(async () => makeBitmap(1200, 1800));
+  const prepareCancel = vi.fn(async () => makeBitmap(1200, 1800));
+  let release = () => {};
+  const cancels: Array<() => void> = [];
+
+  try {
+    // Dispatch an in-flight non-URL job before inertia starts so its bitmap returns mid-inertia.
+    const inflightBitmap = makeBitmap(500, 750);
+    const inflightCancelBitmap = makeBitmap(500, 750);
+    cancels.push(queueImageProcessing(prepare1, 20, 0, r => { if (r.bitmap) results.push('prep-done'); }, { urgent: true, rank: 0 }));
+    cancels.push(queueImageProcessing(prepareCancel, 20, 0, r => { if (r.bitmap) results.push('prep-cancelled'); }, { urgent: true, rank: 0 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    const prepWorker = MockWorker.instances[0];
+    const prepMsg = prepWorker.posted[0];
+    const prepCancelWorker = MockWorker.instances[1];
+    const prepCancelMsg = prepCancelWorker.posted[0];
+
+    // Begin panorama inertia.
+    release = holdDisplayInertia();
+    expect(displaySamplingMoving()).toBe(true);
+
+    // Non-URL returning mid-inertia must defer delivery until inertia settles.
+    prepWorker.reply({ id: prepMsg.id, bitmap: inflightBitmap });
+    expect(results).toEqual([]);
+    expect(inflightBitmap.close).not.toHaveBeenCalled();
+
+    // A deferred bitmap cancelled before settle must be closed immediately.
+    prepCancelWorker.reply({ id: prepCancelMsg.id, bitmap: inflightCancelBitmap });
+    expect(inflightCancelBitmap.close).not.toHaveBeenCalled();
+    cancels[1]();
+    expect(inflightCancelBitmap.close).toHaveBeenCalledOnce();
+
+    // During inertia, non-URL and non-urgent URL jobs wait, and urgent URL jobs run at most 1 at a time with 32ms cooldown.
+    cancels.push(queueImageProcessing(prepare2, 20, 0, r => { if (r.bitmap) results.push('prep-queued'); }, { urgent: true, rank: 0 }));
+    cancels.push(queueImageProcessing(null, 20, 0, r => { if (r.bitmap) results.push('url-offscreen'); }, { url: 'omicomic-image://page/off', urgent: false, rank: 1 }));
+    cancels.push(queueImageProcessing(null, 20, 0, r => { if (r.bitmap) results.push('url-u1'); }, { url: 'omicomic-image://page/u1', urgent: true, rank: 0 }));
+    cancels.push(queueImageProcessing(null, 20, 0, r => { if (r.bitmap) results.push('url-u2'); }, { url: 'omicomic-image://page/u2', urgent: true, rank: 0 }));
+
+    // Clear the 32ms cooldown from the two finished pre-inertia jobs so one urgent URL lane can run.
+    vi.advanceTimersByTime(31);
+    expect(MockWorker.instances.flatMap(w => w.posted).filter(m => m.url)).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    const activeUrls = MockWorker.instances.flatMap(w => w.posted).filter(m => m.url);
+    expect(activeUrls).toHaveLength(1);
+    expect(activeUrls[0].url).toBe('omicomic-image://page/u1');
+    expect(prepare2).not.toHaveBeenCalled();
+
+    // Completing u1 starts a 32ms cooldown before u2 can be dispatched.
+    const u1Worker = MockWorker.instances.find(w => w.posted.some(m => m.url === 'omicomic-image://page/u1'))!;
+    u1Worker.reply({ id: activeUrls[0].id, bitmap: makeBitmap(400, 600) });
+    expect(results).toEqual(['url-u1']);
+    vi.advanceTimersByTime(31);
+    expect(MockWorker.instances.flatMap(w => w.posted).filter(m => m.url === 'omicomic-image://page/u2')).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(MockWorker.instances.flatMap(w => w.posted).filter(m => m.url === 'omicomic-image://page/u2')).toHaveLength(1);
+
+    // Release inertia and wait past REST_MS (160ms): deferred bitmap delivers, queued jobs start.
+    release();
+    release = () => {};
+    vi.advanceTimersByTime(160);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(displaySamplingMoving()).toBe(false);
+    expect(results).toContain('prep-done');
+    expect(results).not.toContain('prep-cancelled');
+    expect(prepare2).toHaveBeenCalledTimes(1);
+    expect(MockWorker.instances.flatMap(w => w.posted).filter(m => m.url === 'omicomic-image://page/off')).toHaveLength(1);
+  } finally {
+    release();
+    for (const c of cancels) c();
+    vi.advanceTimersByTime(25_000);
+  }
+});
+
+it('defers non-direct panorama ReaderImageEffects jobs during inertia without forced layout or status flash', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+  const { holdDisplayInertia } = await import('../src/reader/displaySampling');
+  const { default: ReaderImageEffects } = await import('../src/components/ReaderImageEffects');
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage,
+    clearRect: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    left: 0, top: 0, right: 400, bottom: 600, x: 0, y: 0, width: 400, height: 600, toJSON() {},
+  });
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private cb: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe() { this.cb([{ isIntersecting: true }]); }
+    disconnect() {}
+    unobserve() {}
+  });
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  });
+  vi.stubGlobal('createImageBitmap', vi.fn(async () => makeBitmap(400, 600)));
+
+  let release = holdDisplayInertia();
+  try {
+    const view = render(
+      <ReaderImageEffects
+        sourceKey="pano-defer"
+        gammaId="gamma"
+        allowOffscreenMotion
+        settings={{ ...DEFAULT_ADJUSTMENTS, enabled: true, denoise: 2, sharpen: 0 }}
+        sourceWidth={1200}
+        sourceHeight={1800}
+      >
+        <img
+          className="reader-image"
+          src="omicomic-image://page/pano-defer"
+          style={{ width: '400px', height: '600px' }}
+        />
+      </ReaderImageEffects>,
+    );
+    const img = view.container.querySelector('img') as HTMLImageElement;
+    Object.defineProperty(img, 'complete', { configurable: true, value: true });
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 1200 });
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 1800 });
+    img.decode = vi.fn(async () => {});
+
+    await act(async () => { vi.advanceTimersByTime(0); });
+    expect(rectSpy).not.toHaveBeenCalled();
+    expect(MockWorker.instances).toHaveLength(0);
+    expect(view.container.querySelector('.reader-processing-status')).toBeNull();
+
+    // Once inertia settles, ReaderImageEffects starts the deferred denoise job and commits the processed canvas.
+    await act(async () => {
+      release();
+      release = () => {};
+      vi.advanceTimersByTime(160);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const worker = MockWorker.instances.find(w => w.posted.some(m => m.cacheKey === 'pano-defer' && typeof m.denoise === 'number'));
+    expect(worker).toBeTruthy();
+    const job = worker!.posted.find(m => m.cacheKey === 'pano-defer' && typeof m.denoise === 'number')!;
+    await act(async () => {
+      worker!.reply({ id: job.id, bitmap: makeBitmap(400, 600), width: 400, height: 600, cachedKey: 'pano-defer' });
+    });
+    expect(view.container.firstElementChild?.getAttribute('data-processing')).toBe('ready');
+    expect(view.container.querySelector('canvas.reader-processed-image')).not.toBeNull();
+    view.unmount();
+  } finally {
+    release();
+    vi.advanceTimersByTime(25_000);
+  }
+});

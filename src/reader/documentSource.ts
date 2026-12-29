@@ -8,6 +8,7 @@ import { needsCompatiblePdf } from '../android/webviewCapabilities';
 import { loadPdfRuntime } from './loadPdfRuntime';
 import { androidChapterPresentation, countAndroidTextPages, paginateChapter, type ChapterPages, TEXT_PAGE_WIDTH, TEXT_PAGE_HEIGHT } from './androidChapterLayout';
 import { epubOutline, pdfOutline, type ReaderOutlineEntry } from './readerOutline';
+import { parseSplitIdentity } from '../../electron/shared/splitPages';
 
 export interface DocumentPage {
   url: string;
@@ -35,7 +36,7 @@ export class DocumentSource {
     const source=preparedDocuments.get(resource.resourceKey);
     if(!source||source.closed||source.purpose!=='thumbnail'||!source.openedResource)return;
     source.references++;source.purpose='reader';foregroundDocuments.add(source);void window.omicomic.setDocumentPurpose?.(source.id,'reader').catch(()=>undefined);
-    const id=resource.requestedPageId??(resource.readerInit?.progress?.currentPageIndex===startIndex?resource.readerInit.progress.currentPageId:undefined),chapter=/^epub-(?:chapter|text):(\d+)/.exec(id??'');
+    const id=parseSplitIdentity(resource.requestedPageId??(resource.readerInit?.progress?.currentPageIndex===startIndex?resource.readerInit.progress.currentPageId:undefined)).identity,chapter=/^epub-(?:chapter|text):(\d+)/.exec(id??'');
     try{if(chapter&&source.documentPages)await source.layoutChapter(Number(chapter[1]));}catch(error){source.releaseReader();throw error;}
     source.openedResource.readerInit=resource.readerInit;source.openedResource.requestedPageId=resource.requestedPageId;
     return{source,resource:source.openedResource};
@@ -230,7 +231,7 @@ export class DocumentSource {
       for(const chapter of chapters)if(chapter.fixedLayout){this.fixedChapters.add(chapter.index);this.chapterCounts.set(chapter.index,1);}
       this.rebuildPages();
       const savedId=this.resource.requestedPageId??(this.resource.readerInit?.progress?.currentPageIndex===this.startIndex?this.resource.readerInit.progress.currentPageId:undefined);
-      const saved=/^epub-(?:chapter|text):(\d+)/.exec(savedId??'');
+      const saved=/^epub-(?:chapter|text):(\d+)/.exec(parseSplitIdentity(savedId).identity??'');
       const chapter=(saved&&this.chapterStarts.has(Number(saved[1]))) ? Number(saved[1])
         : chapters[Math.max(0,Math.min(this.startIndex,chapters.length-1))]?.index ?? -1;
       if(chapter>=0){

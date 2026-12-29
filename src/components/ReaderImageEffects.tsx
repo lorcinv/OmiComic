@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import type { ImageAdjustments } from '../../electron/shared/readerPreferences';
 import { queueImageProcessing, processingPreviewSize, processingPreviewEdge, processingPreviewPixels, type ImageProcessingHandle } from '../reader/processingClient';
 import useReaderDisplaySampling from '../hooks/useReaderDisplaySampling';
-import { alignDisplayRaster } from '../reader/displayGeometry';
+import { afterDisplaySamplingMotion, displaySamplingMoving, queueDisplayRasterCommit } from '../reader/displaySampling';
+import { alignDisplayRaster, alignDisplayRasterLayout } from '../reader/displayGeometry';
 import useReaderViewportRaster from '../hooks/useReaderViewportRaster';
 import { preferDesktopViewportDisplay } from '../reader/desktopDisplayPolicy';
 import { isAndroid } from '../platform';
@@ -30,8 +31,29 @@ export function GammaFilter({ id, gamma }: { id: string; gamma: number }) {
     <feFuncB type="gamma" amplitude="1" exponent={1 / gamma} offset="0" />
   </feComponentTransfer></filter></defs></svg>;
 }
+function readInlineBox(element: HTMLElement): { width: number; height: number } | null {
+  const child = element.querySelector<HTMLElement>('.reader-effects-original > .reader-image');
+  const w = child ? Number.parseFloat(child.style.width) : 0;
+  const h = child ? Number.parseFloat(child.style.height) : 0;
+  return w > 0 && h > 0 ? { width: w, height: h } : null;
+}
+
 export default function ReaderImageEffects({ panoramaPixels, children, directUrl, placeholder, serialSampling, allowOffscreenMotion = false, samplingRank, requireOriginal = false, deferOffscreenOriginal = false, allowProgressiveOriginal = false, rotated = false, settings, gammaId, sourceKey, alignmentKey = '', layoutKey = '', processable = true, sampleable = true, onRasterBytes, onPrepared, onReadinessChange, sourceWidth, sourceHeight, sourceBytes, nativeZoom = false, viewportActive = true, samplingPriority, deferSampling = false, parallelDecode = false }: { panoramaPixels?: {url:string;decoded:boolean}; children: ReactNode; directUrl?: string; placeholder?: ReactNode; serialSampling?: boolean; allowOffscreenMotion?: boolean; samplingRank?: number; requireOriginal?: boolean; deferOffscreenOriginal?: boolean; allowProgressiveOriginal?: boolean; rotated?: boolean; settings: ImageAdjustments; gammaId: string; sourceKey: string; alignmentKey?: string; layoutKey?: string; processable?: boolean; sampleable?: boolean; onRasterBytes?: (bytes: number) => void; onPrepared?: () => void; onReadinessChange?: (ready:boolean) => void; sourceWidth?: number; sourceHeight?: number; sourceBytes?: number; nativeZoom?: boolean; viewportActive?: boolean; samplingPriority?: boolean; deferSampling?: boolean; parallelDecode?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
+  const sizeBoxRef = useRef<{ width: number; height: number } | null>(null);
+  const alignCanvasForState = (canvas: HTMLCanvasElement, element: HTMLElement): (() => void) => {
+    if (displaySamplingMoving() && sizeBoxRef.current && sizeBoxRef.current.width > 0 && sizeBoxRef.current.height > 0) {
+      const spreadScale = Number(element.closest<HTMLElement>('.reader-page-spread')?.style.scale) || 1;
+      alignDisplayRasterLayout(canvas, sizeBoxRef.current.width, sizeBoxRef.current.height, window.devicePixelRatio || 1, spreadScale);
+      return afterDisplaySamplingMotion(() => {
+        if (canvas.isConnected && canvas.width && canvas.height && host.current === element) {
+          alignDisplayRaster(canvas, element);
+        }
+      });
+    }
+    alignDisplayRaster(canvas, element);
+    return () => {};
+  };
   const [visible, setVisible] = useState(false), [sizeKey, setSizeKey] = useState('');
   const [processed, setProcessed] = useState<{ url: string; key: string; source: string } | null>(null), [status, setStatus] = useState('');
   const [processedBitmap, setProcessedBitmap] = useState<{ key: string; source: string } | null>(null);
@@ -54,11 +76,33 @@ export default function ReaderImageEffects({ panoramaPixels, children, directUrl
   useLayoutEffect(() => {
     const element = host.current;
     if (!element || !processable || (!desktopImage && !processing)) return;
+    let measureWait = () => {};
+    let alignWait = () => {};
     const measure = () => {
+      measureWait();
+      measureWait = () => {};
+      if (displaySamplingMoving()) {
+        const inline = readInlineBox(element) ?? sizeBoxRef.current;
+        if (!inline) {
+          measureWait = afterDisplaySamplingMotion(measure);
+          return;
+        }
+        sizeBoxRef.current = inline;
+        const density = window.devicePixelRatio || 1;
+        const w = Math.min(sourceWidth || Infinity, Math.round(inline.width * density));
+        const h = Math.min(sourceHeight || Infinity, Math.round(inline.height * density));
+        if (processedCanvas.current && processedCanvas.current.width && processedCanvas.current.height) {
+          alignWait();
+          alignWait = alignCanvasForState(processedCanvas.current, element);
+        }
+        setSizeKey(`${w}:${h}`);
+        return;
+      }
       const box = element.getBoundingClientRect(), density = window.devicePixelRatio || 1;
       const scale = Number(element.closest<HTMLElement>('.reader-page-spread')?.style.scale) || 1;
       const cssW = element.offsetWidth || box.width / scale;
       const cssH = element.offsetHeight || box.height / scale;
+      if (cssW > 0 && cssH > 0) sizeBoxRef.current = { width: cssW, height: cssH };
       const w = Math.min(sourceWidth || Infinity, Math.round(cssW * density));
       const h = Math.min(sourceHeight || Infinity, Math.round(cssH * density));
       if (processing && displayedProcessedRef.current && processedCanvas.current && w > 0 && h > 0 && w * h <= processingPreviewPixels && Math.max(w, h) <= processingPreviewEdge) {
@@ -79,25 +123,29 @@ export default function ReaderImageEffects({ panoramaPixels, children, directUrl
                 ctx.imageSmoothingQuality = 'high';
                 ctx.drawImage(orig, 0, 0, target.width, target.height);
               }
-              alignDisplayRaster(canvas, element);
+              alignWait();
+              alignWait = alignCanvasForState(canvas, element);
               allocations.processed(canvas.width * canvas.height * 4);
               syncPaintedResizeRef.current = true;
             } catch {}
           } else if (canvas.width && canvas.height) {
-            alignDisplayRaster(canvas, element);
+            alignWait();
+            alignWait = alignCanvasForState(canvas, element);
           }
         } else if (processedCanvas.current.width && processedCanvas.current.height) {
-          alignDisplayRaster(processedCanvas.current, element);
+          alignWait();
+          alignWait = alignCanvasForState(processedCanvas.current, element);
         }
         triggerResizeProcessingRef.current?.(w, h);
       } else if (processedCanvas.current && processedCanvas.current.width && processedCanvas.current.height) {
-        alignDisplayRaster(processedCanvas.current, element);
+        alignWait();
+        alignWait = alignCanvasForState(processedCanvas.current, element);
       }
       setSizeKey(`${w}:${h}`);
     };
     const resize = new ResizeObserver(measure);
     resize.observe(element); window.addEventListener('resize', measure); measure();
-    return () => { resize.disconnect(); window.removeEventListener('resize', measure); };
+    return () => { measureWait(); alignWait(); resize.disconnect(); window.removeEventListener('resize', measure); };
   }, [desktopImage, processable, processing, sourceWidth, sourceHeight, layoutKey]);
   useEffect(() => {
     const element = host.current;
@@ -117,18 +165,28 @@ export default function ReaderImageEffects({ panoramaPixels, children, directUrl
   const syncPaintedResizeRef = useRef(false);
   const runtimePropsRef = useRef({ desktopImage, rotated, directUrl, sourceWidth, sourceHeight });
   runtimePropsRef.current = { desktopImage, rotated, directUrl, sourceWidth, sourceHeight };
+  const motionStartWaitRef = useRef<() => void>(() => {});
+  const pendingCommitRef = useRef<(() => void) | null>(null);
+  const inlineAlignWaitRef = useRef<() => void>(() => {});
   // Both surfaces can coexist during zoom. Keep accounting with the source
   // owner, including its final release when another book reuses this element.
-  const allocations=useMemo(()=>{let sampled=0,viewport=0,processedBytes=0;const owner=onRasterBytes;const emit=()=>owner?.(sampled+viewport+processedBytes);return {
+  const allocations=useMemo(()=>{let sampled=0,viewport=0,processedBytes=0,processedWait=()=>{};const owner=onRasterBytes;const emit=()=>owner?.(sampled+viewport+processedBytes);return {
     sampled:(bytes:number)=>{sampled=bytes;emit();},
     viewport:(bytes:number)=>{viewport=bytes;emit();},
-    processed:(bytes:number)=>{processedBytes=bytes;emit();},
+    processed:(bytes:number)=>{processedBytes=bytes;processedWait();processedWait=afterDisplaySamplingMotion(()=>emit());},
+    disposeProcessed:()=>{processedWait();processedWait=()=>{};processedBytes=0;emit();},
   };},[sourceKey]);
   const cancelActiveJob = () => {
     if (adjustTimerRef.current !== null) {
       clearTimeout(adjustTimerRef.current);
       adjustTimerRef.current = null;
     }
+    motionStartWaitRef.current();
+    motionStartWaitRef.current = () => {};
+    pendingCommitRef.current?.();
+    pendingCommitRef.current = null;
+    inlineAlignWaitRef.current();
+    inlineAlignWaitRef.current = () => {};
     const active = activeJobRef.current;
     if (active) {
       activeJobRef.current = null;
@@ -146,7 +204,7 @@ export default function ReaderImageEffects({ panoramaPixels, children, directUrl
       pendingBitmapRef.current.bitmap.close();
       pendingBitmapRef.current = null;
     }
-    allocations.processed(0);
+    allocations.disposeProcessed();
   }, [sourceKey, allocations]);
   useEffect(() => {
     if (!processing) {
@@ -205,42 +263,75 @@ export default function ReaderImageEffects({ panoramaPixels, children, directUrl
         const resizeTarget = processingPreviewSize(imgW, imgH, box.width, box.height, window.devicePixelRatio || 1);
         return createImageBitmap(image, { resizeWidth: resizeTarget.width, resizeHeight: resizeTarget.height, resizeQuality: 'high', premultiplyAlpha: 'premultiply' });
       };
+      const applyProcessedBitmap = (bitmap: ImageBitmap) => {
+        const canvas = processedCanvas.current;
+        if (canvas && displayedProcessedRef.current && processedBitmapRef.current?.source === jobWant.sourceKey && !processedOwner.current) {
+          pendingBitmapRef.current?.bitmap.close();
+          pendingBitmapRef.current = null;
+          const next = latestWantRef.current;
+          if (syncPaintedResizeRef.current && next && next.processing && next.visible && next.sourceKey === jobWant.sourceKey && next.params === jobWant.params && next.key !== jobWant.key) {
+            bitmap.close();
+            startJob(next);
+            return;
+          }
+          syncPaintedResizeRef.current = false;
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const ctx = canvas.getContext('2d');
+          if (ctx) ctx.drawImage(bitmap, 0, 0);
+          bitmap.close();
+          if (host.current) {
+            inlineAlignWaitRef.current();
+            inlineAlignWaitRef.current = alignCanvasForState(canvas, host.current);
+          }
+          allocations.processed(canvas.width * canvas.height * 4);
+          setProcessedBitmap({ key: jobWant.key, source: jobWant.sourceKey });
+          setStatus('');
+        } else {
+          pendingBitmapRef.current?.bitmap.close();
+          pendingBitmapRef.current = { bitmap, key: jobWant.key, source: jobWant.sourceKey };
+          if (processedOwner.current) { URL.revokeObjectURL(processedOwner.current.url); processedOwner.current = null; }
+          setProcessed(null);
+          setProcessedBitmap({ key: jobWant.key, source: jobWant.sourceKey });
+          setStatus('');
+        }
+        const next = latestWantRef.current;
+        if (next && next.processing && next.visible && next.sourceKey === jobWant.sourceKey && next.params === jobWant.params && next.key !== jobWant.key) {
+          startJob(next);
+        }
+      };
       const dispose = queueImageProcessing(prepare, jobWant.denoise, jobWant.sharpen, result => {
         if (activeJobRef.current?.key !== jobWant.key) { result.bitmap?.close(); return; }
+        if (result.bitmap) {
+          if (displaySamplingMoving()) {
+            const bitmap = result.bitmap;
+            const removeCommit = queueDisplayRasterCommit(() => {
+              pendingCommitRef.current = null;
+              if (activeJobRef.current?.key !== jobWant.key) { bitmap.close(); return; }
+              activeJobRef.current = null;
+              if (processingJob.current === jobRecord.cancel) processingJob.current = undefined;
+              applyProcessedBitmap(bitmap);
+            }, processingPriority.current.urgent);
+            pendingCommitRef.current = () => {
+              if (removeCommit()) {
+                if (activeJobRef.current?.key === jobWant.key) {
+                  activeJobRef.current = null;
+                  if (processingJob.current === jobRecord.cancel) processingJob.current = undefined;
+                }
+                bitmap.close();
+              }
+            };
+            return;
+          }
+          activeJobRef.current = null;
+          if (processingJob.current === jobRecord.cancel) processingJob.current = undefined;
+          applyProcessedBitmap(result.bitmap);
+          return;
+        }
         activeJobRef.current = null;
         if (processingJob.current === jobRecord.cancel) processingJob.current = undefined;
         let succeeded = false;
-        if (result.bitmap) {
-          succeeded = true;
-          const canvas = processedCanvas.current;
-          if (canvas && displayedProcessedRef.current && processedBitmapRef.current?.source === jobWant.sourceKey && !processedOwner.current) {
-            pendingBitmapRef.current?.bitmap.close();
-            pendingBitmapRef.current = null;
-            const next = latestWantRef.current;
-            if (syncPaintedResizeRef.current && next && next.processing && next.visible && next.sourceKey === jobWant.sourceKey && next.params === jobWant.params && next.key !== jobWant.key) {
-              result.bitmap.close();
-              startJob(next);
-              return;
-            }
-            syncPaintedResizeRef.current = false;
-            canvas.width = result.bitmap.width;
-            canvas.height = result.bitmap.height;
-            const ctx = canvas.getContext('2d');
-            if (ctx) ctx.drawImage(result.bitmap, 0, 0);
-            result.bitmap.close();
-            if (host.current) alignDisplayRaster(canvas, host.current);
-            allocations.processed(canvas.width * canvas.height * 4);
-            setProcessedBitmap({ key: jobWant.key, source: jobWant.sourceKey });
-            setStatus('');
-          } else {
-            pendingBitmapRef.current?.bitmap.close();
-            pendingBitmapRef.current = { bitmap: result.bitmap, key: jobWant.key, source: jobWant.sourceKey };
-            if (processedOwner.current) { URL.revokeObjectURL(processedOwner.current.url); processedOwner.current = null; }
-            setProcessed(null);
-            setProcessedBitmap({ key: jobWant.key, source: jobWant.sourceKey });
-            setStatus('');
-          }
-        } else if (result.blob) {
+        if (result.blob) {
           succeeded = true;
           pendingBitmapRef.current?.bitmap.close();
           pendingBitmapRef.current = null;
@@ -285,6 +376,18 @@ export default function ReaderImageEffects({ panoramaPixels, children, directUrl
     }
     const adjusting = previousProcessing.current.source === sourceKey && previousProcessing.current.parameters !== parameters;
     previousProcessing.current = { source: sourceKey, parameters };
+    const hasDirectUrl = Boolean(desktopImage && !rotated && directUrl && sourceWidth && sourceHeight);
+    if (!adjusting && allowOffscreenMotion && !hasDirectUrl && displaySamplingMoving()) {
+      motionStartWaitRef.current();
+      motionStartWaitRef.current = afterDisplaySamplingMotion(() => {
+        motionStartWaitRef.current = () => {};
+        const latest = latestWantRef.current;
+        if (!latest || !latest.processing || !latest.visible || activeJobRef.current) return;
+        if (processedOwner.current?.key === latest.key || (processedBitmapRef.current?.source === latest.sourceKey && processedBitmapRef.current.key === latest.key)) return;
+        startJob(latest);
+      });
+      return;
+    }
     if (adjusting) {
       adjustTimerRef.current = window.setTimeout(() => {
         adjustTimerRef.current = null;
@@ -304,8 +407,9 @@ export default function ReaderImageEffects({ panoramaPixels, children, directUrl
     const ctx = canvas.getContext('2d');
     if (ctx) ctx.drawImage(pending.bitmap, 0, 0);
     pending.bitmap.close();
-    if (host.current) alignDisplayRaster(canvas, host.current);
+    const alignWait = host.current ? alignCanvasForState(canvas, host.current) : () => {};
     allocations.processed(canvas.width * canvas.height * 4);
+    return alignWait;
   }, [processedBitmap, sourceKey, allocations]);
   const exactProcessed = !nativeZoom && processing && ((Boolean(processedUrl) && processed?.key === processingKey && processedUrl === decodedProcessed) || (processedBitmap?.source === sourceKey && processedBitmap.key === processingKey));
   const displayProcessed = !nativeZoom && processing && ((Boolean(processedUrl) && processedUrl === decodedProcessed) || processedBitmap?.source === sourceKey);
@@ -398,13 +502,15 @@ export default function ReaderImageEffects({ panoramaPixels, children, directUrl
   useLayoutEffect(() => {
     const canvas = processedCanvas.current, element = host.current;
     if (!displayProcessed || !canvas || !canvas.width || !canvas.height || !element) return;
+    let alignWait = () => {};
     const align = (event?: Event) => {
       if ((event as CustomEvent<{ displayAligned?: boolean }> | undefined)?.detail?.displayAligned) return;
-      alignDisplayRaster(canvas, element);
+      alignWait();
+      alignWait = alignCanvasForState(canvas, element);
     };
     const spread = element.closest('.reader-page-spread');
     spread?.addEventListener('omi-reader-aligned', align); align();
-    return () => spread?.removeEventListener('omi-reader-aligned', align);
+    return () => { alignWait(); spread?.removeEventListener('omi-reader-aligned', align); };
   }, [displayProcessed, processedBitmap, sourceKey, alignmentKey, sizeKey]);
   useLayoutEffect(() => { readiness.current?.(finalPrepared); if (finalPrepared) prepared.current?.(); return () => readiness.current?.(false); }, [sourceKey, finalPrepared]);
   return <div ref={host} className={`reader-effects ${displayProcessed ? 'has-processed-image' : ''} ${showFit ? 'has-display-raster' : ''} ${hidePending ? 'is-display-pending' : ''}`} style={{ filter: imageFilter(settings, gammaId) }} data-display-sampling={displayPending ? 'pending' : sampled.ready ? 'ready' : 'original'} data-processing={status && status !== '正在处理画面…' ? 'error' : exactProcessed ? 'ready' : processing ? 'pending' : 'original'}>

@@ -15,7 +15,7 @@ export function isReaderCenter(x: number, y: number, box: Pick<DOMRect, 'left'|'
   const rx=(x-box.left)/box.width,ry=(y-box.top)/box.height;
   return rx>=.25&&rx<=.75&&ry>=.25&&ry<=.75;
 }
-export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey: string, options: {panorama?: boolean; vertical?: boolean; pageSwipe?: boolean; doubleTapZoom?: boolean; nativeZoomAnim?: boolean | (() => boolean); suppressPanoramaPan?: (x: number, y: number) => boolean; rotation?: number; domRotated?: boolean; onBegin?:()=>void} = {}) {
+export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey: string, options: {panorama?: boolean; vertical?: boolean; pageSwipe?: boolean; doubleTapZoom?: boolean; nativeZoomAnim?: boolean | (() => boolean); suppressPanoramaPan?: (x: number, y: number) => boolean; rotation?: number; domRotated?: boolean | (() => boolean); onBegin?:()=>void} = {}) {
   const [view, setView] = useState(initial), current = useRef(initial), committedScale = useRef(initial.scale), config=useRef(options);config.current=options;
   const points = useRef(new Map<number, {x:number;y:number}>());
   const drag = useRef<{x:number;y:number;view:View;distance:number}|null>(null);
@@ -42,6 +42,7 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
     if(flush&&next)apply(next,true,false);
   };
   const useNativeZoomAnim = () => typeof config.current.nativeZoomAnim === 'function' ? config.current.nativeZoomAnim() : Boolean(config.current.nativeZoomAnim);
+  const isDomRotated = () => typeof config.current.domRotated === 'function' ? config.current.domRotated() : config.current.domRotated !== false;
   const clearNativeZoomAnim = () => {
     pendingNativeZoomAnim.current = null;
     if (stage.current) delete stage.current.dataset.readerZoomAnim;
@@ -71,7 +72,7 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
     const raw = spreadSize(fit);
     const rotation = config.current.rotation ?? 0;
     if (Math.abs(rotation) <= 0.001) return raw;
-    return (config.current.domRotated === false || Boolean(fit)) ? rotatedBoundingSize(raw, rotation) : raw;
+    return (!isDomRotated() || Boolean(fit)) ? rotatedBoundingSize(raw, rotation) : raw;
   };
   const origin = (box: DOMRect, fit?: {width:number;height:number}) => {
     const element=stage.current,center={x:box.left+box.width/2,y:box.top+box.height/2};
@@ -126,10 +127,11 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
       value.y,
       config.current.panorama ? 1 : value.scale,
       config.current.panorama ? (config.current.vertical ? 'vertical' : 'horizontal') : undefined,
-      config.current.panorama || config.current.domRotated === false ? 0 : (config.current.rotation ?? 0),
+      config.current.panorama || !isDomRotated() ? 0 : (config.current.rotation ?? 0),
     );
     if ('translate' in motion && motion.translate !== undefined) spread.style.translate = String(motion.translate);
     if ('rotate' in motion && motion.rotate !== undefined) spread.style.rotate = String(motion.rotate);
+    else if (!('transform' in motion)) spread.style.removeProperty('rotate');
     if ('scale' in motion && motion.scale !== undefined) spread.style.scale = String(motion.scale);
     if ('transform' in motion && motion.transform !== undefined) spread.style.transform = String(motion.transform);
   };
@@ -418,5 +420,5 @@ export default function useReaderZoom(stage: RefObject<HTMLDivElement>, resetKey
       start.view.y+=current.current.y-before.y;
     }
   };
-  return {active:Math.abs(view.scale-1)>.001,hasOverflow,get scale(){return current.current.scale;},get x(){return current.current.x;},get y(){return current.current.y;},setScale,toggleAt,zoomAnchor,stop:interrupt,canDoubleClick:()=>!panned.current&&!caught.current&&!pinching.current,stoppedInertiaTap:()=>stoppedInertiaTap.current,clampPan,panBounds,panBy,panTo:(x:number,y:number)=>{interrupt();apply({...current.current,x,y});},pageOverflow:()=>pageOverflow.current,reset:()=>reset(),down,move,up,cancel,style:readerMotionStyle(view.x,view.y,options.panorama?1:view.scale,options.panorama?(options.vertical?'vertical':'horizontal'):undefined,options.panorama||options.domRotated===false?0:(options.rotation??0)) as CSSProperties};
+  return {active:Math.abs(view.scale-1)>.001,hasOverflow,get scale(){return current.current.scale;},get x(){return current.current.x;},get y(){return current.current.y;},setScale,toggleAt,zoomAnchor,stop:interrupt,canDoubleClick:()=>!panned.current&&!caught.current&&!pinching.current,stoppedInertiaTap:()=>stoppedInertiaTap.current,clampPan,panBounds,panBy,panTo:(x:number,y:number)=>{interrupt();apply({...current.current,x,y});},pageOverflow:()=>pageOverflow.current,reset:()=>reset(),down,move,up,cancel,style:readerMotionStyle(view.x,view.y,options.panorama?1:view.scale,options.panorama?(options.vertical?'vertical':'horizontal'):undefined,options.panorama||(typeof options.domRotated==='function'?!options.domRotated():options.domRotated===false)?0:(options.rotation??0)) as CSSProperties};
 }

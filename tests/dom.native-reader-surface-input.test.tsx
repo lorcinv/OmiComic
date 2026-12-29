@@ -259,8 +259,20 @@ it('sends every mounted panorama slot without expanding clipped coverage and dis
   expect(geometry().nativePanorama.strip).toMatchObject([{url:'clear'}]);
   expect(geometry().slots).toHaveLength(1);
   for(const attr of ['data-reader-restoring','data-reader-scrubbing','data-panorama-entry-phase','data-panorama-jump-phase']){
-    await mutations(()=>stage.setAttribute(attr,'true'));nextFrame();expect(geometry().nativePanorama.enabled).toBe(false);
-    await mutations(()=>stage.removeAttribute(attr));nextFrame();expect(geometry().nativePanorama.enabled).toBe(true);
+    await mutations(()=>stage.setAttribute(attr,'true'));nextFrame();
+    expect(geometry().nativePanorama.enabled).toBe(false);
+    if(attr==='data-panorama-entry-phase'||attr==='data-panorama-jump-phase'){
+      expect(geometry().panoramaTransition).toBe(true);
+      expect(geometry().nativePanorama.strip).toEqual([]);
+      expect(geometry().slots).toHaveLength(1);
+    }else{
+      expect(geometry().panoramaTransition).toBeUndefined();
+      expect(geometry().nativePanorama.strip).toMatchObject([{url:'clear'}]);
+    }
+    await mutations(()=>stage.removeAttribute(attr));nextFrame();
+    expect(geometry().nativePanorama.enabled).toBe(true);
+    expect(geometry().panoramaTransition).toBeUndefined();
+    expect(geometry().nativePanorama.strip).toMatchObject([{url:'clear'}]);
   }
   const dialog=document.createElement('dialog');
   await mutations(()=>{dialog.open=true;document.body.append(dialog);});nextFrame();

@@ -2785,4 +2785,46 @@ public class ReaderMotionTest {
     assertEquals("pinch-out landing at 1x must match pure base",Color.RED,screen.getPixel(width/2,height/2));
     assertNull("pinch-out at 1x must clear shown.current",get(presentations.get("base"),"current"));
   }
+
+  @Test public void panoramaTransitionSkipsJoinSnapUntilCleared()throws Exception{
+    start("p0");
+    Bitmap bmp=Bitmap.createBitmap(100,200,Bitmap.Config.ARGB_8888);
+    bmp.eraseColor(Color.WHITE);
+    try{
+      Class<?> rasterClass=Class.forName(NativeReaderSurface.class.getName()+"$Raster");
+      Constructor<?> ctor=rasterClass.getDeclaredConstructor(String.class,Bitmap.class,int.class,int.class,int.class,int.class);
+      ctor.setAccessible(true);
+      synchronized(get(surface,"cacheLock")){
+        Map<String,Object> cache=(Map<String,Object>)get(surface,"cache");
+        cache.put("p0",ctor.newInstance("p0",bmp,100,200,1,1));
+        cache.put("p1",ctor.newInstance("p1",bmp,100,200,1,1));
+      }
+      JSONArray slots=new JSONArray()
+        .put(new JSONObject().put("url","p0").put("rect",new JSONArray(new float[]{0,0,100,200})).put("alpha",1))
+        .put(new JSONObject().put("url","p1").put("rect",new JSONArray(new float[]{102,0,202,200})).put("alpha",1));
+      JSONObject transitioning=new JSONObject().put("session",1).put("viewportWidth",width)
+        .put("clip",new JSONArray(new int[]{0,0,width,200})).put("zoom",1)
+        .put("panorama",true).put("panoramaVertical",false).put("panoramaTransition",true)
+        .put("slots",slots);
+      invoke(surface,"applyFrame",new Class[]{JSONObject.class},transitioning);
+      Object frame1=get(surface,"current");
+      assertNotNull(frame1);
+      List<?> s1=(List<?>)get(frame1,"slots");
+      RectF r1a=(RectF)get(s1.get(0),"rect");
+      RectF r1b=(RectF)get(s1.get(1),"rect");
+      assertEquals("panoramaTransition must preserve the 2px animated gap",100f,r1a.right,0.01f);
+      assertEquals("panoramaTransition must preserve the 2px animated gap",102f,r1b.left,0.01f);
+      assertTrue("panoramaTransitionActive should be true during transition",Boolean.TRUE.equals(get(surface,"panoramaTransitionActive")));
+
+      JSONObject settled=new JSONObject(transitioning.toString()).put("panoramaTransition",false);
+      invoke(surface,"applyFrame",new Class[]{JSONObject.class},settled);
+      Object frame2=get(surface,"current");
+      List<?> s2=(List<?>)get(frame2,"slots");
+      RectF r2a=(RectF)get(s2.get(0),"rect");
+      RectF r2b=(RectF)get(s2.get(1),"rect");
+      assertEquals("settled panorama frame must snap the 2px seam closed",r2b.left,r2a.right,0.01f);
+      assertEquals("settled panorama frame must keep the center-closest anchor fixed",102f,r2b.left,0.01f);
+      assertFalse("panoramaTransitionActive should be false after transition",Boolean.TRUE.equals(get(surface,"panoramaTransitionActive")));
+    }finally{bmp.recycle();}
+  }
 }

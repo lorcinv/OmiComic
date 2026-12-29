@@ -48,6 +48,9 @@ final class LocalLibrary {
   private final java.util.concurrent.ConcurrentHashMap<String,Long> cancelledPreviewAt=new java.util.concurrent.ConcurrentHashMap<>();
   Closeable foregroundBody(){return bodies.enter();}
   void awaitPreviewTurn()throws InterruptedException{bodies.awaitIdle();}
+  boolean awaitPreviewTurn(java.util.function.BooleanSupplier cancelled)throws InterruptedException{
+    return bodies.awaitIdle(cancelled);
+  }
   void cancelPendingPreviews(){previewGeneration.incrementAndGet();cancelledPreviewAt.clear();bodies.wake();}
   void cancelPreview(String url){
     if(url==null||url.isEmpty())return;
@@ -245,8 +248,11 @@ final class LocalLibrary {
       fileAccess.writeLock().lock();try{
         if(readerSessionActive.get()||epoch!=readerSessionEpoch.get())return;
         for(Doc doc:documents.values())synchronized(doc){closeDetailPage(doc);}
-        archivePages.clear();nativeArchives.release();previewArchives.release();readerPages.clear();clearSourceCopies();
+        archivePages.clear();nativeArchives.release();previewArchives.release();clearSourceCopies();
       }finally{fileAccess.writeLock().unlock();}
+      if(!readerSessionActive.get()&&epoch==readerSessionEpoch.get()){
+        readerPages.clear(()->readerSessionActive.get()||epoch!=readerSessionEpoch.get());
+      }
     });
   }
   private void clearSourceCopies(){File[] files=cache.listFiles();if(files!=null)for(File file:files)if(file.isFile())file.delete();}

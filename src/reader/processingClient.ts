@@ -1,4 +1,5 @@
 import { isAndroid } from '../platform';
+import { afterDisplaySamplingMotion, displaySamplingMoving } from './displaySampling';
 
 export interface ImageProcessingResult {
   bitmap?: ImageBitmap;
@@ -39,6 +40,7 @@ interface Work {
   sharpen: number;
   urgent: boolean;
   rank: number;
+  discard?: () => void;
   finish: (result: ImageProcessingResult) => void;
 }
 
@@ -47,6 +49,7 @@ interface Lane {
   task: Work | null;
   idleTimer: number;
   deadlineTimer: number;
+  cooldown: number;
   lastUrl: string;
   cachedKey: string;
 }
@@ -63,11 +66,21 @@ function desiredLaneCount(): number {
 let lanes: Lane[] = [];
 const waiting: Work[] = [];
 let sequence = 0;
+let motionWake: (() => void) | null = null;
+let motionCooldown = 0;
+
+function scheduleMotionWake(): void {
+  if (motionWake) return;
+  motionWake = afterDisplaySamplingMotion(() => {
+    motionWake = null;
+    next();
+  });
+}
 
 function ensureLanes(): Lane[] {
   const count = desiredLaneCount();
   while (lanes.length < count) {
-    lanes.push({ worker: null, task: null, idleTimer: 0, deadlineTimer: 0, lastUrl: '', cachedKey: '' });
+    lanes.push({ worker: null, task: null, idleTimer: 0, deadlineTimer: 0, cooldown: 0, lastUrl: '', cachedKey: '' });
   }
   return lanes;
 }
@@ -85,6 +98,8 @@ function scheduleIdleShutdown(lane: Lane): void {
   window.clearTimeout(lane.idleTimer);
   lane.idleTimer = window.setTimeout(() => {
     if (!lane.task && lane.worker) {
+      window.clearTimeout(lane.cooldown);
+      lane.cooldown = 0;
       lane.worker.terminate();
       lane.worker = null;
       lane.lastUrl = '';
@@ -132,6 +147,8 @@ function start(lane: Lane, task: Work): void {
     lane.deadlineTimer = 0;
     lane.task = null;
     if (recreate && lane.worker) {
+      window.clearTimeout(lane.cooldown);
+      lane.cooldown = 0;
       lane.worker.terminate();
       lane.worker = null;
       lane.lastUrl = '';
@@ -139,10 +156,38 @@ function start(lane: Lane, task: Work): void {
     }
     if (task.cancelled) {
       result.bitmap?.close();
+    } else if (result.bitmap && !task.url && displaySamplingMoving()) {
+      const bitmap = result.bitmap;
+      const remove = afterDisplaySamplingMotion(() => {
+        task.discard = undefined;
+        if (task.cancelled) { bitmap.close(); return; }
+        task.finish(result);
+      });
+      task.discard = () => { remove(); bitmap.close(); };
     } else {
       task.finish(result);
     }
-    next();
+    if (displaySamplingMoving()) {
+      if (!motionCooldown) {
+        motionCooldown = window.setTimeout(() => {
+          motionCooldown = 0;
+          next();
+        }, 32);
+      }
+      if (!lane.cooldown) {
+        lane.cooldown = window.setTimeout(() => {
+          lane.cooldown = 0;
+          next();
+        }, 32);
+      }
+      if (waiting.length > 0) scheduleMotionWake();
+    } else {
+      if (motionCooldown) {
+        window.clearTimeout(motionCooldown);
+        motionCooldown = 0;
+      }
+      next();
+    }
   };
 
   let worker = lane.worker;
@@ -268,14 +313,35 @@ function start(lane: Lane, task: Work): void {
 function next(): void {
   const pool = ensureLanes();
   const limit = desiredLaneCount();
+  for (let i = waiting.length - 1; i >= 0; i--) {
+    if (waiting[i].cancelled) waiting.splice(i, 1);
+  }
+  const moving = displaySamplingMoving();
+  if (!moving && motionCooldown) {
+    window.clearTimeout(motionCooldown);
+    motionCooldown = 0;
+  }
+  let activeCount = 0;
+  for (let i = 0; i < limit; i++) {
+    if (pool[i].task) activeCount++;
+  }
   while (true) {
-    while (waiting.length && waiting[0].cancelled) waiting.shift();
-    const task = waiting[0];
-    if (!task) break;
+    if (moving && (activeCount >= 1 || motionCooldown)) {
+      if (waiting.length > 0) scheduleMotionWake();
+      break;
+    }
+    const index = moving
+      ? waiting.findIndex(item => item.urgent && Boolean(item.url) && !item.prepare)
+      : waiting.length > 0 ? 0 : -1;
+    if (index < 0) {
+      if (moving && waiting.length > 0) scheduleMotionWake();
+      break;
+    }
+    const task = waiting[index];
     let lane: Lane | undefined;
     if (task.cacheKey || task.url) {
       for (let i = 0; i < limit; i++) {
-        if (!pool[i].task && pool[i].worker && ((task.cacheKey && pool[i].cachedKey === task.cacheKey) || (task.url && pool[i].lastUrl === task.url))) {
+        if (!pool[i].task && !pool[i].cooldown && pool[i].worker && ((task.cacheKey && pool[i].cachedKey === task.cacheKey) || (task.url && pool[i].lastUrl === task.url))) {
           lane = pool[i];
           break;
         }
@@ -283,14 +349,15 @@ function next(): void {
     }
     if (!lane) {
       for (let i = 0; i < limit; i++) {
-        if (!pool[i].task) {
+        if (!pool[i].task && !pool[i].cooldown) {
           lane = pool[i];
           break;
         }
       }
     }
     if (!lane) break;
-    waiting.shift();
+    waiting.splice(index, 1);
+    activeCount++;
     start(lane, task);
   }
   for (let i = 0; i < limit; i++) {
@@ -330,6 +397,8 @@ export function queueImageProcessing(
   const cancel = () => {
     if (task.cancelled) return;
     task.cancelled = true;
+    task.discard?.();
+    task.discard = undefined;
     const index = waiting.indexOf(task);
     if (index >= 0) {
       waiting.splice(index, 1);
