@@ -1,0 +1,82 @@
+name: Native macOS release acceptance
+on:
+  push:
+    branches: ['release-ops/macos']
+    paths: ['.github/workflows/native-mac-release-qa.yml']
+permissions:
+  contents: read
+env:
+  RELEASE_SHA: 7fdce933d43ba7f79c9af79aee0caa590a819fec
+  RELEASE_VERSION: 1.2.28
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-26-intel
+            arch: x64
+    name: Official ZIP on native ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - name: Verify exact released source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "Release SHA $(git rev-parse HEAD)"
+          sw_vers; uname -m
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Check version and native architecture
+        run: node -e "const p=require('./package.json'); if(p.desktopVersion!==process.env.RELEASE_VERSION || process.arch!==process.env.TARGET_ARCH) throw Error(JSON.stringify([p.desktopVersion, process.arch]));console.log(p.desktopVersion,process.arch);"
+      - run: npm ci
+      - name: Package unmodified release
+        run: npm run dist:mac
+      - name: Extract and verify the actual ZIP
+        run: |
+          set -euo pipefail
+          ZIP="release/OmiComic-$RELEASE_VERSION-mac-$TARGET_ARCH.zip"
+          test -s "$ZIP"
+          unzip -tq "$ZIP" >/dev/null
+          ditto -x -k "$ZIP" "$RUNNER_TEMP/verified"
+          APP="$RUNNER_TEMP/verified/OmiComic.app"
+          EXE="$APP/Contents/MacOS/OmiComic"
+          test -x "$EXE"; test "$(lipo -archs "$EXE")" = "${TARGET_ARCH/x64/x86_64}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$RELEASE_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")" = "$RELEASE_VERSION"
+          echo "OMICOMIC_PACKAGED_EXE=$EXE" >> "$GITHUB_ENV"
+          shasum -a 256 "$ZIP"
+      - name: Exercise packaged native reader
+        run: |
+          set -euo pipefail
+          mkdir -p mac-qa
+          node --test --test-reporter=tap tests/apple-desktop.electron.cjs | tee mac-qa/native.tap
+          grep -Eq '^# fail 0$' mac-qa/native.tap
+          grep -Eq '^# cancelled 0$' mac-qa/native.tap
+          grep -Eq '^# skipped 0$' mac-qa/native.tap
+          grep -Eq '^# todo 0$' mac-qa/native.tap
+          grep -Ei '^ok [0-9]+ - large epub webp plays and returns' mac-qa/native.tap
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: OmiComic-1.2.28-native-${{ matrix.arch }}
+          path: |
+            release/*.zip
+            mac-qa/native.tap
+            test-results/apple-desktop/*.png
+            test-results/apple-desktop/result.json
+          if-no-files-found: error
+          retention-days: 30
