@@ -20,6 +20,7 @@ import useMobileLayout from "./hooks/useMobileLayout";
 import { cancelMobileNavigation, mobileNavigate, mobileNavigationEpoch, observeMobileNavigationLifecycle } from "./hooks/mobileNavigation";
 import type { AppSettings, OmiComicAppData, ReadingProgress, 操作结果, 阅读打开上下文, 阅读资源结果, 页面名称 } from "./types";
 import { flushReaderAutoRead } from './reader/autoReadSettings';
+import { setViewMemoryPersistence } from './library/viewMemory';
 import "./styles/pageTransitions.css";
 
 function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
@@ -290,6 +291,8 @@ function App({ externalOpenRequestId }: { externalOpenRequestId?: number }) {
       setUiLanguage(result.data.settings.language);
       // An external file owns the startup screen until it opens or reports an error.
       if (initialFileOpen || isAndroid()) await 外部启动检查.current;
+      if (cancelled) return;
+      await setViewMemoryPersistence(result.data.settings.rememberBrowsePosition === true, { hydrate: true });
       if (cancelled) return;
       const enabled = result.data.settings.showHomePage !== false;
       const startup = effectiveStartupPage(result.data.settings);

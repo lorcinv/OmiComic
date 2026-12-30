@@ -3142,5 +3142,6 @@ export const messages: Record<string, readonly [string, string]> = {
   "详情页收藏 / 取消收藏": ["Toggle favorite on detail page", "詳細ページでお気に入り切り替え"],
   "详情页开始 / 继续阅读": ["Start/continue reading on detail page", "詳細ページから読み始める"],
   "详情页打开所在目录": ["Open folder from detail page", "詳細ページから保存先を開く"],
-  "详情页加入书架": ["Add to shelf from detail page", "詳細ページから本棚へ追加"]
+  "详情页加入书架": ["Add to shelf from detail page", "詳細ページから本棚へ追加"],
+  "记住上次浏览位置": ["Remember last browse position", "前回の閲覧位置を記憶"]
 };

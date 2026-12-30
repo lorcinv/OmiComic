@@ -65,6 +65,15 @@ test('desktop startup tabs persist across service restarts and invalid values re
   assert.equal(effectiveStartupPage((await f.load().读取应用数据()).settings), 'directory');
 });
 
+test('rememberBrowsePosition defaults off and persists toggles across service restarts', async t => {
+  const f = await fixture(t, { settings: {} });
+  assert.equal((await f.service.读取应用数据()).settings.rememberBrowsePosition, false);
+  await f.service.更新设置({ rememberBrowsePosition: true });
+  assert.equal((await f.load().读取应用数据()).settings.rememberBrowsePosition, true);
+  await f.service.更新设置({ rememberBrowsePosition: false });
+  assert.equal((await f.load().读取应用数据()).settings.rememberBrowsePosition, false);
+});
+
 test('fresh desktop reading defaults use single LTR pages with panorama disabled and preserve explicit choices', async t => {
   const f = await fixture(t), initial = await f.service.读取应用数据();
   assert.equal(initial.settings.readerDefaultPanorama, false);

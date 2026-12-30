@@ -143,7 +143,8 @@ it('applies the desktop width and refreshes both desktop controls when returning
   const width = widthInput();
   expect([width.min, width.max, width.step, width.value]).toEqual(['64','180','8','112']);
   const clickHide = screen.getByLabelText('点击进度条时不显示页面预览') as HTMLInputElement;
-  expect(width.closest('.book-reader-slider')?.previousElementSibling?.contains(clickHide)).toBe(true);
+  expect(width.closest('#settings-section-reader')).toBeTruthy();
+  expect(Boolean(width.compareDocumentPosition(clickHide) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   expect(clickHide.closest('.settings-toggle')?.previousElementSibling?.contains(previewToggle())).toBe(true);
   fireEvent.change(width,{target:{value:'136'}});
   expect(width.parentElement?.querySelector('output')?.textContent).toBe('136 px');

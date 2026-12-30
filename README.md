@@ -19,13 +19,13 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows 和 Android 最新版为 **1.2.28**，macOS 最新版为 **1.2.27**。
+Windows 和 Android 最新版为 **1.2.29**，M 系列 Mac 最新版为 **1.2.28**，Intel Mac 最新版为 **1.2.27**。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Setup-1.2.28-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Portable-1.2.28-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.28 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-android.apk) |
-| macOS · Apple Silicon（M 系列，arm64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-arm64.zip) |
+| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Setup-1.2.29-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Portable-1.2.29-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.29 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-android.apk) |
+| macOS · Apple Silicon（M 系列，arm64） | [1.2.28 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-mac-arm64.zip) |
 | macOS · Intel（x64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip) |
 
 - **Windows**：安装版运行 EXE 按提示安装；免安装版完整解压后运行 `OmiComic.exe`。
@@ -33,7 +33,7 @@ Windows 和 Android 最新版为 **1.2.28**，macOS 最新版为 **1.2.27**。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.28 更新亮点**　Windows、Android 统一升级至 1.2.28：双端 EPUB / MOBI / AZW3 纯图页恢复跨页拆分和画面旋转（支持锁旋转、避免 Android 双重旋转），HTML 文字页继续隔离保护；Windows 优化双页降噪响应并为全景惯性期补齐 GPU 并发限流、无回流对齐与纹理池上限；Android 优化原生降噪与单通道色彩调整速度、完善全景入场聚拢衔接，并在全景拖动期将滤镜动态降为后台优先级以保持 120Hz 流畅度。macOS 保持 1.2.27。 [本次更新](docs/releases/v1.2.28.md) · [版本记录](docs/releases/README.md)
+> **1.2.29 更新亮点**　Windows、Android 统一升级至 1.2.29：在「设置 → 默认阅读」新增「记住上次浏览位置」开关（默认关闭），开启后跨重启保留资源库、书架、收藏、书签、最近阅读（桌面端含临时存放）的翻阅位置与目录位置，关闭时自动清除已保存记录，侧边栏/设置/详情/标签及临时筛选状态不持久化；同时规整双端所有混合设置分类的排序，下拉、步进与滑块放上方，勾选项集中放下方。M 系列 Mac 保持 1.2.28，Intel Mac 保持 1.2.27。 [本次更新](docs/releases/v1.2.29.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

@@ -19,13 +19,13 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・Android が **1.2.28**、macOS が **1.2.27** です。
+最新版は Windows・Android が **1.2.29**、Apple Silicon Mac が **1.2.28**、Intel Mac が **1.2.27** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Setup-1.2.28-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Portable-1.2.28-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.28 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-arm64.zip) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Setup-1.2.29-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Portable-1.2.29-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.29 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-android.apk) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.28 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-mac-arm64.zip) |
 | macOS · Intel（x64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
@@ -33,7 +33,7 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.28 の主な更新**　Windows・Android を 1.2.28 に統一しました。両端で EPUB / MOBI / AZW3 の純画像ページの見開き分割と画面回転に対応し（純画像ページ間の回転ロック維持・Android ネイティブの二重回転防止）、HTML テキストページは引き続き保護・分離されます。Windows では見開き時のノイズ除去を高速化し、パノラマ慣性スクロール中の GPU 同時実行制限・リフロー回避アライメント・テクスチャプール上限を追加しました。Android ではネイティブノイズ除去と色補正を高速化し、パノラマ入場の集約アニメーションを整えつつ、ドラッグ中はフィルタ処理の優先度を動的に下げて 120Hz の滑らかさを維持します。macOS は 1.2.27 のままです。 [更新内容](docs/releases/v1.2.28.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.29 の主な更新**　Windows・Android を 1.2.29 に統一しました。「設定 → デフォルトの読書設定」に「前回の閲覧位置を記憶」スイッチ（初期値オフ）を追加し、オンにするとライブラリ・本棚・お気に入り・しおり・最近の閲覧（デスクトップは一時保管を含む）の位置とフォルダーを再起動後も保持し、オフにすると保存済みデータを消去します（サイドパネル・設定・詳細・タグ・一時検索/絞り込みは永続化しません）。あわせて両端の全設定セクションを整理し、選択・数値・スライダーを上部に、チェック項目を下部にまとめました。Apple Silicon Mac は 1.2.28、Intel Mac は 1.2.27 のままです。 [更新内容](docs/releases/v1.2.29.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

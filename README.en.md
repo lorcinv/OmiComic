@@ -19,13 +19,13 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-The latest version is **1.2.28** for Windows and Android, and **1.2.27** for macOS.
+The latest version is **1.2.29** for Windows and Android, **1.2.28** for Apple Silicon Mac, and **1.2.27** for Intel Mac.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Setup-1.2.28-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-Portable-1.2.28-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.28 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-arm64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Setup-1.2.29-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Portable-1.2.29-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.29 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [1.2.28 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-mac-arm64.zip) |
 | macOS · Intel (x64) | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
@@ -33,7 +33,7 @@ The latest version is **1.2.28** for Windows and Android, and **1.2.27** for mac
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.28**　Unified 1.2.28 release for Windows and Android: pure-image EPUB / MOBI / AZW3 pages now support wide-spread splitting and rotation on both platforms (with locked rotation across pure-image turns and no double rotation on Android native surfaces), while HTML text pages stay isolated. Windows adds off-thread direct-URL denoise for double-page spreads, bounded WebGL2 texture reuse, and motion-aware panorama inertia throttling for smooth deceleration; Android accelerates native denoise and single-pass color adjustments, refines panorama entry gather transitions, and dynamically lowers filter thread priority during panorama drags to preserve 120Hz smoothness. macOS remains on 1.2.27. [Release notes](docs/releases/v1.2.28.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.29**　Unified 1.2.29 release for Windows and Android: adds an opt-in “Remember last browse position” toggle under Settings → Default reading (off by default) that keeps scroll and folder positions across restarts for Library, Bookshelf, Favorites, Bookmarks, and Recent (plus Temporary on desktop) and clears saved records when turned off, while keeping side panels, settings, details, tag drawers, and temporary search/filter states session-only. Also reorders all mixed settings sections on both platforms to group selects, steppers, and sliders above checkboxes. Apple Silicon Mac stays on 1.2.28; Intel Mac stays on 1.2.27. [Release notes](docs/releases/v1.2.29.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

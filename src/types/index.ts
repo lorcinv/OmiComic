@@ -47,6 +47,7 @@ export interface MobileDisplaySettings { layout: "grid" | "list"; columns: numbe
 export interface AppSettings {
   showHomePage?: boolean;
   startupPage?: StartupPage;
+  rememberBrowsePosition?: boolean;
   desktopInfoFontSize?: number;
   desktopGlobalFontSize?: number;
   mobileInfoFontSize?: number;

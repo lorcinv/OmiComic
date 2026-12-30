@@ -23,7 +23,7 @@ import { cancelMobileNavigation, mobileNavigate, mobileNavigationEpoch, type Mob
 import { useMobileDrawerGesture } from '../hooks/mobileDrawerGesture';
 import { useContinuousLibrary } from '../hooks/useContinuousLibrary';
 import { useRememberedScroll } from '../hooks/useRememberedScroll';
-import { readViewMemory, saveViewMemory } from '../library/viewMemory';
+import { readViewMemory, saveViewMemory, setViewMemoryPersistence } from '../library/viewMemory';
 import { effectiveStartupPage, startupPages, type LibraryStartupPage } from '../../electron/shared/startupPage';
 import { mergeCovers, useCoverQueue, type CoverState as 缩略图状态 } from '../hooks/useMobileCoverQueue';
 import { useEmptyFolders } from '../hooks/useEmptyFolders';
@@ -495,6 +495,7 @@ const 常用拼音全拼: Record<string, string> = {
   萌: "meng",
 };
 const 默认设置: AppSettings = {
+  rememberBrowsePosition: false,
   colorTheme: "mist",
   cardSize: "medium",
   cardScale: 100,
@@ -1057,6 +1058,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const 主题设置 = normalizeThemePreferences(手机显示设置);
   const 当前主题配色 = effectiveColorTheme(手机显示设置, 系统深色模式);
   const [显示主界面, 设置显示主界面] = useState(true);
+  const [记住上次浏览位置, 设置记住上次浏览位置] = useState(默认设置.rememberBrowsePosition === true);
   const [排序, 设置排序] = useState<排序方式>(默认设置.sortMode);
   const [卡片缩放, 设置卡片缩放] = useState(默认设置.cardScale);
   const [缩放动效, 设置缩放动效] = useState<Partial<Record<"library" | "detail", CardScaleMotion>>>({});
@@ -1425,6 +1427,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     设置反转音量键(Boolean(设置.readerVolumeKeysReversed));
     应用主题设置(设置);
     设置显示主界面(设置.showHomePage !== false);
+    设置记住上次浏览位置(设置.rememberBrowsePosition === true);
     setUiLanguage(设置.language); 设置界面语言(normalizeLanguage(设置.language));
     const 字号 = applyDesktopTypography(设置);
     设置信息字号(字号.desktopInfoFontSize);
@@ -1487,6 +1490,9 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           if (局部设置.showHomePage !== undefined) window.dispatchEvent(new CustomEvent('omi-home-visibility-changed', { detail: 结果.data.showHomePage !== false }));
           if (局部设置.desktopShortcuts !== undefined) window.dispatchEvent(new CustomEvent('omi-desktop-shortcuts-changed', { detail: 结果.data.desktopShortcuts ?? {} }));
           if (局部设置.mobileTitleMarquee !== undefined) window.dispatchEvent(new CustomEvent('omi-mobile-title-marquee-changed', { detail: 结果.data.mobileTitleMarquee === true }));
+          if (局部设置.rememberBrowsePosition !== undefined) {
+            void setViewMemoryPersistence(结果.data.rememberBrowsePosition === true, { clearPersisted: 结果.data.rememberBrowsePosition !== true });
+          }
           if (保存成功后) {
             void Promise.resolve(保存成功后()).catch(() => {
               if (请求序号 === 设置保存请求序号.current) 设置错误信息("设置已保存，但界面数据刷新失败，请稍后重试。");
@@ -2557,16 +2563,30 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     : 书签卡片项目.map(item => item.项目.id),
     [当前视图,筛选排序后项目,筛选后书架文件夹列表,虚拟文件夹卡片项目,最近打开卡片项目,收藏卡片项目,书签卡片项目]);
   const 待栏目置顶 = useRef<资源库视图 | null>(null);
+  const 当前栏目搜索词 = 当前视图 === 'recent' ? 最近搜索内容 : 当前视图 === 'favorites' ? 收藏搜索内容 : 当前视图 === 'bookmarks' ? 书签搜索内容 : 搜索内容;
+  const 常规浏览状态 = !当前栏目搜索词.trim() && 已选标签列表.length === 0 && !随机模式 && 阅读状态筛选 === 'all';
   const 列表位置键 = JSON.stringify([手机布局 ? 'mobile' : 'desktop', 当前视图,
     当前视图 === 'directory' ? [当前根目录,当前目录?.path] : 当前视图 === 'bookshelf' ? 当前书架ID
       : 当前视图 === 'virtual-folder' ? [当前书架ID,当前虚拟文件夹ID] : 当前视图 === 'recent' ? 阅读记录分类 : null,
-    手机布局 ? 手机卡片布局 : 'grid', 当前视图 === 'recent' ? 最近搜索内容 : 当前视图 === 'favorites' ? 收藏搜索内容 : 当前视图 === 'bookmarks' ? 书签搜索内容 : 搜索内容,
+    手机布局 ? 手机卡片布局 : 'grid', 当前栏目搜索词,
     已选标签列表,搜索模式,空格分隔搜索条件,排序,当前视图 === 'directory' ? [文件夹优先,隐藏已加入书架资源] : null,
     阅读状态筛选, 阅读状态筛选 !== 'all' ? 已读判定阈值 : 100, 进度依赖版本号,
     随机模式 ? [当前随机范围,随机浏览.revision] : null]);
+  const 持久化列表位置键 = 常规浏览状态 ? JSON.stringify([
+    手机布局 ? 'mobile' : 'desktop',
+    当前视图,
+    当前视图 === 'directory' ? [当前根目录, 当前目录?.path]
+      : 当前视图 === 'bookshelf' ? 当前书架ID
+      : 当前视图 === 'virtual-folder' ? [当前书架ID, 当前虚拟文件夹ID]
+      : 当前视图 === 'recent' ? 阅读记录分类
+      : null,
+    手机布局 ? 手机卡片布局 : 'grid',
+    排序,
+    当前视图 === 'directory' ? [文件夹优先, 隐藏已加入书架资源] : null,
+  ]) : 列表位置键;
   const 目录连续列表 = useContinuousLibrary(列表容器, isActive && 数据已加载 && 初始目录就绪 && 连续列表启用 && !资源信息目标 && (!正在读取 || Boolean(当前目录)),
     当前分页项目总数, 手机布局 ? 手机卡片布局 === 'list' ? 手机自适应.listColumns : 手机列数 : 获取卡片列数(卡片缩放), 手机布局 ? 手机每页数量 : 每页数量,
-    列表位置键,手机布局 || 随机模式,目录资源身份);
+    列表位置键,手机布局 || 随机模式,目录资源身份, 持久化列表位置键, 常规浏览状态);
   useLayoutEffect(() => {
     // Re-selecting a tab is an explicit reset. Wait for the root directory and
     // its virtualized list to mount before replacing that destination's anchor.
@@ -3164,6 +3184,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       }
 
       应用界面设置(结果.data.settings);
+      await setViewMemoryPersistence(结果.data.settings.rememberBrowsePosition === true, { hydrate: true });
+      if (已取消) return;
       设置移除索引数量(结果.data.excludedResourcePaths?.length ?? 0);
       设置根目录列表(结果.data.library.roots);
       设置目录封面表(normalizeFolderCovers(结果.data.library.folderCovers));
@@ -3198,7 +3220,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         for (const 根目录 of 候选根目录) {
           if (已取消) break;
           const 保存目录 = readViewMemory<string>(`directory:${手机布局 ? 'mobile' : 'desktop'}:${根目录.path}`);
-          if (保存目录) 已恢复 = await 打开目录(保存目录, 根目录.path, "none", false);
+          if (typeof 保存目录 === 'string' && withinPath(保存目录, 根目录.path)) 已恢复 = await 打开目录(保存目录, 根目录.path, "none", false);
           if (!已恢复 && 保存目录 !== 根目录.path) 已恢复 = await 打开目录(根目录.path, 根目录.path, "none", false);
           if (已恢复) break;
         }
@@ -3220,7 +3242,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
 
   useLayoutEffect(() => {
     if (!数据已加载 || !初始目录就绪 || !isActive || (当前视图 !== 'bookshelf' && 当前视图 !== 'virtual-folder')) return;
-    saveViewMemory(`navigation:${位置记忆平台}:bookshelf`, { view: 当前视图, bookshelfId: 当前书架ID, folderId: 当前虚拟文件夹ID });
+    saveViewMemory(`navigation:${位置记忆平台}:bookshelf`, { view: 当前视图, bookshelfId: 当前书架ID, folderId: 当前虚拟文件夹ID }, { persist: true });
   }, [数据已加载,初始目录就绪,isActive,当前视图,当前书架ID,当前虚拟文件夹ID,位置记忆平台]);
 
   useEffect(() => {
@@ -4437,7 +4459,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         lastActiveRootPath: 根目录路径,
         lastCurrentPath: data.path,
       });
-      saveViewMemory(`directory:${手机布局 ? 'mobile' : 'desktop'}:${根目录路径}`, data.path);
+      saveViewMemory(`directory:${手机布局 ? 'mobile' : 'desktop'}:${根目录路径}`, data.path, { persist: true });
       if (重置分页) {
         退出选择模式();
         设置当前页(1);
@@ -5458,7 +5480,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       tags:[...已选标签列表],sort:排序};
   }
   function 栏目位置键(view:资源库视图,record=阅读记录分类){return view==='virtual-folder'?'bookshelf':view==='recent'?record:view;}
-  function 切换手机栏目(目标: 资源库视图, commit: () => void, record?:'recent'|'temporary'): void {
+  function 切换手机栏目(目标: 资源库视图, commit: (different: boolean) => void, record?:'recent'|'temporary'): void {
     const from=栏目位置键(当前视图),to=栏目位置键(目标,record??'recent');
     const different=from!==to;
     if(different){目录连续列表.sync();栏目浏览位置.current.set(from,读取栏目浏览位置());}
@@ -5475,7 +5497,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         待恢复滚动位置.current=null;待恢复精确滚动位置.current=null;
         退出选择模式();
       }
-      if(!saved){commit();return;}
+      if(!saved){commit(different);return;}
       待恢复滚动位置.current=null;待恢复精确滚动位置.current=null;
       设置当前根目录(saved.root);设置当前目录(saved.directory);设置当前书架ID(saved.bookshelfId);设置当前虚拟文件夹ID(saved.folderId);
       设置搜索内容(saved.search);设置最近搜索内容(saved.recentSearch);设置收藏搜索内容(saved.favoriteSearch);设置书签搜索内容(saved.bookmarkSearch);
@@ -5488,14 +5510,30 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     void mobileNavigate(apply, 目标序号 > 当前序号 ? 'tab-next' : 'tab-prev');
   }
 
-  function 打开书架(已转场: unknown = false): void {
-    if (已转场 !== true) { 切换手机栏目('bookshelf', () => 打开书架(true)); return; }
+  function 打开书架(已转场: unknown = false, 跨栏目切入 = false): void {
+    if (已转场 !== true) { 切换手机栏目('bookshelf', (different) => 打开书架(true, different)); return; }
     if (当前视图 === "virtual-folder") { 返回书架根层(true); return; }
     设置导航会话(value => value + 1);
     重置栏目搜索();
     if (资源信息目标) 关闭资源详情页面(true);
     if (排序 === "type-asc" || 排序 === "type-desc") 设置排序("name-asc");
-    if (!当前书架ID && 书架列表[0]) 设置当前书架ID(书架列表[0].id);
+    if (跨栏目切入) {
+      const shelfMemory = readViewMemory<{ view: string; bookshelfId: string | null; folderId: string | null }>(`navigation:${位置记忆平台}:bookshelf`);
+      const savedFolder = 虚拟文件夹列表.find(folder => folder.id === shelfMemory?.folderId);
+      const savedShelf = 书架列表.find(shelf => shelf.id === (savedFolder?.bookshelfId ?? shelfMemory?.bookshelfId));
+      if (savedShelf) {
+        设置当前书架ID(savedShelf.id);
+        if (shelfMemory?.view === 'virtual-folder' && savedFolder) {
+          设置当前虚拟文件夹ID(savedFolder.id);
+          设置当前视图("virtual-folder");
+          设置错误信息(null);
+          设置当前页(1);
+          return;
+        }
+      } else if (!当前书架ID && 书架列表[0]) {
+        设置当前书架ID(书架列表[0].id);
+      }
+    } else if (!当前书架ID && 书架列表[0]) 设置当前书架ID(书架列表[0].id);
     设置当前视图("bookshelf");
     设置当前虚拟文件夹ID(null);
     设置错误信息(null);
@@ -5673,8 +5711,8 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     ]);
   }
 
-  function 打开资源库(已转场: unknown = false): void {
-    if (已转场 !== true) { 切换手机栏目('directory', () => 打开资源库(true)); return; }
+  function 打开资源库(已转场: unknown = false, 跨栏目切入 = false): void {
+    if (已转场 !== true) { 切换手机栏目('directory', (different) => 打开资源库(true, different)); return; }
     设置导航会话(value => value + 1);
     重置栏目搜索();
     随机浏览.stop();
@@ -5685,7 +5723,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     设置当前虚拟文件夹ID(null);
     const root = 当前根目录 ?? 根目录列表[0]?.path;
     if (root) {
-      if (当前目录?.path === root) { 设置当前视图("directory"); 设置当前页(1); }
+      if (当前目录 && ((跨栏目切入 && withinPath(当前目录.path, root)) || 当前目录.path === root)) { 设置当前视图("directory"); 设置当前页(1); }
       else void 打开目录(root, root);
     } else 设置当前视图("directory");
   }
@@ -10054,14 +10092,16 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   <div className="settings-row"><span>{t('语言 / Language')}</span><GlassSelect ariaLabel="语言 / Language" value={界面语言} options={[{value:'zh-CN',label:'简体中文'},{value:'en',label:'English'},{value:'ja',label:'日本語'}]} onChange={value => 保存界面设置({language:normalizeLanguage(value)})}/></div>
                   <div className="settings-row"><span>{t('全局字号')}</span><FontSizeControl label={t('全局字号')} value={全局字号} onChange={value => 保存界面设置({desktopGlobalFontSize:value, desktopInfoFontSize:信息字号})}/></div>
                   <div className="settings-row"><span>{t('页码与信息字号')}</span><FontSizeControl label={t('页码与信息字号')} value={信息字号} onChange={value => 保存界面设置({desktopInfoFontSize:value, desktopGlobalFontSize:全局字号})}/></div>
-                  <label className="settings-toggle"><input type="checkbox" checked={显示主界面} onChange={event => 保存界面设置({showHomePage:event.target.checked})}/><span>{t("显示主界面")}</span></label>
-                  <HomeArtworkSettings />
                   <div className="settings-row mobile-hidden">
                     <span>{t("卡片尺寸")}</span>
                     <CardScaleControl label={t("卡片尺寸")} scope="library" value={卡片缩放}
                       motion={缩放动效.library}
                       onChange={value => 调整卡片缩放(value, "library")} onCommit={保存缩放设置} />
                   </div>
+                  <label className="settings-toggle"><input type="checkbox" checked={显示主界面} onChange={event => 保存界面设置({showHomePage:event.target.checked})}/><span>{t("显示主界面")}</span></label>
+                  <label className="settings-toggle"><input type="checkbox" checked={主题设置.followSystemTheme} onChange={event => 保存界面设置({followSystemTheme:event.target.checked})}/><span>{t('跟随系统主题')}</span></label>
+                  {主题设置.followSystemTheme && <p className="settings-hint">{t('日间配色')}：{t(主题选项.find(theme=>theme.id===主题设置.dayColorTheme)!.label)}{t('；深色模式自动使用夜色。')}</p>}
+                  <HomeArtworkSettings />
                   <h3>{t("主题配色")}</h3>
                   <div className="theme-options" role="radiogroup" aria-label={t("主题配色")}>
                     {主题选项.map((配色) => (
@@ -10085,8 +10125,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       </label>
                     ))}
                   </div>
-                  <label className="settings-toggle"><input type="checkbox" checked={主题设置.followSystemTheme} onChange={event => 保存界面设置({followSystemTheme:event.target.checked})}/><span>{t('跟随系统主题')}</span></label>
-                  {主题设置.followSystemTheme && <p className="settings-hint">{t('日间配色')}：{t(主题选项.find(theme=>theme.id===主题设置.dayColorTheme)!.label)}{t('；深色模式自动使用夜色。')}</p>}
                 </section>
                 <section
                   id="settings-section-library"
@@ -10154,30 +10192,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       }}
                     />
                   </div>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={文件夹优先}
-                      onChange={(事件) => {
-                        设置文件夹优先(事件.target.checked);
-                        保存界面设置({ folderFirst: 事件.target.checked });
-                        回到第一页();
-                      }}
-                    />
-                    <span>{t("文件夹优先")}</span>
-                  </label>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={隐藏已加入书架资源}
-                      onChange={(事件) => {
-                        设置隐藏已加入书架资源(事件.target.checked);
-                        保存界面设置({ hideBookshelfItemsInLibrary: 事件.target.checked });
-                        回到第一页();
-                      }}
-                    />
-                    <span>{t("资源库隐藏已加入书架的资源")}</span>
-                  </label>
                   <div className="settings-row mobile-hidden">
                     <span>{t("信息与标签面板透明度")}</span>
                     <GlassSelect
@@ -10204,11 +10218,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       }}
                     />
                   </div>
-                  <label className="settings-toggle">
-                    <input type="checkbox" checked={空格分隔搜索条件} onChange={event => 保存界面设置({ searchSplitSpaces: event.target.checked })} />
-                    <span>{t("空格分隔搜索条件")}</span>
-                  </label>
-                  <p className="settings-help">{t("默认保留关键词中的空格。开启后，空格分隔的条件必须同时满足。")}</p>
                   <div className="settings-row">
                     <span>{t("多条件匹配方式")}</span>
                     <GlassSelect
@@ -10220,6 +10229,35 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     />
                   </div>
                   <p className="settings-help">{t("逗号分隔条件；| 表示满足任一条件。此设置也控制多个标签的筛选关系。")}</p>
+                  <label className="settings-toggle">
+                    <input
+                      type="checkbox"
+                      checked={文件夹优先}
+                      onChange={(事件) => {
+                        设置文件夹优先(事件.target.checked);
+                        保存界面设置({ folderFirst: 事件.target.checked });
+                        回到第一页();
+                      }}
+                    />
+                    <span>{t("文件夹优先")}</span>
+                  </label>
+                  <label className="settings-toggle">
+                    <input
+                      type="checkbox"
+                      checked={隐藏已加入书架资源}
+                      onChange={(事件) => {
+                        设置隐藏已加入书架资源(事件.target.checked);
+                        保存界面设置({ hideBookshelfItemsInLibrary: 事件.target.checked });
+                        回到第一页();
+                      }}
+                    />
+                    <span>{t("资源库隐藏已加入书架的资源")}</span>
+                  </label>
+                  <label className="settings-toggle">
+                    <input type="checkbox" checked={空格分隔搜索条件} onChange={event => 保存界面设置({ searchSplitSpaces: event.target.checked })} />
+                    <span>{t("空格分隔搜索条件")}</span>
+                  </label>
+                  <p className="settings-help">{t("默认保留关键词中的空格。开启后，空格分隔的条件必须同时满足。")}</p>
                 </section>
 
                 <section
@@ -10231,28 +10269,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   hidden={当前设置分类 !== "progress"}
                 >
                   <h3>{t("进度显示设置")}</h3>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={显示进度条}
-                      onChange={(事件) => {
-                        设置显示进度条(事件.target.checked);
-                        保存界面设置({ showProgressBar: 事件.target.checked });
-                      }}
-                    />
-                    <span>{t("显示进度条")}</span>
-                  </label>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={显示进度文本}
-                      onChange={(事件) => {
-                        设置显示进度文本(事件.target.checked);
-                        保存界面设置({ showProgressText: 事件.target.checked });
-                      }}
-                    />
-                    <span>{t("显示进度文本")}</span>
-                  </label>
                   <div className="settings-row">
                     <span>{t("进度文本模式")}</span>
                     <GlassSelect
@@ -10281,6 +10297,28 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       }}
                     />
                   </div>
+                  <label className="settings-toggle">
+                    <input
+                      type="checkbox"
+                      checked={显示进度条}
+                      onChange={(事件) => {
+                        设置显示进度条(事件.target.checked);
+                        保存界面设置({ showProgressBar: 事件.target.checked });
+                      }}
+                    />
+                    <span>{t("显示进度条")}</span>
+                  </label>
+                  <label className="settings-toggle">
+                    <input
+                      type="checkbox"
+                      checked={显示进度文本}
+                      onChange={(事件) => {
+                        设置显示进度文本(事件.target.checked);
+                        保存界面设置({ showProgressText: 事件.target.checked });
+                      }}
+                    />
+                    <span>{t("显示进度文本")}</span>
+                  </label>
                 </section>
 
                 <section
@@ -10355,17 +10393,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     value={effectiveStartupPage(手机显示设置)} options={uiOptions(startupPages)} ariaLabel={t('启动页')} className="settings-glass-select"
                     onChange={startupPage => 保存界面设置({startupPage,...(startupPage === 'home' ? {showHomePage:true} : {})})}
                   /></div>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={默认开启全景}
-                      onChange={(事件) => {
-                        设置默认开启全景(事件.target.checked);
-                        保存界面设置({ readerDefaultPanorama: 事件.target.checked });
-                      }}
-                    />
-                    <span>{t("默认开启全景连环画模式")}</span>
-                  </label>
                   <div className="settings-row">
                     <span>{t("默认阅读流向")}</span>
                     <GlassSelect
@@ -10392,14 +10419,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                       }}
                     />
                   </div>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={手机显示设置.doublePageFirstSingle ?? 默认设置.doublePageFirstSingle}
-                      onChange={(事件) => 保存界面设置({ doublePageFirstSingle: 事件.target.checked })}
-                    />
-                    <span>{t("封面单独显示")}</span>
-                  </label>
                   <div className="settings-row">
                     <span>{t("默认翻页方向")}</span>
                     <GlassSelect
@@ -10429,6 +10448,37 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   <label className="settings-toggle">
                     <input
                       type="checkbox"
+                      checked={记住上次浏览位置}
+                      onChange={(事件) => {
+                        const enabled = 事件.target.checked;
+                        设置记住上次浏览位置(enabled);
+                        保存界面设置({ rememberBrowsePosition: enabled });
+                      }}
+                    />
+                    <span>{t("记住上次浏览位置")}</span>
+                  </label>
+                  <label className="settings-toggle">
+                    <input
+                      type="checkbox"
+                      checked={默认开启全景}
+                      onChange={(事件) => {
+                        设置默认开启全景(事件.target.checked);
+                        保存界面设置({ readerDefaultPanorama: 事件.target.checked });
+                      }}
+                    />
+                    <span>{t("默认开启全景连环画模式")}</span>
+                  </label>
+                  <label className="settings-toggle">
+                    <input
+                      type="checkbox"
+                      checked={手机显示设置.doublePageFirstSingle ?? 默认设置.doublePageFirstSingle}
+                      onChange={(事件) => 保存界面设置({ doublePageFirstSingle: 事件.target.checked })}
+                    />
+                    <span>{t("封面单独显示")}</span>
+                  </label>
+                  <label className="settings-toggle">
+                    <input
+                      type="checkbox"
                       checked={智能识别跨页图}
                       onChange={(事件) => {
                         设置智能识别跨页图(事件.target.checked);
@@ -10448,6 +10498,41 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                   hidden={当前设置分类 !== "reader"}
                 >
                   <h3>{t("漫画阅读设置")}</h3>
+                  {!手机布局 && 当前设置分类 === "reader" && <BookReaderSettings preferred={资源详情阅读资源} onSaved={更新书籍阅读设置} onSettingsSaved={settings => 应用界面设置({ ...界面设置快照.current, readerAutoRead: settings.readerAutoRead })} />}
+                  <div className="settings-row">
+                    <span>{t("自动隐藏延迟")}</span>
+                    <GlassSelect
+                      value={沉浸自动隐藏延迟}
+                      options={uiOptions(沉浸隐藏延迟下拉选项)}
+                      ariaLabel={t("沉浸模式自动隐藏延迟")}
+                      className="settings-glass-select"
+                      onChange={(新延迟) => {
+                        设置沉浸自动隐藏延迟(新延迟);
+                        保存界面设置({ immersiveAutoHideDelay: 新延迟 });
+                      }}
+                    />
+                  </div>
+                  <div className="settings-row mobile-hidden">
+                    <span>{t("上/下一篇按钮透明度")}</span>
+                    <GlassSelect
+                      value={图书切换按钮透明度}
+                      options={uiOptions(图书按钮透明度下拉选项)}
+                      ariaLabel={t("上/下一篇按钮透明度")}
+                      className="settings-glass-select"
+                      onChange={(新透明度) => {
+                        设置图书切换按钮透明度(新透明度);
+                        保存界面设置({ bookSwitchButtonOpacity: 新透明度 });
+                      }}
+                    />
+                  </div>
+                  {!手机布局 && <label className="settings-row book-reader-slider">
+                    <span>{t("缩略预览行宽")}</span>
+                    <span>
+                      <input type="range" aria-label={t("缩略预览行宽")} min={64} max={180} step={8} value={桌面预览行宽}
+                        onChange={event => 保存界面设置({ desktopPreviewWidth: Number(event.target.value) })} />
+                      <output>{桌面预览行宽} px</output>
+                    </span>
+                  </label>}
                   <label className="settings-toggle mobile-hidden">
                     <input
                       type="checkbox"
@@ -10459,6 +10544,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     />
                     <span>{t("默认进入沉浸模式")}</span>
                   </label>
+                  <label className="settings-toggle"><input type="checkbox" checked={桌面自动隐藏} onChange={event=>保存界面设置({desktopReaderAutoHide:event.target.checked})}/><span>{t('普通阅读工具栏自动隐藏')}</span></label>
                   {!手机布局 && <label className="settings-toggle">
                     <input type="checkbox" checked={桌面进度预览} onChange={event => 保存界面设置({ desktopReaderPreviews: event.target.checked })} />
                     <span>{t("拖动进度时显示页面预览")}</span>
@@ -10467,22 +10553,6 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     <input type="checkbox" checked={桌面点击进度条不显示预览} disabled={!桌面进度预览} onChange={event => 保存界面设置({ desktopHidePreviewOnRailClick: event.target.checked })} />
                     <span>{t("点击进度条时不显示页面预览")}</span>
                   </label>}
-                  {!手机布局 && <label className="settings-row book-reader-slider">
-                    <span>{t("缩略预览行宽")}</span>
-                    <span>
-                      <input type="range" aria-label={t("缩略预览行宽")} min={64} max={180} step={8} value={桌面预览行宽}
-                        onChange={event => 保存界面设置({ desktopPreviewWidth: Number(event.target.value) })} />
-                      <output>{桌面预览行宽} px</output>
-                    </span>
-                  </label>}
-                  {isAndroid() && <div className="mobile-volume-settings">
-                    <label className="settings-toggle"><input type="checkbox" checked={音量键翻页} onChange={event => { 设置音量键翻页(event.target.checked); 保存界面设置({ readerVolumeKeys: event.target.checked }); }} /><span>{t("音量键翻页")}</span></label>
-                    <p>{t("阅读时，音量＋上一页、音量－下一页。退出阅读后恢复调节音量。")}</p>
-                    <label className="settings-toggle"><input type="checkbox" checked={反转音量键} disabled={!音量键翻页} onChange={event => { 设置反转音量键(event.target.checked); 保存界面设置({ readerVolumeKeysReversed: event.target.checked }); }} /><span>{t("反转音量键翻页方向")}</span></label>
-                  </div>}
-              {!手机布局 && 当前设置分类 === "reader" && <BookReaderSettings preferred={资源详情阅读资源} onSaved={更新书籍阅读设置} onSettingsSaved={settings => 应用界面设置({ ...界面设置快照.current, readerAutoRead: settings.readerAutoRead })} />}
-
-
                   <label className="settings-toggle mobile-hidden">
                     <input
                       type="checkbox"
@@ -10516,33 +10586,11 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
                     />
                     <span>{t("沉浸模式隐藏进度条")}</span>
                   </label>
-                  <div className="settings-row">
-                    <span>{t("自动隐藏延迟")}</span>
-                    <GlassSelect
-                      value={沉浸自动隐藏延迟}
-                      options={uiOptions(沉浸隐藏延迟下拉选项)}
-                      ariaLabel={t("沉浸模式自动隐藏延迟")}
-                      className="settings-glass-select"
-                      onChange={(新延迟) => {
-                        设置沉浸自动隐藏延迟(新延迟);
-                        保存界面设置({ immersiveAutoHideDelay: 新延迟 });
-                      }}
-                    />
-                  </div>
-                  <label className="settings-toggle"><input type="checkbox" checked={桌面自动隐藏} onChange={event=>保存界面设置({desktopReaderAutoHide:event.target.checked})}/><span>{t('普通阅读工具栏自动隐藏')}</span></label>
-                  <div className="settings-row mobile-hidden">
-                    <span>{t("上/下一篇按钮透明度")}</span>
-                    <GlassSelect
-                      value={图书切换按钮透明度}
-                      options={uiOptions(图书按钮透明度下拉选项)}
-                      ariaLabel={t("上/下一篇按钮透明度")}
-                      className="settings-glass-select"
-                      onChange={(新透明度) => {
-                        设置图书切换按钮透明度(新透明度);
-                        保存界面设置({ bookSwitchButtonOpacity: 新透明度 });
-                      }}
-                    />
-                  </div>
+                  {isAndroid() && <div className="mobile-volume-settings">
+                    <label className="settings-toggle"><input type="checkbox" checked={音量键翻页} onChange={event => { 设置音量键翻页(event.target.checked); 保存界面设置({ readerVolumeKeys: event.target.checked }); }} /><span>{t("音量键翻页")}</span></label>
+                    <p>{t("阅读时，音量＋上一页、音量－下一页。退出阅读后恢复调节音量。")}</p>
+                    <label className="settings-toggle"><input type="checkbox" checked={反转音量键} disabled={!音量键翻页} onChange={event => { 设置反转音量键(event.target.checked); 保存界面设置({ readerVolumeKeysReversed: event.target.checked }); }} /><span>{t("反转音量键翻页方向")}</span></label>
+                  </div>}
                 </section>
                 <section id="settings-section-performance" className="settings-section" role="tabpanel" data-settings-category="performance" aria-labelledby="settings-category-performance" hidden={当前设置分类 !== "performance"}>
                   <h3>{t("性能与缓存")}</h3>

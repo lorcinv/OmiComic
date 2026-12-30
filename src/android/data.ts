@@ -22,6 +22,7 @@ type AndroidThumbnail = 缩略图结果 & {
 
 const defaults: AppSettings = {
   showHomePage: true,
+  rememberBrowsePosition: false,
   language: 'zh-CN',
   desktopPreviewWidth: DEFAULT_DESKTOP_PREVIEW_WIDTH,
   desktopHidePreviewOnRailClick: false,
@@ -86,6 +87,7 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
   const startupPage = normalizeStartupPage(data.settings.startupPage);
   if (startupPage) data.settings.startupPage = startupPage;
   else delete data.settings.startupPage;
+  data.settings.rememberBrowsePosition = data.settings.rememberBrowsePosition === true;
   if (![50,100,150,200,500].includes(Number(data.settings.pageSize))) data.settings.pageSize = 50;
   data.settings.searchSplitSpaces = data.settings.searchSplitSpaces === true;
   {
@@ -209,6 +211,7 @@ export async function createAndroidApi(native: NativeCall): Promise<OmiComicApi>
       const startupPage = normalizeStartupPage(settings.startupPage);
       if (startupPage) settings.startupPage = startupPage;
       else delete settings.startupPage;
+      settings.rememberBrowsePosition = settings.rememberBrowsePosition === true;
       return d.settings = settings;
     }),
     addLibraryRoot: input => write(d => {

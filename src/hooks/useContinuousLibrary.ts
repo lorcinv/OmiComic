@@ -5,7 +5,8 @@ type ListPosition = { index: number; fraction: number; id?: string };
 
 // Page numbers are row-aligned landmarks in one continuous, virtualized list.
 export function useContinuousLibrary(container: RefObject<HTMLDivElement>, enabled: boolean,
-  count: number, requestedColumns: number, requestedPageSize: number, resetKey: string, exactPageSize = false, identities?: readonly string[]) {
+  count: number, requestedColumns: number, requestedPageSize: number, resetKey: string, exactPageSize = false, identities?: readonly string[],
+  storageKey = resetKey, persist = false) {
   // Responsive CSS can override the saved desktop card scale (phones use two columns).
   const [layoutColumns, setLayoutColumns] = useState<number | null>(null);
   const columns = layoutColumns ?? requestedColumns;
@@ -24,7 +25,7 @@ export function useContinuousLibrary(container: RefObject<HTMLDivElement>, enabl
     return position;
   }
   const lastIdentities = useRef(identities);
-  const previous = useRef({ key: '', columns, stride: 400, gap:14 });
+  const previous = useRef({ key: '', storageKey, persist, columns, stride: 400, gap:14 });
   const lastElement = useRef<HTMLDivElement | null>(null);
   const rows = Math.ceil(count / columns);
   const rowsPerPage = Math.max(1, Math.ceil(requestedPageSize / columns));
@@ -33,7 +34,7 @@ export function useContinuousLibrary(container: RefObject<HTMLDivElement>, enabl
   // Mount the destination's cards before measuring it. Reusing the outgoing row
   // can leave a short folder empty or briefly show its old scrolled window.
   const resetting = previous.current.key !== resetKey;
-  const visibleRow = resetting ? Math.floor(Math.min(positionFor(resetKey).index, Math.max(0, count - 1)) / columns) : view.row;
+  const visibleRow = resetting ? Math.floor(Math.min(positionFor(storageKey).index, Math.max(0, count - 1)) / columns) : view.row;
   const page = !resetting && view.bottom && view.count === count ? pages : Math.min(pages, Math.floor(visibleRow * columns / pageSize) + 1);
   const windowRows = Math.ceil(view.height / view.stride) + (exactPageSize ? 8 : 6);
   const startRow = Math.max(0, Math.min(visibleRow - 3, rows - windowRows));
@@ -57,9 +58,9 @@ export function useContinuousLibrary(container: RefObject<HTMLDivElement>, enabl
     // scrollTop may be rounded to a device pixel; tolerate that at row landmarks.
     const row = Math.min(Math.max(0, rows - 1), Math.floor(position + 1 / stride));
     anchor.current = { index: row * columns, fraction: Math.max(0, position - row), id: identities?.[row * columns] };
-    positions.current.delete(previous.current.key);
-    positions.current.set(previous.current.key, { ...anchor.current });
-    saveViewMemory(`list:${previous.current.key}`, { ...anchor.current });
+    positions.current.delete(previous.current.storageKey);
+    positions.current.set(previous.current.storageKey, { ...anchor.current });
+    saveViewMemory(`list:${previous.current.storageKey}`, { ...anchor.current }, { persist: previous.current.persist });
     if (positions.current.size > 160) positions.current.delete(positions.current.keys().next().value!);
     // Fractional rows and browser scroll rounding can leave up to one grid gap
     // after restoring a rotated layout. That empty tail still belongs to the last page.
@@ -96,13 +97,13 @@ export function useContinuousLibrary(container: RefObject<HTMLDivElement>, enabl
     const reordered = lastIdentities.current !== identities && !!anchor.current.id && identities?.[anchor.current.index] !== anchor.current.id;
     lastIdentities.current = identities;
     lastElement.current = element;
-    previous.current = { key: resetKey, columns, stride, gap };
+    previous.current = { key: resetKey, storageKey, persist, columns, stride, gap };
     // Update the scroll extent before restoring, so the browser cannot clamp the
     // new position against the previous layout's shorter canvas.
     const canvas = element.querySelector<HTMLElement>('.library-virtual-canvas');
     if (canvas) canvas.style.height = `${Math.max(0, rows * stride - gap)}px`;
     if (reset) {
-      anchor.current = { ...positionFor(resetKey) };
+      anchor.current = { ...positionFor(storageKey) };
       if (anchor.current.id && identities) { const index = identities.indexOf(anchor.current.id); if (index >= 0) anchor.current.index = index; }
       const row = Math.floor(Math.min(anchor.current.index, Math.max(0, count - 1)) / columns);
       element.scrollTop = row * stride + anchor.current.fraction * stride + (row ? contentTop(element) : 0);
@@ -136,8 +137,8 @@ export function useContinuousLibrary(container: RefObject<HTMLDivElement>, enabl
     height, bottom:Math.max(0,(rows-endRow)*view.stride), page, pages, pageSize, sync, jump,
     reset: () => {
       anchor.current = { index: 0, fraction: 0 };
-      positions.current.set(resetKey, { ...anchor.current });
-      saveViewMemory(`list:${resetKey}`, { ...anchor.current });
+      positions.current.set(storageKey, { ...anchor.current });
+      saveViewMemory(`list:${storageKey}`, { ...anchor.current }, { persist, immediate: true });
       jump(1);
     } };
 }

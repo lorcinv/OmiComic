@@ -67,6 +67,7 @@ export interface AppSettings {
   readerAutoRead?: AutoReadOptions;
   showHomePage?: boolean;
   startupPage?: StartupPage;
+  rememberBrowsePosition?: boolean;
   language?: 'zh-CN' | 'en' | 'ja';
   desktopInfoFontSize?: number;
   desktopGlobalFontSize?: number;
@@ -306,6 +307,7 @@ const 默认设置: AppSettings = {
   desktopShortcuts: {},
   readerAutoRead: { ...DEFAULT_AUTO_READ },
   showHomePage: true,
+  rememberBrowsePosition: false,
   colorTheme: "mist",
   followSystemTheme: false,
   dayColorTheme: "mist",
@@ -523,6 +525,7 @@ function 修正设置(输入: unknown): AppSettings {
     language: 设置.language === 'en' || 设置.language === 'ja' ? 设置.language : 'zh-CN',
     showHomePage: 设置.showHomePage !== false,
     ...(normalizeStartupPage(设置.startupPage) ? {startupPage: normalizeStartupPage(设置.startupPage)} : {}),
+    rememberBrowsePosition: 设置.rememberBrowsePosition === true,
     ...desktopTypography(设置),
     ...mobileTypography(设置),
     desktopReaderAutoHide: 设置.desktopReaderAutoHide === true,

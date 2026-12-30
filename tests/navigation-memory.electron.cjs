@@ -74,8 +74,38 @@ test('Windows remembers this session, resets navigation on reselect, and starts 
       else {await expect(nav(label)).toHaveClass(/is-active/);await expect(page.locator('.omi-home')).toHaveCount(0);}
       checks.push(startupPage);
     }
+
+    // Opt-in rememberBrowsePosition persists primary navigation views across real process restarts.
+    await page.evaluate(async()=>{const result=await window.omicomic.updateSettings({startupPage:'directory',rememberBrowsePosition:true});if(!result.ok)throw Error(result.error.message);});
+    await app.close();app=null;page=await launch();
+    await scroll(list(),1200);
+    await nav('收藏').click(); await scroll(body(),900);
+    await nav('最近阅读').click(); await scroll(body(),1100);
+    await nav('书架').click(); await scroll(root(),1100);
+    await shelf().dblclick(); await scroll(books(),950);
+    await page.waitForTimeout(260);
+    await app.close();app=null;page=await launch();
+    await at(list(),1200);
+    await nav('收藏').click(); await at(body(),900);
+    await nav('最近阅读').click(); await at(body(),1100);
+    await nav('书架').click(); await expect(books()).toBeVisible(); await at(books(),950);
+    await page.getByRole('button',{name:'返回书架',exact:true}).click(); await at(root(),1100);
+
+    await page.getByRole('button',{name:'设置',exact:true}).click();
+    await page.locator('#settings-category-reader-default').click();
+    const toggle = page.getByRole('checkbox',{name:'记住上次浏览位置',exact:true});
+    await expect(toggle).toBeChecked();
+    await toggle.uncheck();
+    await expect(toggle).not.toBeChecked();
+    await page.waitForTimeout(150);
+    await app.close();app=null;page=await launch();
+    await at(list(),0);
+    await nav('收藏').click(); await at(body(),0);
+    await nav('最近阅读').click(); await at(body(),0);
+    await nav('书架').click(); await at(root(),0);
+
     const runtime=await app.evaluate(({app,BrowserWindow})=>({version:app.getVersion(),packaged:app.isPackaged,visible:BrowserWindow.getAllWindows().some(window=>window.isVisible())}));
     assert.equal(runtime.visible,false);
-    await fs.writeFile('test-results/navigation-session-runtime.json',JSON.stringify({runtime,startupPages:['bookshelf',...checks],sessionPositions:{directory:1200,favorites:900,bookshelf:1100,books:950},restartPositions:0,reselectRootTop:true,processRestart:true},null,2));
+    await fs.writeFile('test-results/navigation-session-runtime.json',JSON.stringify({runtime,startupPages:['bookshelf',...checks],sessionPositions:{directory:1200,favorites:900,bookshelf:1100,books:950},restartPositions:0,optInPersistVerified:true,reselectRootTop:true,processRestart:true},null,2));
   } finally {if(app)await app.close();}
 });

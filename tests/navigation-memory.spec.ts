@@ -207,6 +207,101 @@ for (const mode of ['desktop', 'mobile-grid', 'mobile-list'] as const) test.desc
     await expect(tags).toHaveCount(0);await openTags();await at(tags,500);
     await page.reload();await expect(directory(page)).toBeVisible();await openTags();await at(tags,0);
   });
+
+  test('opt-in rememberBrowsePosition restores primary views across reload while leaving panels at top', async ({page}) => {
+    await seed(page,mode==='mobile-list'?'list':'grid');
+    await page.setViewportSize(mobile ? {width:390,height:600} : {width:1440,height:600});
+    await openSettings(page,mobile,true);
+    const rememberToggle = page.getByRole('checkbox',{name:'记住上次浏览位置',exact:true});
+    await expect(rememberToggle).not.toBeChecked();
+    await rememberToggle.check();
+    await expect(rememberToggle).toBeChecked();
+    if (mobile) {
+      await page.getByRole('button',{name:'返回设置',exact:true}).click();
+      await page.getByRole('button',{name:/外观与主题/}).click();
+    } else {
+      await page.locator('#settings-category-appearance').click();
+    }
+    const settingsBody = page.locator(mobile ? '.mobile-settings-body' : '.settings-window-content');
+    await scroll(settingsBody,150);
+    if (mobile) { await page.getByRole('button',{name:'返回设置',exact:true}).click(); await page.getByRole('button',{name:'关闭设置',exact:true}).click(); }
+    else await page.keyboard.press('Escape');
+    await page.setViewportSize(mobile ? {width:390,height:844} : {width:1440,height:960});
+
+    const openTags = async () => {
+      if(mobile){await page.getByRole('button',{name:'显示选项',exact:true}).click();await page.getByRole('button',{name:'标签管理',exact:true}).click();}
+      else await page.getByRole('button',{name:'标签',exact:true}).click();
+    };
+    const tags=page.locator(mobile?'.mobile-tag-catalogue':'.tag-all-section .tag-sort-list');
+    await openTags();await scroll(tags,500);await page.keyboard.press('Escape');
+    await expect(tags).toHaveCount(0);
+
+    await scroll(directory(page),1200);
+    const folder = await visibleTitle(directory(page),'.resource-card');
+    await enter(page,mobile,folder);
+    await expect(directory(page).locator('.resource-card').first()).toContainText('Image');
+    await scroll(directory(page),900);
+
+    for (const [label,top] of [['收藏',900],['书签',1000],['最近阅读',1100],...(!mobile?[['临时存放',850] as const]:[])] as const) {
+      await nav(page,label).click();
+      await scroll(body(page),top);
+    }
+
+    await nav(page,'书架').click();
+    await scroll(shelfRoot(page),1200);
+    const shelf = await visibleTitle(shelfRoot(page),mobile?'.mobile-bookshelf-card':'.bookshelf-folder-card');
+    await enter(page,mobile,shelf,true);
+    await scroll(shelfBooks(page),950);
+    await page.waitForTimeout(260);
+
+    await page.reload();
+    await expect(directory(page).locator('.resource-card').first()).toContainText('Image');
+    await at(directory(page),900);
+
+    for (const [label,top] of [['收藏',900],['书签',1000],['最近阅读',1100],...(!mobile?[['临时存放',850] as const]:[])] as const) {
+      await nav(page,label).click();
+      await at(body(page),top);
+    }
+
+    await nav(page,'书架').click();
+    await expect(shelfBooks(page)).toBeVisible();
+    await at(shelfBooks(page),950);
+    await windowBack(page,mobile);
+    await at(shelfRoot(page),1200);
+
+    // Side panels, settings and tag catalogue must NOT persist across restarts.
+    await openSettings(page,mobile,false);
+    await at(settingsBody,0);
+    if (mobile) { await page.getByRole('button',{name:'返回设置',exact:true}).click(); await page.getByRole('button',{name:'关闭设置',exact:true}).click(); }
+    else await page.keyboard.press('Escape');
+    await openTags();
+    await at(tags,0);
+    await page.keyboard.press('Escape');
+
+    // Reselecting active tab resets to 0 and persists that reset.
+    await nav(page,'收藏').click();
+    await at(body(page),900);
+    await nav(page,'收藏').click();
+    await at(body(page),0);
+    await page.waitForTimeout(260);
+    await page.reload();
+    await expect(directory(page)).toBeVisible();
+    await nav(page,'收藏').click();
+    await at(body(page),0);
+
+    // Turning the switch off clears saved positions.
+    await openSettings(page,mobile,true);
+    await rememberToggle.uncheck();
+    await expect(rememberToggle).not.toBeChecked();
+    await page.waitForTimeout(100);
+    await page.reload();
+    await expect(directory(page).locator('.resource-card').first()).toContainText('Folder');
+    await at(directory(page),0);
+    await nav(page,'最近阅读').click();
+    await at(body(page),0);
+    await nav(page,'书架').click();
+    await at(shelfRoot(page),0);
+  });
 });
 
 async function windowBack(page: Page, mobile: boolean) {

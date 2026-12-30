@@ -17,6 +17,7 @@ import { mobileTypography } from '../../electron/shared/desktopTypography';
 import { DEFAULT_MOBILE_PREVIEW_WIDTH, FIT_MODE_OPTIONS } from '../../electron/shared/readerPreferences';
 import { effectiveStartupPage, startupPages } from '../../electron/shared/startupPage';
 import { useRememberedScroll } from '../hooks/useRememberedScroll';
+import { setViewMemoryPersistence } from '../library/viewMemory';
 import { applyDesktopTypography, 应用主题设置, effectiveColorTheme, normalizeThemePreferences, useSystemDarkMode, 主题选项 } from '../theme';
 
 const categories: Array<{id:string;title:string;note:string;icon:MobileIconName}> = [
@@ -49,7 +50,7 @@ export default function MobileSettings({ settings, onSaved, onClose, bookSetting
     return category ? void mobileNavigate(()=>setCategory(''),'back') : onClose();
   };
   useEffect(() => { const listener=(event:Event) => {if(document.querySelector('[role="listbox"]')) return;event.preventDefault();event.stopImmediatePropagation();back();};const key=(event:KeyboardEvent) => {if(event.key==='Escape')listener(event);};window.addEventListener('omi-library-back',listener,true);window.addEventListener('keydown',key,true);return () => {window.removeEventListener('omi-library-back',listener,true);window.removeEventListener('keydown',key,true);};});
-  function save(patch:Partial<AppSettings>) { setValue(old => ({...old,...patch})); queue.current=queue.current.then(async () => {const result=await window.omicomic.updateSettings(patch);if(result.ok){setUiLanguage(result.data.language);if(patch.showHomePage!==undefined)window.dispatchEvent(new CustomEvent('omi-home-visibility-changed',{detail:result.data.showHomePage!==false}));if(patch.mobileTitleMarquee!==undefined)window.dispatchEvent(new CustomEvent('omi-mobile-title-marquee-changed',{detail:result.data.mobileTitleMarquee===true}));onSaved(result.data);}else if(mounted.current)setError(result.error.message);}).catch(() => {if(mounted.current)setError('设置保存失败，请重试。');}); }
+  function save(patch:Partial<AppSettings>) { setValue(old => ({...old,...patch})); queue.current=queue.current.then(async () => {const result=await window.omicomic.updateSettings(patch);if(result.ok){setUiLanguage(result.data.language);if(patch.showHomePage!==undefined)window.dispatchEvent(new CustomEvent('omi-home-visibility-changed',{detail:result.data.showHomePage!==false}));if(patch.mobileTitleMarquee!==undefined)window.dispatchEvent(new CustomEvent('omi-mobile-title-marquee-changed',{detail:result.data.mobileTitleMarquee===true}));if(patch.rememberBrowsePosition!==undefined)void setViewMemoryPersistence(result.data.rememberBrowsePosition===true,{clearPersisted:result.data.rememberBrowsePosition!==true});onSaved(result.data);}else if(mounted.current)setError(result.error.message);}).catch(() => {if(mounted.current)setError('设置保存失败，请重试。');}); }
   function select<K extends keyof AppSettings>(key:K,label:string,options:Array<{value:string|number;label:string}>,fallback?:string|number) {return <div className="settings-row"><span>{label}</span><GlassSelect ariaLabel={label} value={(value[key] as string|number) ?? fallback ?? ''} options={uiOptions(options)} onChange={v => save({[key]:v} as Partial<AppSettings>)}/></div>;}
   function toggle<K extends keyof AppSettings>(key:K,label:string) {return <label className="settings-toggle"><span>{label}</span><input type="checkbox" checked={Boolean(value[key])} onChange={event => save({[key]:event.target.checked})}/></label>;}
   function range<K extends keyof AppSettings>(key:K,label:string,min:number,max:number,step:number,fallback:number,unit='') {const shown=Math.min(max,Math.max(min,Number(value[key] ?? fallback)));return <label className="mobile-option-row"><span>{label}<output>{shown}{t(unit)}</output></span><input type="range" aria-label={label} min={min} max={max} step={step} value={shown} onChange={event => save({[key]:Number(event.target.value)})}/></label>;}
@@ -60,22 +61,18 @@ export default function MobileSettings({ settings, onSaved, onClose, bookSetting
         <div className="settings-row"><span>{t('语言 / Language')}</span><GlassSelect ariaLabel="语言 / Language" value={normalizeLanguage(value.language)} options={[{value:'zh-CN',label:'简体中文'},{value:'en',label:'English'},{value:'ja',label:'日本語'}]} onChange={language=>save({language:normalizeLanguage(language)})}/></div>
         <div className="settings-row"><span>{t('全局字号')}</span><FontSizeControl label={t('全局字号')} value={fonts.mobileGlobalFontSize} onChange={mobileGlobalFontSize=>save({mobileGlobalFontSize})}/></div>
         <div className="settings-row"><span>{t('页码与信息字号')}</span><FontSizeControl label={t('页码与信息字号')} value={fonts.mobileInfoFontSize} onChange={mobileInfoFontSize=>save({mobileInfoFontSize})}/></div>
-        <label className="settings-toggle"><span>{t("显示主界面")}</span><input type="checkbox" checked={value.showHomePage !== false} onChange={event => save({showHomePage:event.target.checked})}/></label>
-        {toggle('followSystemTheme',t('跟随系统主题'))}
-        {themePreferences.followSystemTheme && <p className="settings-hint">{t('日间配色')}：{t(themePreferences.dayColorTheme==='mist'?'雾蓝':主题选项.find(theme=>theme.id===themePreferences.dayColorTheme)!.label)}{t('；深色模式自动使用夜色。')}</p>}
         <div className="settings-row"><span>{t('界面主题')}</span><GlassSelect ariaLabel={t('界面主题')} value={selectedTheme} options={uiOptions([{value:'mist',label:'雾蓝'},{value:'nord',label:'北境'},{value:'sand',label:'暖沙'},{value:'night',label:'夜色',disabled:themePreferences.followSystemTheme&&!systemDark}])} onChange={colorTheme=>save(normalizeThemePreferences({...value,colorTheme}))}/></div>
         <div className="settings-row"><span>{t("调整栏目布局")}</span><GlassSelect ariaLabel={t("调整栏目布局")} value={displayPage} options={uiOptions(Object.entries(mobileDisplayLabels).map(([key,label])=>({value:key as MobileDisplayScope,label})))} onChange={setDisplayPage}/></div>
         <div className="settings-row"><span>{t("卡片布局")}</span><GlassSelect ariaLabel={t("卡片布局")} value={display.layout} options={uiOptions([{value:'grid' as const,label:'网格'},{value:'list' as const,label:'缩略图与说明'}])} onChange={layout=>save(patchMobileDisplay(value,displayPage,{layout}))}/></div>
         <label className="mobile-option-row"><span>{t("网格列数")}<output>{display.columns}</output></span><input type="range" aria-label={t("网格列数")} min="2" max="6" step="1" value={display.columns} onChange={event=>save(patchMobileDisplay(value,displayPage,{columns:Number(event.target.value)}))}/></label>
-        {toggle('mobileTitleMarquee',t('漫画名过长时单行滚动显示'))}
         <label className="mobile-option-row"><span>{t("列表封面尺寸")}<output>{display.coverSize} px</output></span><input type="range" aria-label={t("列表封面尺寸")} min="64" max="132" step="4" value={display.coverSize} onChange={event=>save(patchMobileDisplay(value,displayPage,{coverSize:Number(event.target.value)}))}/></label>
         {range('mobilePreviewWidth',t("缩略预览行宽"),64,144,8,DEFAULT_MOBILE_PREVIEW_WIDTH,' px')}
+        <label className="settings-toggle"><span>{t("显示主界面")}</span><input type="checkbox" checked={value.showHomePage !== false} onChange={event => save({showHomePage:event.target.checked})}/></label>
+        {toggle('followSystemTheme',t('跟随系统主题'))}
+        {themePreferences.followSystemTheme && <p className="settings-hint">{t('日间配色')}：{t(themePreferences.dayColorTheme==='mist'?'雾蓝':主题选项.find(theme=>theme.id===themePreferences.dayColorTheme)!.label)}{t('；深色模式自动使用夜色。')}</p>}
+        {toggle('mobileTitleMarquee',t('漫画名过长时单行滚动显示'))}
       </>}
       {category==='library' && <>
-        {select('tagSearchMode',t("多条件匹配方式"),[{value:'fuzzy',label:'任一条件'},{value:'exact',label:'全部条件'}],'fuzzy')}
-        {toggle('searchSplitSpaces',t("空格分隔搜索条件"))}
-        <p className="settings-hint">{t("默认保留关键词中的空格。开启后，空格分隔的条件必须同时满足。")}</p>
-        <p className="settings-hint">{t("逗号分隔条件；| 表示满足任一条件。此设置也控制多个标签的筛选关系。")}</p>
         {select('mobilePageSize',t("每页数量"),[50,100,150,200,500].map(n=>({value:n,label:String(n)})),50)}
         {select('sortMode',t("资源库默认排序"),[
           {value:'name-asc',label:'名称升序'},
@@ -88,29 +85,36 @@ export default function MobileSettings({ settings, onSaved, onClose, bookSetting
           {value:'progress-desc',label:'已读进度降序'},
         ])}
         {select('readCompleteThreshold',t("已读判定进度"),[80,85,90,95,100].map(n=>({value:n,label:`${n}%`})),100)}
-        {toggle('folderFirst',t("文件夹优先"))}{toggle('hideBookshelfItemsInLibrary',t("资源库隐藏已加入书架的资源"))}
         {select('recentOpenedLimit',t("最近阅读记录上限"),[50,100,150,200].map(n=>({value:n,label:String(n)})))}
+        {select('tagSearchMode',t("多条件匹配方式"),[{value:'fuzzy',label:'任一条件'},{value:'exact',label:'全部条件'}],'fuzzy')}
+        <p className="settings-hint">{t("逗号分隔条件；| 表示满足任一条件。此设置也控制多个标签的筛选关系。")}</p>
+        {toggle('folderFirst',t("文件夹优先"))}
+        {toggle('hideBookshelfItemsInLibrary',t("资源库隐藏已加入书架的资源"))}
+        {toggle('searchSplitSpaces',t("空格分隔搜索条件"))}
+        <p className="settings-hint">{t("默认保留关键词中的空格。开启后，空格分隔的条件必须同时满足。")}</p>
       </>}
       {category==='reading' && <>
         <div className="settings-row"><span>{t('启动页')}</span><GlassSelect ariaLabel={t('启动页')} value={effectiveStartupPage(value)} options={uiOptions(startupPages.filter(page=>page.value!=='temporary'))} onChange={startupPage=>save({startupPage,...(startupPage==='home'?{showHomePage:true}:{})})}/></div>
         {select('readerDefaultFitMode',t('默认缩放模式'),[...FIT_MODE_OPTIONS],'fit-window')}
-        {toggle('readerDefaultPanorama',t("默认开启全景连环画模式"))}
         {select('readerDefaultFlow',t("默认阅读流向"),[{value:'horizontal',label:'横向'},{value:'vertical',label:'纵向'}])}
         {select('readerPageMode',t("默认单双页"),[{value:'single',label:'单页'},{value:'double',label:'双页'}])}
         {select('doublePageDirection',t("默认翻页方向"),[{value:'left-to-right',label:'从左到右'},{value:'right-to-left',label:'从右到左'}])}
-        {toggle('doublePageFirstSingle',t("封面单独显示"))}{toggle('smartDetectSpreadPage',t("智能识别跨页图"))}
+        {isAndroid() && range('readerVolumePanoramaPages',t("全景翻页页数"),.25,2,.25,1,' 页')}
+        {toggle('rememberBrowsePosition', t("记住上次浏览位置"))}
+        {toggle('readerDefaultPanorama',t("默认开启全景连环画模式"))}
+        {toggle('doublePageFirstSingle',t("封面单独显示"))}
+        {toggle('smartDetectSpreadPage',t("智能识别跨页图"))}
         {isAndroid() && <>{toggle('readerVolumeKeys',t("音量键翻页"))}{toggle('readerVolumeKeysReversed',t("反转音量键翻页方向"))}</>}
         {toggle('mobilePanoramaTapPaging',t('全景点击翻页'))}
         {isNativeMobile() && <label className="settings-toggle"><span>{t('双击放大画面')}</span><input type="checkbox" checked={value.mobileReaderDoubleTapZoom !== false} onChange={event=>save({mobileReaderDoubleTapZoom:event.target.checked})}/></label>}
-        {isAndroid() && range('readerVolumePanoramaPages',t("全景翻页页数"),.25,2,.25,1,' 页')}
       </>}
       {category==='book' && <>
+        {bookSettings}
         {select('bookSwitchButtonOpacity',t('上/下一篇按钮透明度'),[20,30,40,50,60,70,80].map(value=>({value,label:`${value}%`})),40)}
+        {range('mobilePreviewWidth',t("缩略预览行宽"),64,144,8,DEFAULT_MOBILE_PREVIEW_WIDTH,' px')}
         <label className="settings-toggle"><span>{t('阅读工具栏 3 秒自动隐藏')}</span><input type="checkbox" checked={value.mobileReaderAutoHide !== false} onChange={event=>save({mobileReaderAutoHide:event.target.checked})}/></label>
         <label className="settings-toggle"><span>{t("拖动进度时显示页面预览")}</span><input type="checkbox" checked={value.mobileReaderPreviews !== false} onChange={event => save({ mobileReaderPreviews: event.target.checked })}/></label>
         <label className="settings-toggle"><span>{t("点击进度条时不显示页面预览")}</span><input type="checkbox" checked={value.mobileHidePreviewOnRailClick === true} disabled={value.mobileReaderPreviews === false} onChange={event => save({ mobileHidePreviewOnRailClick: event.target.checked })}/></label>
-        {range('mobilePreviewWidth',t("缩略预览行宽"),64,144,8,DEFAULT_MOBILE_PREVIEW_WIDTH,' px')}
-        {bookSettings}
       </>}
       {category==='performance' && <>
         {isAndroid() && range('androidReaderDiskCacheSizeMb',t("阅读页面磁盘缓存"),0,2048,128,512,' MB')}

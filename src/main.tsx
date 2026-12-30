@@ -12,7 +12,7 @@ import "./styles/tagData.css";
 import "./styles/apple.css";
 import { connectAndroid } from "./android/bridge";
 import { initializeSystemTheme } from './theme';
-import { startViewMemorySession } from './library/viewMemory';
+import { bindNativeViewMemory, startViewMemorySession } from './library/viewMemory';
 
 async function start() {
   startViewMemorySession();
@@ -27,6 +27,7 @@ async function start() {
       connectAndroid(),
       import('./android/data'),
     ]);
+    bindNativeViewMemory(native);
     const [api] = await Promise.all([createAndroidApi(native), initializeSystemTheme()]);
     window.omicomic = api;
   } else {

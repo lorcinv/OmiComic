@@ -206,7 +206,7 @@ export function mergeBackup(local: OmiComicAppData, backup: DataBackup, options:
   const settings: AppSettings = structuredClone(local.settings);
   if (options.includeSettings) {
     if (backup.platform === backupPlatform(platform)) Object.assign(settings, incoming.settings);
-    else for (const key of ['language', 'colorTheme', 'showHomePage', 'readerAutoRead', 'desktopReaderPreviews', 'desktopHidePreviewOnRailClick', 'desktopPreviewWidth', 'mobileReaderPreviews', 'mobilePreviewWidth', 'mobileHidePreviewOnRailClick', 'readerVolumePanoramaPages', 'readerPageMode', 'readerDefaultFlow', 'readerDefaultPanorama', 'readerDefaultImmersive', 'doublePageFirstSingle', 'doublePageDirection', 'smartDetectSpreadPage', 'tagSearchMode', 'searchSplitSpaces', 'readCompleteThreshold'] as const) if (incoming.settings[key] !== undefined) Object.assign(settings, { [key]: incoming.settings[key] });
+    else for (const key of ['language', 'colorTheme', 'showHomePage', 'rememberBrowsePosition', 'readerAutoRead', 'desktopReaderPreviews', 'desktopHidePreviewOnRailClick', 'desktopPreviewWidth', 'mobileReaderPreviews', 'mobilePreviewWidth', 'mobileHidePreviewOnRailClick', 'readerVolumePanoramaPages', 'readerPageMode', 'readerDefaultFlow', 'readerDefaultPanorama', 'readerDefaultImmersive', 'doublePageFirstSingle', 'doublePageDirection', 'smartDetectSpreadPage', 'tagSearchMode', 'searchSplitSpaces', 'readCompleteThreshold'] as const) if (incoming.settings[key] !== undefined) Object.assign(settings, { [key]: incoming.settings[key] });
   }
   if ((settings.sortMode as string) === 'type') settings.sortMode = 'type-asc';
   if (settings.readCompleteThreshold !== undefined) {
@@ -221,6 +221,7 @@ export function mergeBackup(local: OmiComicAppData, backup: DataBackup, options:
   settings.mobilePreviewWidth = normalizeMobilePreviewWidth(settings.mobilePreviewWidth);
   settings.mobileHidePreviewOnRailClick = settings.mobileHidePreviewOnRailClick === true;
   settings.mobileTitleMarquee = settings.mobileTitleMarquee === true;
+  settings.rememberBrowsePosition = settings.rememberBrowsePosition === true;
   settings.readerAutoRead = normalizeGlobalAutoRead(settings.readerAutoRead, Object.values(local.readingProgress));
   if (replace) return { ...incoming, settings };
   const first = options.prefer === 'imported' ? incoming : local, second = first === incoming ? local : incoming;
