@@ -67,23 +67,7 @@ jobs:
           COUNT=$(awk '/^# tests [0-9]+$/{ print $3 }' mac-qa/native.tap)
           test "$COUNT" -ge 29
           grep -Eq "^# pass $COUNT$" mac-qa/native.tap
-          grep -Eq '^# fail 0 mac-qa/native.tap
-          grep -Eq '^# cancelled 0$' mac-qa/native.tap
-          grep -Eq '^# skipped 0$' mac-qa/native.tap
-          grep -Eq '^# todo 0$' mac-qa/native.tap
-          grep -Ei '^ok [0-9]+ - large epub webp plays and returns' mac-qa/native.tap
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: OmiComic-1.2.29-native-${{ matrix.arch }}
-          path: |
-            release/*.zip
-            mac-qa/native.tap
-            test-results/apple-desktop/*.png
-            test-results/apple-desktop/result.json
-          if-no-files-found: error
-          retention-days: 30
- mac-qa/native.tap
+          grep -Eq '^# fail 0$' mac-qa/native.tap
           grep -Eq '^# cancelled 0$' mac-qa/native.tap
           grep -Eq '^# skipped 0$' mac-qa/native.tap
           grep -Eq '^# todo 0$' mac-qa/native.tap
