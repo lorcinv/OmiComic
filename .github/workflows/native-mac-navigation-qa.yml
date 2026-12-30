@@ -1,0 +1,74 @@
+name: Verify opt-in browse-position memory in released Mac ZIP
+on:
+  push:
+    branches: ['release-ops/macos']
+    paths: ['.github/workflows/native-mac-navigation-qa.yml']
+permissions: {}
+jobs:
+  navigation:
+    if: github.repository == 'lorcinv/OmiComic' && github.ref == 'refs/heads/release-ops/macos'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: macos-26
+    name: Browse position on existing arm64 ZIP
+    timeout-minutes: 12
+    env:
+      RELEASE_SHA: 43bc68d9f97b051bc135226a383f43d12e4d9713
+      VERSION: 1.2.29
+      ARCH: arm64
+      EXPECTED_SHA: 593e2f6b91d9349106785adacd91726945cda92b1ec92232346891c44ae106a6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52805331708
+          artifact-ids: 18264816070
+          merge-multiple: true
+          path: ${{ runner.temp }}/stock-zip
+      - name: Unpack already accepted native ZIP; do not rebuild
+        run: |
+          set -euo pipefail
+          sw_vers
+          node -e "if(process.arch!==process.env.ARCH)throw Error(process.arch)"
+          ZIP="$RUNNER_TEMP/stock-zip/release/OmiComic-$VERSION-mac-$ARCH.zip"
+          test -s "$ZIP"
+          echo "$EXPECTED_SHA  $ZIP" | shasum -a 256 -c -
+          unzip -tq "$ZIP" >/dev/null
+          ditto -x -k "$ZIP" "$RUNNER_TEMP/native-nav-app"
+          APP="$RUNNER_TEMP/native-nav-app/OmiComic.app"
+          EXE="$APP/Contents/MacOS/OmiComic"
+          test -x "$EXE"
+          test "$(lipo -archs "$EXE")" = "${ARCH/x64/x86_64}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION"
+          echo "OMICOMIC_PACKAGED_EXE=$EXE" >> "$GITHUB_ENV"
+      - name: Exercise original opt-in and reset cases across actual app restarts
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          node --test --test-reporter=tap tests/navigation-memory.electron.cjs | tee test-results/navigation.tap
+          grep -qx '# pass 1' test-results/navigation.tap
+          grep -qx '# fail 0' test-results/navigation.tap
+          grep -qx '# cancelled 0' test-results/navigation.tap
+          grep -qx '# skipped 0' test-results/navigation.tap
+          node -e "const r=require('./test-results/navigation-session-runtime.json');console.log(r); if(r.runtime.packaged!==true||r.runtime.version!==process.env.VERSION||r.optInPersistVerified!==true||r.processRestart!==true||r.restartPositions!==0)throw Error('missing packaged runtime checks')"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: OmiComic-1.2.29-navigation-arm64
+          path: |
+            test-results/navigation.tap
+            test-results/navigation-session-runtime.json
+          if-no-files-found: warn
+          retention-days: 7
