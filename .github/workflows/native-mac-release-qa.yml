@@ -1,4 +1,4 @@
-name: Native macOS release acceptance (Apple runner capacity retry)
+name: Native macOS release acceptance 1.2.29
 on:
   push:
     branches: ['release-ops/macos']
@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_SHA: 7fdce933d43ba7f79c9af79aee0caa590a819fec
-  RELEASE_VERSION: 1.2.28
+  RELEASE_SHA: 43bc68d9f97b051bc135226a383f43d12e4d9713
+  RELEASE_VERSION: 1.2.29
 jobs:
   native:
     strategy:
@@ -16,6 +16,8 @@ jobs:
         include:
           - runner: macos-15
             arch: arm64
+          - runner: macos-26-intel
+            arch: x64
     name: Official ZIP on native ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -62,7 +64,10 @@ jobs:
           set -euo pipefail
           mkdir -p mac-qa
           node --test --test-reporter=tap tests/apple-desktop.electron.cjs | tee mac-qa/native.tap
-          grep -Eq '^# fail 0$' mac-qa/native.tap
+          COUNT=$(awk '/^# tests [0-9]+$/{ print $3 }' mac-qa/native.tap)
+          test "$COUNT" -ge 29
+          grep -Eq "^# pass $COUNT$" mac-qa/native.tap
+          grep -Eq '^# fail 0 mac-qa/native.tap
           grep -Eq '^# cancelled 0$' mac-qa/native.tap
           grep -Eq '^# skipped 0$' mac-qa/native.tap
           grep -Eq '^# todo 0$' mac-qa/native.tap
@@ -70,7 +75,23 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: OmiComic-1.2.28-native-${{ matrix.arch }}
+          name: OmiComic-1.2.29-native-${{ matrix.arch }}
+          path: |
+            release/*.zip
+            mac-qa/native.tap
+            test-results/apple-desktop/*.png
+            test-results/apple-desktop/result.json
+          if-no-files-found: error
+          retention-days: 30
+ mac-qa/native.tap
+          grep -Eq '^# cancelled 0$' mac-qa/native.tap
+          grep -Eq '^# skipped 0$' mac-qa/native.tap
+          grep -Eq '^# todo 0$' mac-qa/native.tap
+          grep -Ei '^ok [0-9]+ - large epub webp plays and returns' mac-qa/native.tap
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: OmiComic-1.2.29-native-${{ matrix.arch }}
           path: |
             release/*.zip
             mac-qa/native.tap
