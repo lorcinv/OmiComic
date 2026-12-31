@@ -434,7 +434,7 @@ Tap or click the heart on a comic card. A highlighted heart means it is saved; p
 <details>
 <summary>How do I bookmark a page and return to it?</summary>
 
-Open a comic and go to the page you want to keep. Press the bookmark icon in the reading toolbar; a highlighted icon means it is saved. Press it again to remove it. Open the card in Bookmarks to return to that location. EPUB bookmarks mark the current chapter.
+Open a comic and go to the page you want to keep. Press the bookmark icon in the reading toolbar; a highlighted icon means it is saved. Press it again to remove it. Open the card in Bookmarks to return to that location. EPUB bookmarks mark the current chapter. In Bookmarks, choose Book and page from the sort menu (under Display options on mobile). Books are sorted by title, then by path if titles match. Each book has its own group in page or chapter order. Switching views preserves Manual order, which returns on restart. Dragging a bookmark or moving it to the top or bottom saves the resulting order and switches back to Manual order on success.
 
 **Windows**: If the toolbar is hidden, move the mouse to the top or bottom. Double-click a card in Bookmarks to open it.
 

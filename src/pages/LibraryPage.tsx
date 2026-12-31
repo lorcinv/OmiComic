@@ -398,6 +398,24 @@ const 排序方式选项: readonly GlassSelectOption<排序方式>[] = [
   { value: "progress-asc", label: "已读进度升序" },
   { value: "progress-desc", label: "已读进度降序" },
 ];
+type 书签排序方式 = "manual" | "book-page";
+const 书签排序选项: readonly GlassSelectOption<书签排序方式>[] = [
+  { value: "manual", label: "手动顺序" },
+  { value: "book-page", label: "作品与页码" },
+];
+
+function 按作品和页码排序(列表: readonly BookmarkItem[]): BookmarkItem[] {
+  const 分组 = new Map<string, BookmarkItem[]>();
+  for (const 项目 of 列表) {
+    const 同书书签 = 分组.get(项目.resourceKey);
+    if (同书书签) 同书书签.push(项目);
+    else 分组.set(项目.resourceKey, [项目]);
+  }
+  return [...分组.values()]
+    .sort(([a], [b]) => compareDirectoryNames(a.title, b.title) || compareDirectoryNames(a.sourcePath, b.sourcePath))
+    .flatMap(items => items.sort((a, b) => a.pageIndex - b.pageIndex));
+}
+
 const 已读判定阈值下拉选项: readonly GlassSelectOption<ReadCompleteThreshold>[] = [80, 85, 90, 95, 100].map((值) => ({ value: 值 as ReadCompleteThreshold, label: `${值}%` }));
 const 文件名排序器 = { compare: compareDirectoryNames };
 const 常用拼音首字母: Record<string, string> = {
@@ -1121,6 +1139,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const 当前阅读记录列表 = 是临时存放 ? 临时存放列表 : 最近打开列表;
   const [收藏列表, 设置收藏列表] = useState<FavoriteItem[]>([]);
   const [书签列表, 设置书签列表] = useState<BookmarkItem[]>([]);
+  const [书签排序, 设置书签排序] = useState<书签排序方式>("manual");
   const [书架列表, 设置书架列表] = useState<Bookshelf[]>([]);
   const [当前书架ID, 设置当前书架ID] = useState<string | null>(null);
   const [虚拟文件夹列表, 设置虚拟文件夹列表] = useState<VirtualFolder[]>([]);
@@ -1855,11 +1874,12 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   }), [收藏列表, 收藏搜索内容, 已选标签列表, 资源元数据表, 搜索模式, 空格分隔搜索条件, 阅读状态筛选, 阅读状态筛选 !== 'all' ? 已读判定阈值 : 100, 阅读状态筛选 !== 'all' ? 阅读进度表 : null]);
   const 筛选后收藏列表 = useMemo(() => 随机模式 && 当前视图 === 'favorites' ? 随机浏览.select(普通筛选后收藏列表, item => item.resourceKey) : 普通筛选后收藏列表,
     [普通筛选后收藏列表, 随机模式, 随机浏览.revision, 随机浏览.selectionRevision, 手机每页数量, 每页数量]);
-  const 普通筛选后书签列表 = useMemo(() => 书签列表.filter(项目 => {
+  const 排序后书签列表 = useMemo(() => 书签排序 === "book-page" ? 按作品和页码排序(书签列表) : 书签列表, [书签列表, 书签排序]);
+  const 普通筛选后书签列表 = useMemo(() => 排序后书签列表.filter(项目 => {
     const tags = 获取整理标签(项目);
     return 资源标签匹配筛选模式(tags, 已选标签列表, 搜索模式)
       && 匹配整理搜索(书签搜索内容, [项目.bookmarkTitle ?? 项目.title, 项目.note, 项目.title, 项目.pageName], tags, 搜索模式);
-  }), [书签列表, 书签搜索内容, 已选标签列表, 搜索模式, 空格分隔搜索条件]);
+  }), [排序后书签列表, 书签搜索内容, 已选标签列表, 搜索模式, 空格分隔搜索条件]);
   const 筛选后书签列表 = useMemo(() => 随机模式 && 当前视图 === 'bookmarks' ? 随机浏览.select(普通筛选后书签列表, item => item.id) : 普通筛选后书签列表,
     [普通筛选后书签列表, 随机模式, 随机浏览.revision, 随机浏览.selectionRevision, 手机每页数量, 每页数量]);
   const 当前虚拟文件夹 = useMemo(
@@ -3581,7 +3601,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
       window.removeEventListener("mouseup", 完成拖拽);
       window.removeEventListener("blur", 取消拖拽);
     };
-  }, [书签拖拽Key, 书签拖拽落点, 书签列表]);
+  }, [书签拖拽Key, 书签拖拽落点, 书签列表, 书签排序, 排序后书签列表]);
 
   useEffect(() => {
     if (!目录空白菜单 && !资源菜单 && !最近菜单 && !收藏菜单 && !书签菜单 && !书架菜单 && !书架栏空白菜单 && !虚拟文件夹菜单 && !书架空白菜单 && !书架内部空白菜单 && !整理空白菜单 && !虚拟文件夹资源菜单 && !根目录菜单 && !标签菜单) return;
@@ -5266,6 +5286,7 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   }
 
   function 获取书签拖拽当前顺序(): string[] {
+    if (书签排序 === "book-page") return 排序后书签列表.map(项目 => 项目.id);
     return [...书签列表]
       .sort((左侧, 右侧) => (
         左侧.sortIndex - 右侧.sortIndex
@@ -5285,13 +5306,20 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     设置收藏列表(结果.data);
   }
 
-  async function 保存书签拖拽顺序(orderedIds: string[]): Promise<void> {
-    const 结果 = await window.omicomic.reorderBookmarks(orderedIds);
-    if (!结果.ok) {
-      设置错误信息(结果.error.message);
-      return;
+  async function 保存书签拖拽顺序(orderedIds: string[]): Promise<boolean> {
+    try {
+      const 结果 = await window.omicomic.reorderBookmarks(orderedIds);
+      if (!结果.ok) {
+        设置错误信息(结果.error.message);
+        return false;
+      }
+      设置书签列表(结果.data);
+      设置书签排序("manual");
+      return true;
+    } catch {
+      设置错误信息("保存失败，请重试。");
+      return false;
     }
-    设置书签列表(结果.data);
   }
 
   function 计算置顶置底顺序(当前顺序: string[], 目标Key列表: string[], 位置: "top" | "bottom"): string[] {
@@ -5324,8 +5352,9 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
     const 新顺序 = 计算置顶置底顺序(当前顺序, 目标Key列表, 位置);
     设置书签菜单(null);
     if (数组内容相同(当前顺序, 新顺序)) return;
-    await 保存书签拖拽顺序(新顺序);
-    显示成功提示(位置 === "top" ? "已置顶书签。" : "已置底书签。");
+    if (await 保存书签拖拽顺序(新顺序)) {
+      显示成功提示(位置 === "top" ? "已置顶书签。" : "已置底书签。");
+    }
   }
 
   async function 设置当前书架封面(resourceKey: string): Promise<void> {
@@ -8186,6 +8215,17 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
   const 正在显示书架 = 当前视图 === "bookshelf";
   const 正在显示收藏 = 当前视图 === "favorites";
   const 正在显示书签 = 当前视图 === "bookmarks";
+  const 书签排序控件 = 正在显示书签 ? (
+    <GlassSelect
+      compact={!手机布局}
+      className={手机布局 ? undefined : "compact-sort-control"}
+      ariaLabel={t("排序方式")}
+      title={t("排序方式")}
+      value={书签排序}
+      options={uiOptions(书签排序选项)}
+      onChange={value => { 随机浏览.stop(); 设置书签排序(value); 回到第一页(); }}
+    />
+  ) : null;
   const 正在显示虚拟文件夹 = 当前视图 === "virtual-folder";
   const 正在显示非目录视图 = 正在显示最近打开 || 正在显示书架 || 正在显示收藏 || 正在显示书签 || 正在显示虚拟文件夹;
   const 可以返回 = 当前视图 === "directory" && Boolean(当前目录?.parentPath && 当前根目录 && 当前目录.path !== 当前根目录) && !显示读取指示;
@@ -8594,7 +8634,11 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
         <label className="mobile-option-row"><span>{t("网格列数 ")}<b>{手机基础列数}</b></span><input aria-label={t("网格列数")} type="range" min="2" max="6" step="1" value={手机基础列数} onChange={event => 保存界面设置(patchMobileDisplay(界面设置快照.current, 手机显示范围, {columns:Number(event.target.value)}))} /></label>
         {手机自适应.wide && <small className="mobile-adaptive-hint">{t("宽屏自动适配")} · {手机列数} {t("列")}</small>}
         <label className="mobile-option-row"><span>{t("列表封面尺寸 ")}<b>{手机封面尺寸}</b></span><input aria-label={t("列表封面尺寸")} type="range" min="64" max="132" step="4" value={手机封面尺寸} onChange={event => 保存界面设置(patchMobileDisplay(界面设置快照.current, 手机显示范围, {coverSize:Number(event.target.value)}))} /></label>
-        <div className={`mobile-option-row mobile-sort-row${!当前随机范围 ? " is-without-random" : ""}`}><span>{t("排序")}</span><GlassSelect value={排序} options={uiOptions(排序方式选项)} ariaLabel={t("资源库默认排序")} onChange={应用浏览排序} />{当前随机范围 && <RandomBrowseToggle active={随机模式} onChange={随机浏览.toggle} disabled={随机目录切换中}/>}</div>
+        <div className={`mobile-option-row mobile-sort-row${!当前随机范围 ? " is-without-random" : ""}`}>
+          <span>{t("排序")}</span>
+          {书签排序控件 ?? <GlassSelect value={排序} options={uiOptions(排序方式选项)} ariaLabel={t("资源库默认排序")} onChange={应用浏览排序} />}
+          {当前随机范围 && <RandomBrowseToggle active={随机模式} onChange={随机浏览.toggle} disabled={随机目录切换中}/>}
+        </div>
         {当前视图 !== "bookmarks" && 当前视图 !== "bookshelf" && (
           <div className="mobile-option-row mobile-read-status-row">
             <ReadStatusSegment value={阅读状态筛选} onChange={(next) => { 设置阅读状态筛选(next); 回到第一页(); }} />
@@ -8769,16 +8813,16 @@ function LibraryPage({ onOpenReader, onHome, refreshToken, isActive, onReady, ba
           >{t("标签")}{已选标签列表.length > 0 ? ` ${已选标签列表.length}` : ""}
           </button>
 
-          <GlassSelect
+          {书签排序控件 ?? <GlassSelect
             compact
             className="compact-sort-control"
             ariaLabel={t("排序方式")}
             title={t("排序方式")}
             value={排序}
             options={uiOptions(排序方式选项.map(option => ({ ...option, label: 正在显示书架 && option.value === "name-asc" ? "手动顺序" : option.label })))}
-            disabled={正在显示最近打开 || 正在显示虚拟文件夹 || 正在显示收藏 || 正在显示书签 || (!正在显示书架 && !当前目录)}
+            disabled={正在显示最近打开 || 正在显示虚拟文件夹 || 正在显示收藏 || (!正在显示书架 && !当前目录)}
             onChange={应用浏览排序}
-          />
+          />}
 
           <div className="view-selection-group">
           <details className={`view-options-menu ${阅读状态筛选 !== 'all' ? 'has-active-filter' : ''}`} ref={视图菜单容器}>
