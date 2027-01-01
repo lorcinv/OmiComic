@@ -1,4 +1,4 @@
-name: Publish exact v1.2.29 Intel ZIP (maintainer accepted known test timeout)
+name: Publish exact v1.2.30 arm64 ZIP after complete original same-ZIP confirmation
 on:
   push:
     branches: ['release-ops/macos']
@@ -28,15 +28,14 @@ jobs:
           from tempfile import TemporaryDirectory
           
           REPO = 'lorcinv/OmiComic'
-          V, TAG, RID = '1.2.29', 'v1.2.29', 504181098
-          SHA = '43bc68d9f97b051bc135226a383f43d12e4d9713'
+          V, TAG, RID = '1.2.30', 'v1.2.30', 506381526
+          SHA = '06d017828b626f18e95d8bc91bd102aed4f808b9'
           BRANCH = 'release-ops/macos'
           WORKFLOW = '.github/workflows/native-mac-release-qa.yml'
 
-          # One-time maintainer direction: 2026-12-31 02:02 Beijing. Stock v1.2.29 x64 only; exact #28 timeout is explicitly accepted, not a pass. All other release checks remain mandatory.
-          SOURCES = {"x64":{"run":52789713113,"run_result":"failure","build_head":"3881b4084993a36f38ef7c8488201c22061d48bb","job":163399470144,"artifact":18263469308,"wrapper_size":122518377,"wrapper":"936eb71408159baa67bef3c5b3e6d1b4156a29b0a9aad7789483fdf2800343b1","inner_size":122510890,"inner":"80e9eaa5dfd2dff449b4909083ecad89c3aa4db2737b2fa13e1779b825480f52","asar":"e602abb5f81415f3ebdaeedc14c10033da6ebb6332a1fd65116aac9c21ccf668","tests":29}}
-          ORIGINAL = {"OmiComic-1.2.29-android.apk":[972666322,16348086,"0c25d6b7a299850478e5136408736133f76731b0a970aa605f1c7bb0f859595f","2026-12-30T16:10:31Z","2026-12-30T16:10:52Z"],"OmiComic-1.2.29-mac-arm64.zip":[973189065,118665908,"593e2f6b91d9349106785adacd91726945cda92b1ec92232346891c44ae106a6","2026-12-30T17:54:11Z","2026-12-30T17:54:55Z"],"OmiComic-1.2.29-source.zip":[972666318,6877676,"73b812defd20ccad65b44dcd52fd5ce1205550ec69472f18becb4dba156ac992","2026-12-30T16:10:31Z","2026-12-30T16:10:33Z"],"OmiComic-Portable-1.2.29-x64.zip":[972666312,142219686,"8d48667b06b948fc41ade3e1abddccd0de93bcba2d01b9c4d5a936ee4909b9ff","2026-12-30T16:10:31Z","2026-12-30T16:10:47Z"],"OmiComic-Setup-1.2.29-x64.exe":[972666306,100996843,"4b9fc06f869fb11bf71bc2ffeeeab52e558ee591dc7643e4c695733d37a6b536","2026-12-30T16:10:31Z","2026-12-30T16:10:42Z"],"SHA256SUMS.txt":[972666310,382,"8bb481990c0f9c6a0142ff8d6096eef72f911db2e7fa607e17c70b44e54fde2d","2026-12-30T16:10:31Z","2026-12-30T16:10:31Z"]}
-          ORIGINAL_BODY = 'f4e9add7c2ac0dc92a3d4732d5727abb6fe7e2c39071bf6babd2585440950f39'
+          SOURCES = {"arm64":{"run":53134336929,"run_result":"failure","build_head":"6e12535639d9607d5c77f0b2ff142e1cc130997c","job":164537710107,"artifact":18400056309,"wrapper_size":118669522,"wrapper":"2ef021b998e972495d5e3fcffbc51ad578a97316323cfc45d40431afaec22d03","inner_size":118671341,"inner":"504c9ebb725974c116e9b88438c5716b250a35f4e0f5d3b80894319b21a17ee0","asar":"fb626635bd41d757239ee02899e31160543d8115d51e6a1528726f93bd9aa48a","tests":29}}
+          ORIGINAL = {"OmiComic-1.2.30-android.apk":[983261142,16364470,"881e96a9f3651412142c9f047ad72ecfb2d53dd41d144f125d4e62f91f1f9ac8","2027-01-01T10:58:18Z","2027-01-01T10:58:22Z"],"OmiComic-1.2.30-source.zip":[983261152,6908528,"6dc8d9000a7633ef35e6390e8262c0f62b9c16213b14608c1685979100b3af94","2027-01-01T10:58:18Z","2027-01-01T10:58:31Z"],"OmiComic-Portable-1.2.30-x64.zip":[983261153,142220970,"b4bfc6e10eb3663a833b998aeaedc2d9fb7461cffa21eedcaf55fe69f2ade26b","2027-01-01T10:58:18Z","2027-01-01T10:58:41Z"],"OmiComic-Setup-1.2.30-x64.exe":[983261150,100995113,"b615ebbd6a496f5a2f235492c95360ef3ed0e8e628ea5c09e0a985ae1128d2f9","2027-01-01T10:58:18Z","2027-01-01T10:58:29Z"],"SHA256SUMS.txt":[983261144,382,"f4b7c2f0f8a927e77a7c83c993f9948b722034cd0e58872c4d49cfe4d4be34d6","2027-01-01T10:58:18Z","2027-01-01T10:58:19Z"]}
+          ORIGINAL_BODY = '7533b62ae413a57152ba0d7963dc60041dd3b1ebdc35d142833873c0e2072550'
           ALLOWED, NAMING = ('arm64','x64'), {'arm64':'M 系列 Mac（Apple Silicon）','x64':'Intel Mac'}
           CPU = {'arm64':0x0100000c,'x64':0x01000007}
           def need(x, desc):
@@ -48,11 +47,19 @@ jobs:
           def zipname(a):return f'OmiComic-{V}-mac-{a}.zip'
           def publicpath(a):return f'https://github.com/{REPO}/releases/download/{TAG}/{zipname(a)}'
           def replacement():
-              need(tuple(SOURCES)==('x64',) and (V,RID,SOURCES['x64']['artifact'])==('1.2.29',504181098,18263469308),'one-time Intel exception cannot be reused')
-              return [
-                  ('Windows、Android 和 M 系列 Mac（Apple Silicon） 已更新至 1.2.29；Intel Mac 保持 1.2.27。','Windows、Android、M 系列 Mac（Apple Silicon）和 Intel Mac 均已更新至 1.2.29。'),
-                  ('- [Intel Mac ZIP（仍为 1.2.27）](https://github.com/'+REPO+'/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip)','- [Intel Mac ZIP]('+publicpath('x64')+')'),
-              ]
+              previous = {'arm64':'1.2.29','x64':'1.2.29'}
+              approved = [a for a in ALLOWED if a in SOURCES]
+              old = [a for a in ALLOWED if a not in SOURCES]
+              prior='Windows 和 Android 统一版本更新（M 系列 Mac 与 Intel Mac 保持 1.2.29）。'
+              desc='Windows、Android、M 系列 Mac（Apple Silicon）和 Intel Mac 均已更新至 '+V+'。' if not old else 'Windows、Android 和 '+NAMING[approved[0]]+' 已更新至 '+V+'；'+NAMING[old[0]]+' 保持 '+previous[old[0]]+'。'
+              pairs=[(prior,desc)]
+              for a in approved:
+                  p=previous[a]
+                  label=NAMING[a]+'ZIP' if a=='arm64' else NAMING[a]+' ZIP'
+                  prev='- ['+label+'（仍为 '+p+'）](https://github.com/'+REPO+'/releases/download/v'+p+'/OmiComic-'+p+'-mac-'+a+'.zip)'
+                  now='- ['+label+']('+publicpath(a)+')'
+                  pairs.append((prev,now))
+              return pairs
           def bodypair(current):
               def digest(s):return hashlib.sha256(s.encode()).hexdigest()
               pairs=replacement(); before=current
@@ -101,9 +108,8 @@ jobs:
               c=SOURCES[a];BUILD_HEAD=c['build_head'];RUN=c['run'];run=api(f'actions/runs/{RUN}');
               need((run['head_sha'],run['head_branch'],run['path'],run['event'],run['status'],run['conclusion'])==(BUILD_HEAD,BRANCH,WORKFLOW,'push','completed',c['run_result']),'run provenance changed')
               j=api(f"actions/jobs/{c['job']}");st={s['name']:s['conclusion'] for s in j['steps']}
-              need((j['run_id'],j['head_sha'],j['name'],j['status'],j['conclusion'])==(RUN,BUILD_HEAD,'Official ZIP on native '+a,'completed','failure'),'unexpected job status for accepted Intel timeout')
-              need(st.get('Exercise packaged native reader')=='failure','native test step must preserve recorded failure')
-              need(all(st.get(s)=='success' for s in ('Verify exact released source','Check version and native architecture','Package unmodified release','Extract and verify the actual ZIP','Run actions/upload-artifact@v4')),'missing successful original test/zip step')
+              need((j['run_id'],j['head_sha'],j['name'],j['status'],j['conclusion'])==(RUN,BUILD_HEAD,'Official ZIP on native '+a,'completed','failure'),'original native result changed')
+              need(all(st.get(s)=='success' for s in ('Verify exact released source','Check version and native architecture','Package unmodified release','Extract and verify the actual ZIP','Run actions/upload-artifact@v4')) and st.get('Exercise packaged native reader')=='failure' and st.get('Run release-specific regression checks')=='skipped','unexpected original build/test outcome')
               art=api(f"actions/artifacts/{c['artifact']}")
               need((art['name'],art['size_in_bytes'],art['digest'],art['expired'],art['workflow_run']['id'],art['workflow_run']['head_sha'])==(f'OmiComic-{V}-native-{a}',c['wrapper_size'],'sha256:'+c['wrapper'],False,RUN,BUILD_HEAD),'wrong GitHub Actions artifact')
               root='OmiComic.app/Contents/';pkg=out/zipname(a);wrapper=out/(a+'-wrapper.zip')
@@ -113,10 +119,9 @@ jobs:
                   safepaths(z.namelist());need(z.testzip() is None,'bad wrapper CRC')
                   need(z.getinfo('release/'+zipname(a)).file_size==c['inner_size'],'wrong size within wrapper')
                   txt=z.read('mac-qa/native.tap').decode()
-                  need(re.search(r'^# tests 29$',txt,re.M) and re.search(r'^# pass 28$',txt,re.M),'unexpected native test count')
-                  need(len(re.findall(r'^ok [0-9]+ - ',txt,re.M))==28 and re.findall(r'^not ok [0-9]+ - .+$',txt,re.M)==['not ok 28 - packaged reader persists split halves and distinct bookmarks with unchanged folder/CBZ sources'],'only exact accepted split/bookmark timeout allowed')
-                  need("failureType: 'testTimeoutFailure'" in txt and "test timed out after 180000ms" in txt and re.search(r'^# cancelled 1$',txt,re.M),'accepted timeout evidence missing')
-                  need(all(re.search(r'^# '+k+r' 0$',txt,re.M) for k in ('fail','skipped','todo')),'native errors or tests skipped')
+                  need(all(re.search(r'^# '+k+' '+str(n)+r'$',txt,re.M) for k,n in [('tests',29),('pass',28),('fail',1),('cancelled',0),('skipped',0),('todo',0)]),'original native result is not the independently reviewed 28/29')
+                  need(re.findall(r'^not ok .+$',txt,re.M)==['not ok 26 - nested stored ZIP opens and sharpening preserves a high-density viewport'] and 'the last completed pixels should stay visible while dragging' in txt,'unreviewed native failure')
+                  print('Original core run: 28/29, one #26 sharpening pixel assertion; preserved.',flush=True)
                   need(re.search(r'^ok [0-9]+ - large epub webp plays and returns',txt,re.M),'missing large EPUB WebP check')
                   r=json.loads(z.read('test-results/apple-desktop/result.json'))
                   need((r['info']['platform'],r['info']['arch'],r['info']['version'],r['archives'],r['pdf'],r['reopened'])==('darwin',a,V,4,True,True) and len(r['animations'])==12 and len(r['minimumZoom'])==3 and len(r['largeAnimations'])>0,'native test report inconsistent')
@@ -133,7 +138,7 @@ jobs:
                       mode=z.getinfo(n).external_attr>>16;need(stat.S_ISREG(mode) and mode&0o111,'not executable: '+n)
                       with z.open(n) as f:available=cpus(f.read(1024));need(CPU[a] in available and (n==seven or available=={CPU[a]}),'wrong CPU: '+n)
                   with z.open(root+'Resources/app.asar') as f:need(hashlib.file_digest(f,'sha256').hexdigest()==c['asar'],'wrong application')
-              print('Prepared exact stock package; native 28/29, split/bookmark test #28 timed out at 180s, accepted explicitly by maintainer for this release only',a,c['inner'],c['inner_size'],flush=True)
+              print('Prepared exact stock package',a,c['inner'],c['inner_size'],flush=True)
               return pkg
           
           need(0<len(SOURCES)<=2 and set(SOURCES)<=set(ALLOWED),'invalid architecture selection')
@@ -141,6 +146,31 @@ jobs:
           need(init['body']==before or all(zipname(a) in initial_assets for a in SOURCES),'existing text promises an absent download')
           with TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
               out=Path(tmp);pkgs={a:check_source(a,out) for a in SOURCES}
+              need(list(SOURCES)==['arm64'] and SOURCES['arm64']['inner']=='504c9ebb725974c116e9b88438c5716b250a35f4e0f5d3b80894319b21a17ee0','only originally built and independently approved M ZIP')
+              def get_evidence(run_id,head,job_id,artifact_id,wr_sha,size,expected_steps):
+                  run=api(f'actions/runs/{run_id}');job=api(f'actions/jobs/{job_id}');art=api(f'actions/artifacts/{artifact_id}')
+                  need((run['head_sha'],run['head_branch'],run['path'],run['event'],run['status'],run['conclusion'])==(head,BRANCH,'.github/workflows/native-mac-navigation-qa.yml','push','completed','failure'),'diagnostic run changed')
+                  need((job['run_id'],job['head_sha'],job['status'])==(run_id,head,'completed'),'diagnostic job changed')
+                  steps={s['name']:s['conclusion'] for s in job['steps']}
+                  need(all(steps.get(k)==v for k,v in expected_steps.items()),'targeted result changed')
+                  need((art['workflow_run']['id'],art['workflow_run']['head_sha'],art['size_in_bytes'],art['digest'],art['expired'])==(run_id,head,size,'sha256:'+wr_sha,False),'diagnostic artifact changed')
+                  p=out/(str(artifact_id)+'.zip');fetch(f'https://api.github.com/repos/{REPO}/actions/artifacts/{artifact_id}/zip',p,True)
+                  need(p.stat().st_size==size and filesha(p)==wr_sha,'diagnostic evidence bytes changed')
+                  with zipfile.ZipFile(p) as z:
+                      safepaths(z.namelist());need(z.testzip() is None,'diagnostic CRC')
+                      return {n:z.read(n).decode() for n in z.namelist() if n.endswith(('.tap','.log','.json','.txt'))}
+              def tap_ok(s,n):
+                  return all(re.search(r'^# '+k+' '+str(m)+r'$',s,re.M) for k,m in [('tests',n),('pass',n),('fail',0),('cancelled',0),('skipped',0),('todo',0)]) and not re.search(r'^not ok ',s,re.M)
+              first=get_evidence(53135433831,'7fd75ae3ad9b33ead3610bbd8fe3bb7ce2b55e92',164541102199,18400535317,'ddfa1cef8eb0d4152f806f6518deadaf01398fa33327f287a49b741668442cd0',5173,{'Verify and unpack the existing tested ZIP without rebuilding':'success','Two fixed ABBA cycles of the unmodified sharpening test':'success','Run the tagged core and DOM release-specific checks independently':'success','Open, turn and return between synthetic 8742 by 11656 JPEG pages in the real packaged window':'success'})
+              for i,v in enumerate((29,30,30,29,29,30,30,29),1):need(tap_ok(first[f'sharpen-{i}-v{v}.tap'],1),'fixed same-ZIP comparison not all passed')
+              need(tap_ok(first['large-input-unit.tap'],7) and tap_ok(first['oversized-jpeg.tap'],1) and '"encodedBytes":[1601649,1601649]' in first['oversized-jpeg.tap'] and '"packaged":true' in first['oversized-jpeg.tap'],'dedicated evidence mismatch')
+              last=get_evidence(53135880462,'efd2ab260af4bfb3c2fd61f9a1ff88c5bf68e153',164542484931,18400921498,'3c0ff773085adf6c4187966d0a5137319262a62bc3454723d2821645bb8e4aac',5661,{'Verify and unpack the existing tested ZIP without rebuilding':'success','Once only - complete original Apple acceptance suite on the exact candidate ZIP':'success','Compare the unchanged JPEG spread readiness test on each locked ZIP once':'success'})
+              full=last['mac-result/full.tap'];need(tap_ok(full,29),'complete original 29-case same-ZIP acceptance did not pass')
+              need(re.search(r'^ok 26 - nested stored ZIP opens and sharpening preserves a high-density viewport$',full,re.M) and re.search(r'^ok 19 - large epub webp plays and returns$',full,re.M),'missing original native reader cases')
+              for v in (29,30):
+                  t=last[f'mac-result/quality-v{v}.tap']
+                  need(re.search(r'^not ok 1 - large JPEG spreads prepare both neighbours',t,re.M) and 'reader-quality-turn.electron.cjs:38:' in t and 'Timeout 5000ms' in t,'historical IMG-based additional check differs')
+              print('Same original stock ZIP full retest 29/29, #26 comparison .29 4/4 and .30 4/4, both versions failed separate line-38 IMG-selector check. No claim of all additional tests passing.',flush=True)
               for a,pkg in pkgs.items():
                   r,items=state();need(metadata(r)==metadata(init),'release metadata changed')
                   if zipname(a) in items:checkasset(items[zipname(a)],a);continue
@@ -156,6 +186,6 @@ jobs:
               if ready['body']==before:
                   subprocess.run(['gh','api','--silent','--method','PATCH',f'repos/{REPO}/releases/{RID}','--input','-'],input=json.dumps({'body':after}).encode(),check=True)
               final,items=state();need(metadata(final)==metadata(init) and final['body']==after and len(items)==len(ORIGINAL)+len(SOURCES),'final verification failed');[checkasset(items[zipname(a)],a) for a in SOURCES]
-              print('Only matching Mac ZIP(s) appended and only the corresponding Mac release text and links updated. All six existing assets including Apple Silicon and tag preserved. Final body SHA256:',hashlib.sha256(after.encode()).hexdigest(),flush=True)
+              print('Only matching Mac ZIP(s) appended and only the corresponding Mac release text and links updated. Five original assets and tag preserved. Final body SHA256:',hashlib.sha256(after.encode()).hexdigest(),flush=True)
           
           PY
