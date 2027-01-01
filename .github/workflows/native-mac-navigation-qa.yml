@@ -1,43 +1,52 @@
-name: Verify opt-in browse-position memory in released Mac ZIP
+name: Recheck exact macOS ZIPs with frozen regression comparisons
 on:
   push:
     branches: ['release-ops/macos']
     paths: ['.github/workflows/native-mac-navigation-qa.yml']
 permissions: {}
 jobs:
-  navigation:
+  native:
     if: github.repository == 'lorcinv/OmiComic' && github.ref == 'refs/heads/release-ops/macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+            artifact: 18400056309
+            sha: 504c9ebb725974c116e9b88438c5716b250a35f4e0f5d3b80894319b21a17ee0
+            base_sha: 593e2f6b91d9349106785adacd91726945cda92b1ec92232346891c44ae106a6
     permissions:
       contents: read
       actions: read
-    runs-on: macos-26
-    name: Browse position on existing arm64 ZIP
-    timeout-minutes: 12
+    runs-on: ${{ matrix.runner }}
+    name: Same ZIP recheck on ${{ matrix.arch }}
+    timeout-minutes: 28
     env:
-      RELEASE_SHA: 43bc68d9f97b051bc135226a383f43d12e4d9713
-      VERSION: 1.2.29
-      ARCH: arm64
-      EXPECTED_SHA: 593e2f6b91d9349106785adacd91726945cda92b1ec92232346891c44ae106a6
+      RELEASE_SHA: 06d017828b626f18e95d8bc91bd102aed4f808b9
+      VERSION: 1.2.30
+      ARCH: ${{ matrix.arch }}
+      EXPECTED_SHA: ${{ matrix.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-      - name: Verify exact source
+      - name: Verify source commit
         run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
-      - run: npm ci --ignore-scripts
+      - run: npm ci
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 52805331708
-          artifact-ids: 18264816070
+          run-id: 53134336929
+          artifact-ids: ${{ matrix.artifact }}
           merge-multiple: true
           path: ${{ runner.temp }}/stock-zip
-      - name: Unpack already accepted native ZIP; do not rebuild
+      - name: Verify and unpack the existing tested ZIP without rebuilding
         run: |
           set -euo pipefail
           sw_vers
@@ -46,29 +55,150 @@ jobs:
           test -s "$ZIP"
           echo "$EXPECTED_SHA  $ZIP" | shasum -a 256 -c -
           unzip -tq "$ZIP" >/dev/null
-          ditto -x -k "$ZIP" "$RUNNER_TEMP/native-nav-app"
-          APP="$RUNNER_TEMP/native-nav-app/OmiComic.app"
+          ditto -x -k "$ZIP" "$RUNNER_TEMP/qa-app"
+          APP="$RUNNER_TEMP/qa-app/OmiComic.app"
           EXE="$APP/Contents/MacOS/OmiComic"
           test -x "$EXE"
           test "$(lipo -archs "$EXE")" = "${ARCH/x64/x86_64}"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION"
+          stat -f '%z' "$ZIP"; shasum -a 256 "$APP/Contents/Resources/app.asar"
           echo "OMICOMIC_PACKAGED_EXE=$EXE" >> "$GITHUB_ENV"
-      - name: Exercise original opt-in and reset cases across actual app restarts
+      - name: Obtain the published baseline ZIP and lock both tested versions
         run: |
           set -euo pipefail
-          mkdir -p test-results
-          node --test --test-reporter=tap tests/navigation-memory.electron.cjs | tee test-results/navigation.tap
-          grep -qx '# pass 1' test-results/navigation.tap
-          grep -qx '# fail 0' test-results/navigation.tap
-          grep -qx '# cancelled 0' test-results/navigation.tap
-          grep -qx '# skipped 0' test-results/navigation.tap
-          node -e "const r=require('./test-results/navigation-session-runtime.json');console.log(r); if(r.runtime.packaged!==true||r.runtime.version!==process.env.VERSION||r.optInPersistVerified!==true||r.processRestart!==true||r.restartPositions!==0)throw Error('missing packaged runtime checks')"
+          BASE_ZIP="$RUNNER_TEMP/OmiComic-1.2.29-mac-$ARCH.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 160 "https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-$ARCH.zip" -o "$BASE_ZIP"
+          echo "${{ matrix.base_sha }}  $BASE_ZIP" | shasum -a 256 -c -
+          unzip -tq "$BASE_ZIP" > /dev/null
+          ditto -x -k "$BASE_ZIP" "$RUNNER_TEMP/baseline-app"
+          BASE_APP="$RUNNER_TEMP/baseline-app/OmiComic.app"
+          BASE_EXE="$BASE_APP/Contents/MacOS/OmiComic"
+          test -x "$BASE_EXE"; test "$(lipo -archs "$BASE_EXE")" = "${ARCH/x64/x86_64}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$BASE_APP/Contents/Info.plist")" = "1.2.29"
+          echo "BASE_EXE=$BASE_EXE" >> "$GITHUB_ENV"
+          mkdir -p mac-result
+      - name: Two fixed ABBA cycles of the unmodified sharpening test
+        run: |
+          set -euo pipefail
+          # Both tags have exactly the same test blob. Preserve all eight outcomes.
+          test "$(git hash-object tests/high-density-effects.electron.cjs)" = "b47c36c6fc67d9c4ec3ef9b9a9e2bd748333c93d"
+          set +e
+          n=0
+          for v in 29 30 30 29   29 30 30 29; do
+            n=$((n+1)); selected="$OMICOMIC_PACKAGED_EXE"; if [ "$v" = 29 ]; then selected="$BASE_EXE"; fi
+            OMICOMIC_PACKAGED_EXE="$selected" node --test --test-reporter=tap tests/high-density-effects.electron.cjs > "mac-result/sharpen-$n-v$v.tap" 2>&1
+            rc=$?; echo "SHARPEN_RESULT index=$n version=1.2.$v rc=$rc"
+            grep -E '^not ok |^ok [0-9]|^# (tests|pass|fail|cancelled|skipped)' "mac-result/sharpen-$n-v$v.tap"
+          done
+          set -e
+          test "$n" = 8
+      - name: Run the tagged core and DOM release-specific checks independently
+        id: regression
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          npm run build:electron
+          node --test --test-reporter=tap --test-concurrency=1 tests/ultra-large-images.test.cjs tests/large-pdf-buffer.test.cjs | tee mac-result/large-input-unit.tap
+          npm run test:dom -- tests/dom.first-turn-readiness.test.tsx tests/dom.panorama-deceleration.test.tsx | tee mac-result/first-turn-and-panorama.log
+      - name: Open, turn and return between synthetic 8742 by 11656 JPEG pages in the real packaged window
+        id: jpeg
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p mac-result
+          cat > "$RUNNER_TEMP/qa.cjs" <<'JSTEST'
+          'use strict';
+          const { test }=require('node:test'),assert=require('node:assert/strict');
+          const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+          const {execFileSync}=require('node:child_process');
+          const {_electron,expect}=require(path.join(process.cwd(),'node_modules/@playwright/test'));
+          const {zip}=require(path.join(process.cwd(),'tests/helpers/documentFixtures.cjs'));
+          test('stock Mac ZIP opens, turns, and returns between two synthetic 101.9 MP JPEG pages', {timeout:150000}, async t=>{
+            assert.equal(process.platform,'darwin');
+            const root=await fs.mkdtemp(path.join(os.tmpdir(),'omicomic-ultra-mac-')),books=path.join(root,'Books'),profile=path.join(root,'profile');
+            await fs.mkdir(books);await fs.mkdir(profile);let app;
+            t.after(async()=>{try{if(app)await app.close()}finally{assert.equal(path.dirname(root),path.resolve(os.tmpdir()));assert.ok(path.basename(root).startsWith('omicomic-ultra-mac-'));await fs.rm(root,{recursive:true,force:true})}});
+            const sources=['iVBORw0KGgoAAAANSUhEUgAAAAwAAAAQCAIAAACtAwlQAAAAFUlEQVR4nGO4YHGBIGIYVTSqiDhFAGpHYhAI5ByMAAAAAElFTkSuQmCC','iVBORw0KGgoAAAANSUhEUgAAAAwAAAAQCAIAAACtAwlQAAAAFUlEQVR4nGOwOGJBEDGMKhpVRJwiACn15wEVTDT+AAAAAElFTkSuQmCC'];
+            const pages=[];
+            for(let i=0;i<sources.length;i++){
+              const png=path.join(root,i+'.png'),jpg=path.join(root,i+'.jpg');
+              await fs.writeFile(png,Buffer.from(sources[i],'base64'));
+              execFileSync('/usr/bin/sips',['-s','format','jpeg','-s','formatOptions','90','-z','11656','8742',png,'--out',jpg],{stdio:'pipe'});
+              const info=execFileSync('/usr/bin/sips',['-g','format','-g','pixelWidth','-g','pixelHeight',jpg],{encoding:'utf8'});
+              assert.match(info,/format:\s*jpeg/i);assert.match(info,/pixelWidth:\s*8742/);assert.match(info,/pixelHeight:\s*11656/);
+              const b=await fs.readFile(jpg);assert.ok(b.length>1000);pages.push([i===0?'001.jpg':'002.jpg',b]);
+            }
+            await fs.writeFile(path.join(books,'Huge-Mac.cbz'),zip(pages));
+            const env={...process.env,OMICOMIC_TEST_PROFILE:profile,OMICOMIC_TEST_HEADLESS:'1'};
+            delete env.ELECTRON_RUN_AS_NODE;delete env.VITE_DEV_SERVER_URL;
+            app=await _electron.launch({executablePath:process.env.OMICOMIC_PACKAGED_EXE,env,args:[]});
+            const run=await app.evaluate(({app})=>({platform:process.platform,arch:process.arch,version:app.getVersion(),packaged:app.isPackaged}));
+            assert.deepEqual(run,{platform:'darwin',arch:process.env.ARCH,version:process.env.VERSION,packaged:true});
+            const page=await app.firstWindow();await page.emulateMedia({reducedMotion:'reduce'});
+            await page.waitForFunction(()=>!!window.omicomic);
+            await page.evaluate(async p=>{
+              const r=await window.omicomic.addLibraryRoot({path:p,name:'Synthetic JPEG test'});if(!r.ok)throw Error(JSON.stringify(r));
+              const s=await window.omicomic.updateSettings({startupPage:'directory',showHomePage:false,readerPageMode:'single',readerPageDirection:'left-to-right',readerPreloadPages:0});if(!s.ok)throw Error(JSON.stringify(s));
+            },books);
+            await page.reload();
+            await page.locator('.resource-card[data-selection-key]').filter({hasText:'Huge-Mac.cbz'}).evaluate(n=>n.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,detail:2})));
+            const pixels=[];
+            async function screenPage(i){
+              const visible='.page-panel.is-visible .reader-page-spread > figure:not([aria-hidden="true"])';
+              await expect.poll(()=>page.locator(visible).evaluateAll(els=>els.map(e=>Number(e.dataset.readerPageIndex))),{timeout:35000}).toEqual([i]);
+              const target=i===0?[208,56,208]:[56,196,56];let rgb=null;
+              await expect.poll(async()=>{
+                const clip=await page.evaluate(()=>({x:Math.max(0,Math.floor(innerWidth/2)-8),y:Math.max(0,Math.floor(innerHeight/2)-8),width:16,height:16}));
+                const png=(await page.screenshot({type:'png',clip,timeout:5000})).toString('base64');
+                rgb=await page.evaluate(async s=>{
+                  const b=Uint8Array.from(atob(s),v=>v.charCodeAt(0));const im=await createImageBitmap(new Blob([b],{type:'image/png'}));
+                  const c=document.createElement('canvas');c.width=1;c.height=1;const ctx=c.getContext('2d');ctx.drawImage(im,0,0,1,1);im.close();return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3);
+                },png);
+                return rgb.every((n,j)=>Math.abs(n-target[j])<=45);
+              },{timeout:35000,intervals:[250,500,1000]}).toBe(true);
+              pixels.push({index:i,actual:rgb,expected:target});
+            }
+            await screenPage(0);await page.getByRole('button',{name:'下一页',exact:true}).evaluate(n=>n.click());await screenPage(1);
+            await page.getByRole('button',{name:'上一页',exact:true}).evaluate(n=>n.click());await screenPage(0);
+            console.log('Synthetic Mac JPEG check',JSON.stringify({run,width:8742,height:11656,encodedBytes:pages.map(p=>p[1].length),format:'JPEG in CBZ',pixels}));
+          });
+          
+          JSTEST
+          node --test --test-reporter=tap "$RUNNER_TEMP/qa.cjs" | tee mac-result/oversized-jpeg.tap
+          grep -qx '# pass 1' mac-result/oversized-jpeg.tap
+          grep -qx '# fail 0' mac-result/oversized-jpeg.tap
+          grep -qx '# cancelled 0' mac-result/oversized-jpeg.tap
+          grep -qx '# skipped 0' mac-result/oversized-jpeg.tap
+      - name: Check the tagged large spread first-turn case from the same unmodified ZIP
+        id: spread
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap tests/reader-quality-turn.electron.cjs | tee mac-result/spread-turn.tap
+          grep -qx '# pass 1' mac-result/spread-turn.tap
+          grep -qx '# fail 0' mac-result/spread-turn.tap
+          grep -qx '# cancelled 0' mac-result/spread-turn.tap
+          grep -qx '# skipped 0' mac-result/spread-turn.tap
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: OmiComic-1.2.29-navigation-arm64
-          path: |
-            test-results/navigation.tap
-            test-results/navigation-session-runtime.json
+          name: OmiComic-1.2.30-jpeg-check-${{ matrix.arch }}
+          path: mac-result/
           if-no-files-found: warn
           retention-days: 7
+      - name: Summarize without masking a failure
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "regression=${{ steps.regression.outcome }} jpeg=${{ steps.jpeg.outcome }} spread=${{ steps.spread.outcome }}"
+          test "${{ steps.regression.outcome }}" = success
+          test "${{ steps.jpeg.outcome }}" = success
+          test "${{ steps.spread.outcome }}" = success
+          for n in 1 2 3 4 5 6 7 8; do
+            f=$(find mac-result -name "sharpen-$n-v*.tap")
+            test -n "$f"
+            grep -qx '# pass 1' "$f"
+            grep -qx '# fail 0' "$f"
+            grep -qx '# cancelled 0' "$f"
+            grep -qx '# skipped 0' "$f"
+          done
