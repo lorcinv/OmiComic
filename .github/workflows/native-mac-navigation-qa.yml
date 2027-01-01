@@ -1,4 +1,4 @@
-name: Confirm original macOS acceptance and compare the tagged JPEG spread probe
+name: Recheck existing Intel v1.2.30 ZIP with the original split/bookmark gate and JPEG checks
 on:
   push:
     branches: ['release-ops/macos']
@@ -11,16 +11,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
-            arch: arm64
-            artifact: 18400056309
-            sha: 504c9ebb725974c116e9b88438c5716b250a35f4e0f5d3b80894319b21a17ee0
-            base_sha: 593e2f6b91d9349106785adacd91726945cda92b1ec92232346891c44ae106a6
+          - runner: macos-26-intel
+            arch: x64
+            artifact: 18399299143
+            sha: 3a2bddef7de42d41daceb0d6f38933b9d3ad5dde23ee712640436c0c0ba8f0cb
     permissions:
       contents: read
       actions: read
     runs-on: ${{ matrix.runner }}
-    name: Same ZIP full confirmation on ${{ matrix.arch }}
+    name: Same ZIP recheck on ${{ matrix.arch }}
     timeout-minutes: 28
     env:
       RELEASE_SHA: 06d017828b626f18e95d8bc91bd102aed4f808b9
@@ -63,96 +62,116 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION"
           stat -f '%z' "$ZIP"; shasum -a 256 "$APP/Contents/Resources/app.asar"
           echo "OMICOMIC_PACKAGED_EXE=$EXE" >> "$GITHUB_ENV"
-      - name: Obtain the published baseline ZIP and lock both tested versions
-        run: |
-          set -euo pipefail
-          BASE_ZIP="$RUNNER_TEMP/OmiComic-1.2.29-mac-$ARCH.zip"
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 160 "https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-$ARCH.zip" -o "$BASE_ZIP"
-          echo "${{ matrix.base_sha }}  $BASE_ZIP" | shasum -a 256 -c -
-          unzip -tq "$BASE_ZIP" > /dev/null
-          ditto -x -k "$BASE_ZIP" "$RUNNER_TEMP/baseline-app"
-          BASE_APP="$RUNNER_TEMP/baseline-app/OmiComic.app"
-          BASE_EXE="$BASE_APP/Contents/MacOS/OmiComic"
-          test -x "$BASE_EXE"; test "$(lipo -archs "$BASE_EXE")" = "${ARCH/x64/x86_64}"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$BASE_APP/Contents/Info.plist")" = "1.2.29"
-          echo "BASE_EXE=$BASE_EXE" >> "$GITHUB_ENV"
-          mkdir -p mac-result
-      - name: Once only - complete original Apple acceptance suite on the exact candidate ZIP
-        id: core
+      - name: Run the tagged core and DOM release-specific checks independently
+        id: regression
         continue-on-error: true
         run: |
           set -euo pipefail
-          node --test --test-reporter=tap tests/apple-desktop.electron.cjs | tee mac-result/full.tap
-          grep -qx '# tests 29' mac-result/full.tap
-          grep -qx '# pass 29' mac-result/full.tap
-          for k in fail cancelled skipped todo; do grep -qx "# $k 0" mac-result/full.tap; done
-          grep -Ei '^ok [0-9]+ - large epub webp plays and returns' mac-result/full.tap
-      - name: Compare the unchanged JPEG spread readiness test on each locked ZIP once
+          mkdir -p mac-result
+          npm run build:electron
+          node --test --test-reporter=tap --test-concurrency=1 tests/ultra-large-images.test.cjs tests/large-pdf-buffer.test.cjs | tee mac-result/large-input-unit.tap
+          npm run test:dom -- tests/dom.first-turn-readiness.test.tsx tests/dom.panorama-deceleration.test.tsx | tee mac-result/first-turn-and-panorama.log
+      - name: Open, turn and return between synthetic 8742 by 11656 JPEG pages in the real packaged window
+        id: jpeg
+        continue-on-error: true
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/reader-quality-turn.electron.cjs)" = "331bc34c437e01484b5b0b02c5c0848339e09603"
-          set +e
-          for v in 29 30; do
-            img="$OMICOMIC_PACKAGED_EXE"; if [ "$v" = 29 ]; then img="$BASE_EXE"; fi
-            OMICOMIC_PACKAGED_EXE="$img" node --test --test-reporter=tap tests/reader-quality-turn.electron.cjs > "mac-result/quality-v$v.tap" 2>&1
-            rc=$?; echo "QUALITY_COMPARISON version=1.2.$v rc=$rc"; cat "mac-result/quality-v$v.tap"
-          done
-          exit 0
-      - name: Collect non-gating observations on a separate copy, leaving the acceptance tests unmodified
+          mkdir -p mac-result
+          cat > "$RUNNER_TEMP/qa.cjs" <<'JSTEST'
+          'use strict';
+          const { test }=require('node:test'),assert=require('node:assert/strict');
+          const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
+          const {execFileSync}=require('node:child_process');
+          const {_electron,expect}=require(path.join(process.cwd(),'node_modules/@playwright/test'));
+          const {zip}=require(path.join(process.cwd(),'tests/helpers/documentFixtures.cjs'));
+          test('stock Mac ZIP opens, turns, and returns between two synthetic 101.9 MP JPEG pages', {timeout:150000}, async t=>{
+            assert.equal(process.platform,'darwin');
+            const root=await fs.mkdtemp(path.join(os.tmpdir(),'omicomic-ultra-mac-')),books=path.join(root,'Books'),profile=path.join(root,'profile');
+            await fs.mkdir(books);await fs.mkdir(profile);let app;
+            t.after(async()=>{try{if(app)await app.close()}finally{assert.equal(path.dirname(root),path.resolve(os.tmpdir()));assert.ok(path.basename(root).startsWith('omicomic-ultra-mac-'));await fs.rm(root,{recursive:true,force:true})}});
+            const sources=['iVBORw0KGgoAAAANSUhEUgAAAAwAAAAQCAIAAACtAwlQAAAAFUlEQVR4nGO4YHGBIGIYVTSqiDhFAGpHYhAI5ByMAAAAAElFTkSuQmCC','iVBORw0KGgoAAAANSUhEUgAAAAwAAAAQCAIAAACtAwlQAAAAFUlEQVR4nGOwOGJBEDGMKhpVRJwiACn15wEVTDT+AAAAAElFTkSuQmCC'];
+            const pages=[];
+            for(let i=0;i<sources.length;i++){
+              const png=path.join(root,i+'.png'),jpg=path.join(root,i+'.jpg');
+              await fs.writeFile(png,Buffer.from(sources[i],'base64'));
+              execFileSync('/usr/bin/sips',['-s','format','jpeg','-s','formatOptions','90','-z','11656','8742',png,'--out',jpg],{stdio:'pipe'});
+              const info=execFileSync('/usr/bin/sips',['-g','format','-g','pixelWidth','-g','pixelHeight',jpg],{encoding:'utf8'});
+              assert.match(info,/format:\s*jpeg/i);assert.match(info,/pixelWidth:\s*8742/);assert.match(info,/pixelHeight:\s*11656/);
+              const b=await fs.readFile(jpg);assert.ok(b.length>1000);pages.push([i===0?'001.jpg':'002.jpg',b]);
+            }
+            await fs.writeFile(path.join(books,'Huge-Mac.cbz'),zip(pages));
+            const env={...process.env,OMICOMIC_TEST_PROFILE:profile,OMICOMIC_TEST_HEADLESS:'1'};
+            delete env.ELECTRON_RUN_AS_NODE;delete env.VITE_DEV_SERVER_URL;
+            app=await _electron.launch({executablePath:process.env.OMICOMIC_PACKAGED_EXE,env,args:[]});
+            const run=await app.evaluate(({app})=>({platform:process.platform,arch:process.arch,version:app.getVersion(),packaged:app.isPackaged}));
+            assert.deepEqual(run,{platform:'darwin',arch:process.env.ARCH,version:process.env.VERSION,packaged:true});
+            const page=await app.firstWindow();await page.emulateMedia({reducedMotion:'reduce'});
+            await page.waitForFunction(()=>!!window.omicomic);
+            await page.evaluate(async p=>{
+              const r=await window.omicomic.addLibraryRoot({path:p,name:'Synthetic JPEG test'});if(!r.ok)throw Error(JSON.stringify(r));
+              const s=await window.omicomic.updateSettings({startupPage:'directory',showHomePage:false,readerPageMode:'single',readerPageDirection:'left-to-right',readerPreloadPages:0});if(!s.ok)throw Error(JSON.stringify(s));
+            },books);
+            await page.reload();
+            await page.locator('.resource-card[data-selection-key]').filter({hasText:'Huge-Mac.cbz'}).evaluate(n=>n.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,detail:2})));
+            const pixels=[];
+            async function screenPage(i){
+              const visible='.page-panel.is-visible .reader-page-spread > figure:not([aria-hidden="true"])';
+              await expect.poll(()=>page.locator(visible).evaluateAll(els=>els.map(e=>Number(e.dataset.readerPageIndex))),{timeout:35000}).toEqual([i]);
+              const target=i===0?[208,56,208]:[56,196,56];let rgb=null;
+              await expect.poll(async()=>{
+                const clip=await page.evaluate(()=>({x:Math.max(0,Math.floor(innerWidth/2)-8),y:Math.max(0,Math.floor(innerHeight/2)-8),width:16,height:16}));
+                const png=(await page.screenshot({type:'png',clip,timeout:5000})).toString('base64');
+                rgb=await page.evaluate(async s=>{
+                  const b=Uint8Array.from(atob(s),v=>v.charCodeAt(0));const im=await createImageBitmap(new Blob([b],{type:'image/png'}));
+                  const c=document.createElement('canvas');c.width=1;c.height=1;const ctx=c.getContext('2d');ctx.drawImage(im,0,0,1,1);im.close();return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3);
+                },png);
+                return rgb.every((n,j)=>Math.abs(n-target[j])<=45);
+              },{timeout:35000,intervals:[250,500,1000]}).toBe(true);
+              pixels.push({index:i,actual:rgb,expected:target});
+            }
+            await screenPage(0);await page.getByRole('button',{name:'下一页',exact:true}).evaluate(n=>n.click());await screenPage(1);
+            await page.getByRole('button',{name:'上一页',exact:true}).evaluate(n=>n.click());await screenPage(0);
+            console.log('Synthetic Mac JPEG check',JSON.stringify({run,width:8742,height:11656,encodedBytes:pages.map(p=>p[1].length),format:'JPEG in CBZ',pixels}));
+          });
+          
+          JSTEST
+          node --test --test-reporter=tap "$RUNNER_TEMP/qa.cjs" | tee mac-result/oversized-jpeg.tap
+          grep -qx '# pass 1' mac-result/oversized-jpeg.tap
+          grep -qx '# fail 0' mac-result/oversized-jpeg.tap
+          grep -qx '# cancelled 0' mac-result/oversized-jpeg.tap
+          grep -qx '# skipped 0' mac-result/oversized-jpeg.tap
+      - name: Check the tagged large spread first-turn case from the same unmodified ZIP
+        id: spread
+        continue-on-error: true
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/observe.cjs" <<'OBS'
-          const fs=require('node:fs'),path=require('node:path'),Module=require('node:module');
-          const target=path.resolve('tests/reader-quality-turn.electron.cjs');
-          const source=fs.readFileSync(target,'utf8');
-          const anchor=" await expect.poll(()=>page.locator(visible).evaluateAll(rows=>rows.length===2";
-          if(source.split(anchor).length!==2)throw Error('original observation anchor not unique');
-          const observation=String.raw`
-           const snap=async(ms)=>{
-             const before=await page.locator(visible).evaluateAll(rows=>rows.map(e=>{
-               const img=e.querySelector('img.reader-image'),canvas=e.querySelector('canvas.reader-viewport-raster'),rect=e.getBoundingClientRect();
-               return {i:e.dataset.readerPageIndex,img:!!img,nw:img?.naturalWidth,nh:img?.naturalHeight,canvas:!!canvas,sw:canvas?.dataset.sourceWidth,sh:canvas?.dataset.sourceHeight,cw:canvas?.width,ch:canvas?.height,ready:e.querySelector('.reader-effects')?.dataset.displaySampling,center:[Math.round(rect.x+rect.width/2),Math.round(rect.y+rect.height/2)]};
-             }));
-             for(const r of before){
-               if(!r.center.every(n=>Number.isFinite(n)&&n>0))continue;
-               try{
-               const screen=(await page.screenshot({type:'png',clip:{x:r.center[0]-8,y:r.center[1]-8,width:16,height:16},timeout:4000})).toString('base64');
-               r.rgb=await page.evaluate(async str=>{const d=Uint8Array.from(atob(str),ch=>ch.charCodeAt(0));const im=await createImageBitmap(new Blob([d],{type:'image/png'}));const c=document.createElement('canvas');c.width=1;c.height=1;const ctx=c.getContext('2d');ctx.drawImage(im,0,0,1,1);im.close();return [...ctx.getImageData(0,0,1,1).data];},screen);
-               }catch(err){r.captureError=String(err)}
-             }
-             console.log('SPREAD_OBSERVATION',process.env.PROBE_VERSION,ms,JSON.stringify(before));
-           };
-           await page.waitForTimeout(900);await snap(900);
-           await page.waitForTimeout(4500);await snap(5400);
-           await page.getByRole('button',{name:'下一页',exact:true}).evaluate(n=>n.click());
-           await page.waitForTimeout(1300);await snap('turn+1300');
-           await page.getByRole('button',{name:'上一页',exact:true}).evaluate(n=>n.click());
-           await page.waitForTimeout(1300);await snap('back+1300');
-           return; // Observation ONLY; no outcome from this copy is used as a passed acceptance or original test.
-          `;
-          const close=source.indexOf(anchor);const synthetic=source.slice(0,close).replace('large JPEG spreads prepare both neighbours and reveal their finished display surfaces','OBSERVATION ONLY, not an acceptance test')+observation+'\n});\n';
-          const m=new Module(target,module);m.filename=target;m.paths=Module._nodeModulePaths(path.dirname(target));m._compile(synthetic,target);
-          OBS
-          for v in 29 30; do
-            img="$OMICOMIC_PACKAGED_EXE"; if [ "$v" = 29 ]; then img="$BASE_EXE"; fi
-            OMICOMIC_PACKAGED_EXE="$img" PROBE_VERSION="1.2.$v" node "$RUNNER_TEMP/observe.cjs" > "mac-result/observed-v$v.txt" 2>&1 || true
-            grep 'SPREAD_OBSERVATION' "mac-result/observed-v$v.txt" || true
-          done
+          node --test --test-reporter=tap tests/reader-quality-turn.electron.cjs | tee mac-result/spread-turn.tap
+          grep -qx '# pass 1' mac-result/spread-turn.tap
+          grep -qx '# fail 0' mac-result/spread-turn.tap
+          grep -qx '# cancelled 0' mac-result/spread-turn.tap
+          grep -qx '# skipped 0' mac-result/spread-turn.tap
+      - name: Once only - rerun the unmodified tagged split/bookmark test on this same Intel ZIP
+        id: splitter
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap tests/reader-split-pages.electron.cjs | tee mac-result/split-bookmark.tap
+          grep -qx '# tests 1' mac-result/split-bookmark.tap
+          grep -qx '# pass 1' mac-result/split-bookmark.tap
+          for k in fail cancelled skipped todo; do grep -qx "# $k 0" mac-result/split-bookmark.tap; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: OmiComic-1.2.30-final-evidence-${{ matrix.arch }}
-          path: |
-            mac-result/
-            test-results/apple-desktop/result.json
+          name: OmiComic-1.2.30-jpeg-check-${{ matrix.arch }}
+          path: mac-result/
           if-no-files-found: warn
-          retention-days: 14
-      - name: Preserve the outcome of the full original gate and unchanged candidate spread test
+          retention-days: 7
+      - name: Summarize without masking a failure
         if: always()
         run: |
           set -euo pipefail
-          echo "full=${{ steps.core.outcome }}"
-          test "${{ steps.core.outcome }}" = success
-          grep -qx '# pass 1' mac-result/quality-v30.tap
-          grep -qx '# fail 0' mac-result/quality-v30.tap
-          grep -qx '# cancelled 0' mac-result/quality-v30.tap
+          echo "regression=${{ steps.regression.outcome }} jpeg=${{ steps.jpeg.outcome }} spread=${{ steps.spread.outcome }}"
+          test "${{ steps.regression.outcome }}" = success
+          test "${{ steps.jpeg.outcome }}" = success
+          test "${{ steps.spread.outcome }}" = success
+          test "${{ steps.splitter.outcome }}" = success
