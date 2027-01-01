@@ -1,4 +1,4 @@
-name: Native macOS 1.2.29 Apple capacity fallback
+name: Native macOS release acceptance 1.2.30
 on:
   push:
     branches: ['release-ops/macos']
@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_SHA: 43bc68d9f97b051bc135226a383f43d12e4d9713
-  RELEASE_VERSION: 1.2.29
+  RELEASE_SHA: 06d017828b626f18e95d8bc91bd102aed4f808b9
+  RELEASE_VERSION: 1.2.30
 jobs:
   native:
     strategy:
@@ -16,6 +16,8 @@ jobs:
         include:
           - runner: macos-26
             arch: arm64
+          - runner: macos-26-intel
+            arch: x64
     name: Official ZIP on native ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -39,7 +41,7 @@ jobs:
           node-version: '24'
           cache: npm
       - name: Check version and native architecture
-        run: node -e "const p=require('./package.json'); if(p.desktopVersion!==process.env.RELEASE_VERSION || process.arch!==process.env.TARGET_ARCH) throw Error(JSON.stringify([p.desktopVersion, process.arch]));console.log(p.desktopVersion,process.arch);"
+        run: node -e "const p=require('./package.json'); if(p.version!==process.env.RELEASE_VERSION || p.desktopVersion!==process.env.RELEASE_VERSION || process.arch!==process.env.TARGET_ARCH) throw Error(JSON.stringify([p.desktopVersion, process.arch]));console.log(p.desktopVersion,process.arch);"
       - run: npm ci
       - name: Package unmodified release
         run: npm run dist:mac
@@ -70,13 +72,18 @@ jobs:
           grep -Eq '^# skipped 0$' mac-qa/native.tap
           grep -Eq '^# todo 0$' mac-qa/native.tap
           grep -Ei '^ok [0-9]+ - large epub webp plays and returns' mac-qa/native.tap
+      - name: Run release-specific regression checks
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap --test-concurrency=1 tests/ultra-large-images.test.cjs tests/large-pdf-buffer.test.cjs | tee mac-qa/large-input-unit.tap
+          npm run test:dom -- tests/dom.first-turn-readiness.test.tsx tests/dom.panorama-deceleration.test.tsx | tee mac-qa/first-turn-and-panorama.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: OmiComic-1.2.29-native-${{ matrix.arch }}
+          name: OmiComic-1.2.30-native-${{ matrix.arch }}
           path: |
             release/*.zip
-            mac-qa/native.tap
+            mac-qa/*
             test-results/apple-desktop/*.png
             test-results/apple-desktop/result.json
           if-no-files-found: error
