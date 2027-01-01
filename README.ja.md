@@ -19,21 +19,21 @@ OmiComic は、高速起動とすっきりした読書体験を重視した Wind
 
 ## ダウンロード
 
-最新版は Windows・Android が **1.2.29**、Apple Silicon Mac が **1.2.28**、Intel Mac が **1.2.27** です。
+最新版は Windows・Android が **1.2.30**、Apple Silicon Mac・Intel Mac が **1.2.29** です。
 
 | 対応環境 | パッケージ |
 | --- | --- |
-| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Setup-1.2.29-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Portable-1.2.29-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.29 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-android.apk) |
-| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.28 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip) |
+| Windows x64 | [インストーラー版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-Setup-1.2.30-x64.exe) · [ポータブル版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-Portable-1.2.30-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.30 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-1.2.30-android.apk) |
+| macOS · Apple Silicon（M シリーズ、arm64） | [1.2.29 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.29 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-x64.zip) |
 
 - **Windows**：インストーラー版は EXE を実行して導入します。ポータブル版は ZIP をすべて展開し、`OmiComic.exe` を起動します。
 - **Android**：APK をインストールすると、そのまま上書き更新できます。
 - **macOS**：M シリーズは Apple Silicon、Intel プロセッサーは Intel を選びます（[バージョンの選び方](docs/APPLE.md#mac-download)）。配布版は未署名・未公証のため、初回起動は [インストール案内](docs/APPLE.md#mac-install) をご確認ください。
 
 > [!TIP]
-> **1.2.29 の主な更新**　Windows・Android を 1.2.29 に統一しました。「設定 → デフォルトの読書設定」に「前回の閲覧位置を記憶」スイッチ（初期値オフ）を追加し、オンにするとライブラリ・本棚・お気に入り・しおり・最近の閲覧（デスクトップは一時保管を含む）の位置とフォルダーを再起動後も保持し、オフにすると保存済みデータを消去します（サイドパネル・設定・詳細・タグ・一時検索/絞り込みは永続化しません）。あわせて両端の全設定セクションを整理し、選択・数値・スライダーを上部に、チェック項目を下部にまとめました。Apple Silicon Mac は 1.2.28、Intel Mac は 1.2.27 のままです。 [更新内容](docs/releases/v1.2.29.md) · [バージョン履歴](docs/releases/README.ja.md)
+> **1.2.30 の主な更新**　Windows・Android を 1.2.30 に統一しました。大容量コミックを開いた直後の初回ページめくり黒画面を解消し（PC は `needsViewport` のオフスクリーン描画完了を待って切り替え、32 MP 超 JPEG のプレースホルダー直採を回避、先頭表示直後に次ページ先読みを開始、パノラマ 12 MP 超に 240 ms の短い待機を追加；Android は入場アニメーション中に直後の次ページ組を先読みし、初回フレームの 65 ms 保護待機を解除）、超大静止画の隔離経路（400 MP / 65536 px / 256 MiB、動画は 100 MP 上限）、PDF 8 GiB 上限（PC 256 MiB・Android フォールバック 64 MiB の有界 LRU スパースキャッシュと Android 64 ビット範囲読み込み）、両環境のパノラマ減速カーブ滑らか化（PC の段階ホイール滑走・Android の入場収束とドラッグ初動改善）を追加しました。Apple Silicon Mac・Intel Mac は 1.2.29 のままです。 [更新内容](docs/releases/v1.2.30.md) · [バージョン履歴](docs/releases/README.ja.md)
 
 ## 紹介動画
 

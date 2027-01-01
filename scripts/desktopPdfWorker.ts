@@ -2,20 +2,35 @@ import { readFileSync } from "node:fs";
 
 export const desktopPdfWorkerName = "omicomic-pdf.worker.mjs";
 
-export function desktopPdfWorker() {
-  let worker = readFileSync("node_modules/pdfjs-dist/build/pdf.worker.mjs", "utf8");
+export function patchPdfWorker(sourcePath: string, thresholdBytes: number, maxCacheBytes: number) {
+  let worker = readFileSync(sourcePath, "utf8");
   // Match exactly once, so a PDF.js upgrade cannot silently drop a required change.
   function replace(original: string, replacement: string) {
     const index = worker.indexOf(original);
     if (index < 0 || index !== worker.lastIndexOf(original)) {
-      throw new Error(`Unable to apply the desktop PDF.js patch: ${original}`);
+      throw new Error(`Unable to apply the PDF.js patch (${sourcePath}): ${original}`);
     }
     worker = worker.slice(0, index) + replacement + worker.slice(index + original.length);
   }
 
-  replace("super(new Uint8Array(length), 0, length, null);", `const large = length > 2 * 1024 ** 3;
+  replace("super(new Uint8Array(length), 0, length, null);", `const large = length > ${thresholdBytes};
     super(new Uint8Array(large ? 0 : length), 0, length, null);
-    if (large) this.bytes = new LargePdfBuffer(length, chunkSize);`);
+    if (large) {
+      this.bytes = new LargePdfBuffer(
+        length,
+        chunkSize,
+        ${maxCacheBytes},
+        evicted => {
+          this._loadedChunks.delete(evicted);
+          if (this._lastSuccessfulEnsureByteChunk === evicted) {
+            this._lastSuccessfulEnsureByteChunk = -1;
+          }
+        },
+        idx => idx * chunkSize < this.progressiveDataLength || Boolean(this.manager?._requestsByChunk?.has(idx)),
+      );
+    }`);
+  replace("if (chunk > this.numChunks || chunk === this._lastSuccessfulEnsureByteChunk) {",
+    "if (chunk > this.numChunks || (!(this.bytes instanceof LargePdfBuffer) && chunk === this._lastSuccessfulEnsureByteChunk)) {");
   replace("this.ensureByte(pos);\n    }\n    return this.bytes[this.pos++];", `this.ensureByte(pos);
     }
     return this.bytes instanceof LargePdfBuffer ? this.bytes.byteAt(this.pos++) : this.bytes[this.pos++];
@@ -37,4 +52,8 @@ export function desktopPdfWorker() {
 
   const sparseBuffer = readFileSync("scripts/largePdfBuffer.mjs", "utf8");
   return sparseBuffer + "\n" + worker.replace(/\n\/\/# sourceMappingURL=[^\n]+/, "");
+}
+
+export function desktopPdfWorker() {
+  return patchPdfWorker("node_modules/pdfjs-dist/build/pdf.worker.mjs", 256 * 1024 ** 2, 256 * 1024 ** 2);
 }

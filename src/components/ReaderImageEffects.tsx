@@ -475,7 +475,7 @@ export default function ReaderImageEffects({ panoramaPixels, children, directUrl
     else image.addEventListener('load', loaded);
     return () => { disposed = true; image.removeEventListener('load', loaded); };
   }, [direct, usePlaceholder]);
-  const finalPrepared = deferSampling ? false : processing ? fitPrepared : needsViewport ? !viewportActive || viewport.ready
+  const finalPrepared = deferSampling ? false : processing ? fitPrepared : needsViewport ? (viewportActive && viewport.ready)
     : !effectiveSampleable ? true : sampled.prepared && !(sampled.needOriginal && waitForOriginal);
   const displayPending = !isAndroid() && processable ? !finalPrepared : sampled.pending;
   // The existing image load callback owns decode. Only a native-size or

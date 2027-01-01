@@ -1,4 +1,5 @@
 import { documentFormats } from "./services/documentFormats";
+import { safeRasterImage } from "./services/documentImageSafety";
 import { pagePreview } from './services/pagePreviewService';
 import { scanLibraryCatalog, scanLibraryCatalogBatch, configureLibraryCatalog, observeCatalogDirectory, cancelLibraryCatalogScans } from './services/libraryCatalog';
 import { foregroundWork, setReaderDecoding } from './services/foregroundWork';
@@ -369,6 +370,9 @@ function 创建页面DataUrl(图片数据: Buffer, 显示名称: string): string
 }
 
 function 缩小书签预览回退(图片数据: Buffer, 显示名称: string): string {
+  if (图片数据.length > 64 * 1024 * 1024 || !safeRasterImage(图片数据, 100_000_000, 16384)) {
+    throw new Error("PREVIEW_TOO_LARGE");
+  }
   const 原图 = nativeImage.createFromBuffer(图片数据);
   if (!原图.isEmpty()) {
     const 尺寸 = 原图.getSize();
@@ -2235,7 +2239,7 @@ function 注册安全通道(): void {
         : (错误 as Error)?.message ?? "BOOKMARK_PREVIEW_FAILED";
       const 错误信息 = 错误代码 === "ARCHIVE_ENCRYPTED"
         ? "暂不支持加密压缩包书签预览。"
-        : 错误代码 === "ARCHIVE_IMAGE_TOO_LARGE"
+        : 错误代码 === "ARCHIVE_IMAGE_TOO_LARGE" || 错误代码 === "PREVIEW_TOO_LARGE"
           ? "书签页图片过大，暂时无法安全预览。"
           : 错误代码 === "BOOKMARK_PAGE_OUT_OF_RANGE"
             ? "书签页码已超出当前资源页数。"
@@ -2443,12 +2447,16 @@ function 注册安全通道(): void {
           signal => readCachedDesktopArchiveBytes(来源路径, mime, stamp, archive, signal), request?.signal);
         return 会话已过期()?创建过期会话结果():{ok:true,data};
       } catch (错误) {
-        const 错误代码 = 是压缩包服务错误(错误) ? 错误.code : "ARCHIVE_PAGE_READ_FAILED";
+        const 错误代码 = 是压缩包服务错误(错误)
+          ? 错误.code
+          : (错误 instanceof Error && 错误.message === "PREVIEW_TOO_LARGE" ? "PREVIEW_TOO_LARGE" : "ARCHIVE_PAGE_READ_FAILED");
         const 错误信息 = 错误代码 === "ARCHIVE_ENCRYPTED"
           ? "暂不支持加密压缩包。"
           : 错误代码 === "ARCHIVE_IMAGE_TOO_LARGE"
             ? "当前图片超过 256 MiB 读取上限，请缩小后打开。"
-            : "当前图片读取失败，请尝试重新打开。";
+            : 错误代码 === "PREVIEW_TOO_LARGE"
+              ? "当前图片过大，暂时无法安全预览。"
+              : "当前图片读取失败，请尝试重新打开。";
         return {
           ok: false,
           error: {

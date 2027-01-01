@@ -49,12 +49,15 @@ test('single-lane page previews serialize originals, bound output and share cach
     calls++;peak=Math.max(peak,++active);
     await new Promise(resolve=>releases.push(resolve));active--;return {width:270,height:360,url:'data:image/png;base64,small'};
   }};return original.call(this,id,...args);};
-  let preview;try{const file=require.resolve('../dist-electron/services/pagePreviewService.js');delete require.cache[file];preview=require(file).pagePreview;}finally{Module._load=original;}
+  let preview;const file=require.resolve('../dist-electron/services/pagePreviewService.js');
+  try{delete require.cache[file];preview=require(file).pagePreview;}finally{Module._load=original;}
   const {dimensions}=load({});
-  const first=preview('one','/ordinary.png',dimensions),shared=preview('one','/ordinary.png',dimensions),second=preview('two','/ordinary2.png',dimensions);
-  await new Promise(r=>setImmediate(r));assert.equal(calls,1);releases.shift()();
-  const result=await first;assert.equal(result,await shared);assert.equal(result.width,270);await new Promise(r=>setImmediate(r));assert.equal(calls,2);releases.shift()();await second;assert.equal(peak,1);
-  await preview('one','/ordinary.png',dimensions);assert.equal(calls,2);
+  try{
+    const first=preview('one','/ordinary.png',dimensions),shared=preview('one','/ordinary.png',dimensions),second=preview('two','/ordinary2.png',dimensions);
+    await new Promise(r=>setImmediate(r));assert.equal(calls,1);releases.shift()();
+    const result=await first;assert.equal(result,await shared);assert.equal(result.width,270);await new Promise(r=>setImmediate(r));assert.equal(calls,2);releases.shift()();await second;assert.equal(peak,1);
+    await preview('one','/ordinary.png',dimensions);assert.equal(calls,2);
+  }finally{delete require.cache[file];}
 });
 
 test('library covers reject surfaces above their 40 MP scan limit before native decoding', async t => {

@@ -385,7 +385,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
           }
         }
         const scrubTarget=element.dataset.readerScrubTarget;
-        const slots:Array<{url:string;rect:number[];alpha:number;clip?:number[];half?:string;target?:boolean;anchor?:number[];joinPrevious?:boolean;joinAxis?:'x'|'y'}>=[];
+        const slots:Array<{url:string;rect:number[];alpha:number;clip?:number[];half?:string;target?:boolean;anchor?:number[];joinPrevious?:boolean;joinAxis?:'x'|'y';subpixel?:boolean}>=[];
         const describedStrip=nativePanorama?.keyedBodies ? nativePanorama.strip : undefined;
         const reportMissingPages=nativePanorama?.enabled;
         const expected:number[][]=[];
@@ -434,14 +434,16 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
               if(key)visible.add(key);
               continue;
             }
-            const rect=nativeRasterRectangle(r,window.devicePixelRatio||1);
+            const pageFrame=node.closest<HTMLElement>('.reader-page-frame');
+            const subpixel=Boolean(panoramaTransition&&!crop&&pageFrame&&styleFor(pageFrame).transform!=='none');
+            const rect=subpixel?[r.left,r.top,r.right,r.bottom]:nativeRasterRectangle(r,window.devicePixelRatio||1);
             const cropRect=crop?nativeRasterRectangle(rectFor(crop),window.devicePixelRatio||1):undefined;
             // Keep adjacent spread and panorama pages joined at the exact physical edge.
             const group=node.closest(groupSelector);
             const previousGroup=previousPage?.closest(groupSelector);
-            const verticalTouch=Boolean(verticalStrip&&previousPage&&!crop&&group&&previousGroup===group
+            const verticalTouch=Boolean(!panoramaTransition&&verticalStrip&&previousPage&&!crop&&group&&previousGroup===group
               &&(parseFloat(styleFor(group).rowGap)||0)<=.5&&Math.abs(rectFor(previousPage).bottom-r.top)<=1.5);
-            const horizontalTouch=Boolean(!verticalStrip&&previousPage&&!crop&&group&&previousGroup===group
+            const horizontalTouch=Boolean(!panoramaTransition&&!verticalStrip&&previousPage&&!crop&&group&&previousGroup===group
               &&(parseFloat(styleFor(group).columnGap)||0)<=.5&&Math.abs(rectFor(previousPage).right-r.left)<=1.5);
             const adjacent=verticalTouch||horizontalTouch;
             const joinPrevious=adjacent&&previousVisible;
@@ -462,7 +464,7 @@ export default function useNativeReaderSurface(stage:RefObject<HTMLDivElement>, 
             previousPage=crop?undefined:node;
             previousVisible=true;
             const key=node.closest<HTMLElement>('[data-native-work-key]')?.dataset.nativeWorkKey;
-            slots.push({url:node.dataset.nativeImage!,rect,alpha,anchor,joinPrevious:joinPrevious||undefined,...(joinAxis?{joinAxis}:{}),...(cropRect?{clip:cropRect,half:crop!.dataset.readerPageCrop}:{}),
+            slots.push({url:node.dataset.nativeImage!,rect,alpha,anchor,joinPrevious:joinPrevious||undefined,...(joinAxis?{joinAxis}:{}),...(cropRect?{clip:cropRect,half:crop!.dataset.readerPageCrop}:{}),...(subpixel?{subpixel:true}:{}),
               ...(scrubTarget && key===scrubTarget ? {target:true} : {})});
             expected.push(cropRect??rect);
             if(key)visible.add(key);

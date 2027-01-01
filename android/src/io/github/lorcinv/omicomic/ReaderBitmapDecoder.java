@@ -1,5 +1,6 @@
 package io.github.lorcinv.omicomic;
 
+import android.content.ContentResolver;
 import android.graphics.*;
 import java.io.*;
 import ar.com.hjg.pngj.*;
@@ -10,6 +11,121 @@ import ar.com.hjg.pngj.chunks.*;
  * remove aliasing already introduced by discarding intermediate PNG rows. */
 final class ReaderBitmapDecoder {
   interface Check {void run() throws IOException;}
+  static final long MAX_NORMAL_PIXELS=100_000_000L;
+  static final long MAX_ULTRA_LARGE_PIXELS=400_000_000L;
+  static final int MAX_ULTRA_LARGE_EDGE=65536;
+  static final long MAX_ULTRA_LARGE_IMAGE=256L*1024*1024;
+  static final java.util.concurrent.locks.ReentrantLock ULTRA_LARGE_DECODE_LOCK=new java.util.concurrent.locks.ReentrantLock(true);
+  static boolean isNormalPixelBounds(int w,int h){return w>0&&h>0&&(long)w*h<=MAX_NORMAL_PIXELS;}
+  static boolean isUltraLargePixelBounds(int w,int h){return w>0&&h>0&&Math.max(w,h)<=MAX_ULTRA_LARGE_EDGE&&(long)w*h<=MAX_ULTRA_LARGE_PIXELS;}
+  static void lockUltraLarge(Check check)throws IOException{
+    try{
+      while(!ULTRA_LARGE_DECODE_LOCK.tryLock(50,java.util.concurrent.TimeUnit.MILLISECONDS))check.run();
+    }catch(InterruptedException cancelled){
+      Thread.currentThread().interrupt();
+      throw new ReaderCancelledException(cancelled);
+    }
+  }
+  static final class DecodedUltraLarge {
+    final Bitmap bitmap;final int sample;final boolean oriented;
+    DecodedUltraLarge(Bitmap bitmap,int sample,boolean oriented){this.bitmap=bitmap;this.sample=sample;this.oriented=oriented;}
+  }
+  /** Stream- or file-backed decode for static images above the normal 100 MP / 64 MiB fast path. */
+  static DecodedUltraLarge decodeUltraLarge(LocalLibrary.UltraLargeSource source,ContentResolver resolver,int targetW,int targetH,int sample,Check check,Runnable onOomTrim)throws IOException {
+    check.run();
+    int streamSample=Math.max(1,sample);
+    if(android.os.Build.VERSION.SDK_INT>=28&&targetW>0&&targetH>0){
+      Bitmap bitmap=null;
+      try{
+        android.graphics.ImageDecoder.Source decoderSource=source.createImageDecoderSource(resolver);
+        bitmap=android.graphics.ImageDecoder.decodeBitmap(decoderSource,(decoder,info,src)->{
+          decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+          decoder.setTargetSize(targetW,targetH);
+        });
+        if(bitmap!=null){
+          check.run();
+          if(bitmap.getConfig()==Bitmap.Config.ARGB_8888
+              &&Math.abs(bitmap.getWidth()-targetW)<=2
+              &&Math.abs(bitmap.getHeight()-targetH)<=2){
+            bitmap.setDensity(Bitmap.DENSITY_NONE);
+            bitmap.setHasMipMap(true);
+            return new DecodedUltraLarge(bitmap,streamSample,true);
+          }
+          bitmap.recycle();bitmap=null;
+        }
+      }catch(IOException|RuntimeException error){
+        if(bitmap!=null){bitmap.recycle();bitmap=null;}
+        if(error instanceof ReaderCancelledException||ReaderCancelledException.causedBy(error)){
+          if(error instanceof IOException)throw (IOException)error;
+          throw new IOException(error);
+        }
+      }catch(OutOfMemoryError oom){
+        if(bitmap!=null){bitmap.recycle();bitmap=null;}
+        if(onOomTrim!=null)onOomTrim.run();
+        System.gc();
+        streamSample=Math.max(2,streamSample*2);
+      }
+    }
+    OutOfMemoryError lastOom=null;
+    for(int attempt=0;attempt<2;attempt++){
+      check.run();
+      Bitmap bitmap=null;
+      try(InputStream input=source.openStream(resolver)){
+        BitmapFactory.Options options=new BitmapFactory.Options();
+        options.inSampleSize=streamSample;
+        options.inPreferredConfig=Bitmap.Config.ARGB_8888;
+        bitmap=BitmapFactory.decodeStream(input,null,options);
+        if(bitmap==null)throw new IOException("图片无法解码。");
+        check.run();
+        bitmap.setDensity(Bitmap.DENSITY_NONE);
+        bitmap.setHasMipMap(true);
+        return new DecodedUltraLarge(bitmap,streamSample,false);
+      }catch(OutOfMemoryError oom){
+        if(bitmap!=null)bitmap.recycle();
+        lastOom=oom;
+        if(attempt==0){
+          if(onOomTrim!=null)onOomTrim.run();
+          System.gc();
+          streamSample=Math.max(2,streamSample*2);
+          continue;
+        }
+      }catch(IOException|RuntimeException error){
+        if(bitmap!=null)bitmap.recycle();
+        throw error;
+      }
+    }
+    throw new IOException("图片像素过高，当前设备内存不足以解码。",lastOom);
+  }
+  static Bitmap decodeUltraLargePreview(LocalLibrary.UltraLargeSource source,ContentResolver resolver,int sample,Check check)throws IOException {
+    int attemptSample=Math.max(1,sample);
+    OutOfMemoryError lastOom=null;
+    for(int attempt=0;attempt<2;attempt++){
+      check.run();
+      Bitmap bitmap=null;
+      try(InputStream input=source.openStream(resolver)){
+        BitmapFactory.Options options=new BitmapFactory.Options();
+        options.inSampleSize=attemptSample;
+        options.inPreferredConfig=Bitmap.Config.ARGB_8888;
+        bitmap=BitmapFactory.decodeStream(input,null,options);
+        if(bitmap==null)throw new IOException("图片解码失败。");
+        check.run();
+        bitmap.setDensity(Bitmap.DENSITY_NONE);
+        return bitmap;
+      }catch(OutOfMemoryError oom){
+        if(bitmap!=null)bitmap.recycle();
+        lastOom=oom;
+        if(attempt==0){
+          System.gc();
+          attemptSample=Math.max(2,attemptSample*2);
+          continue;
+        }
+      }catch(IOException|RuntimeException error){
+        if(bitmap!=null)bitmap.recycle();
+        throw error;
+      }
+    }
+    throw new IOException("图片像素过高，当前设备内存不足以解码。",lastOom);
+  }
   /** Reader bodies keep native source pixels whenever the surface budget fits.
    * Sampling here is a memory bound, not a second presentation/filter pass. */
   /** Single-pass JPEG decode + scale on API 28+ (libjpeg fractional IDCT).

@@ -1,5 +1,6 @@
 import { nativeImage } from "electron";
-import { safeRasterImage } from "./documentImageSafety";
+import { rasterDimensions, safeRasterImage } from "./documentImageSafety";
+import { imageAnimation, probeImageAnimation } from "../shared/imageAnimation";
 import { clearPagePreviewCache, nativePageThumbnail } from './pagePreviewService';
 import { promises as 文件系统 } from "node:fs";
 import path from "node:path";
@@ -24,6 +25,9 @@ const 自然排序器 = { compare: compareWindowsNatural };
 // Decode one candidate at a time; native cover thumbnails stay within 576-720px.
 const 缩略图最大字节数 = 64 * 1024 * 1024;
 const 缩略图最大像素数 = 40_000_000;
+const 超大缩略图最大字节数 = 256 * 1024 * 1024;
+const 超大缩略图最大像素数 = 400_000_000;
+const 超大缩略图最大边长 = 65536;
 const 封面最小边长 = DESKTOP_COVER_MIN_EDGE;
 const 缩略图最大边长 = DESKTOP_COVER_MAX_EDGE;
 const 缩略图缓存上限 = 240;
@@ -448,18 +452,79 @@ function 生成封面候选<T extends { name: string }>(图片列表: T[]): T[] 
 }
 
 
+async function 读取图片头部(图片路径: string, size: number): Promise<{ header: Buffer; animated: boolean }> {
+  const handle = await 文件系统.open(图片路径, "r");
+  try {
+    const header = Buffer.alloc(Math.min(size, 256 * 1024));
+    const result = await handle.read(header, 0, header.length, 0);
+    const slice = header.subarray(0, result.bytesRead);
+    const animated = imageAnimation(slice) ?? await probeImageAnimation(async (offset, readSize) => {
+      const chunk = Buffer.alloc(readSize);
+      const res = await handle.read(chunk, 0, readSize, offset);
+      return chunk.subarray(0, res.bytesRead);
+    }, size);
+    return { header: slice, animated };
+  } finally {
+    await handle.close();
+  }
+}
+
+function 是超大静态缩略图(header: Buffer, byteLength: number, animated?: boolean): { width: number; height: number } | null {
+  if (byteLength > 超大缩略图最大字节数) return null;
+  if ((animated ?? imageAnimation(header)) !== false) return null;
+  if (!safeRasterImage(header, 超大缩略图最大像素数, 超大缩略图最大边长)) return null;
+  const dims = rasterDimensions(header);
+  return dims.width > 0 && dims.height > 0 ? dims : null;
+}
+
+async function 解码超大缩略图(
+  sourcePath: string,
+  load: (() => Promise<Buffer>) | undefined,
+  dims: { width: number; height: number },
+): Promise<string | null> {
+  thumbnailMetrics.decodes++;
+  try {
+    const image = await nativePageThumbnail(
+      sourcePath,
+      load,
+      1,
+      undefined,
+      {
+        minEdge: 封面最小边长,
+        maxEdge: 缩略图最大边长,
+        ultraLarge: true,
+        sourceWidth: dims.width,
+        sourceHeight: dims.height,
+      },
+    );
+    return image.url;
+  } catch {
+    return null;
+  }
+}
+
 async function 读取图片为DataUrl(图片路径: string, 显示名称 = 图片路径): Promise<string | null> {
   const 状态 = await 文件系统.stat(图片路径);
-  if (!状态.isFile() || 状态.size > 缩略图最大字节数) {
+  if (!状态.isFile() || 状态.size > 超大缩略图最大字节数) {
     throw new 缩略图服务错误("THUMBNAIL_TOO_LARGE", "缩略图图片过大。");
   }
 
-  const 图片数据 = await 文件系统.readFile(图片路径);
-  return 图片数据转缩略图DataUrl(图片数据, 显示名称, 图片路径);
+  const { header, animated } = await 读取图片头部(图片路径, 状态.size);
+  if (状态.size <= 缩略图最大字节数 && safeRasterImage(header, 缩略图最大像素数)) {
+    const 图片数据 = await 文件系统.readFile(图片路径);
+    return 图片数据转缩略图DataUrl(图片数据, 显示名称, 图片路径);
+  }
+  const dims = 是超大静态缩略图(header, 状态.size, animated);
+  if (!dims) return null;
+  return 解码超大缩略图(图片路径, undefined, dims);
 }
 
 async function 图片数据转缩略图DataUrl(图片数据: Buffer, 显示名称: string, 图片路径?: string): Promise<string | null> {
-  if (图片数据.length > 缩略图最大字节数 || !safeRasterImage(图片数据, 缩略图最大像素数)) return null;
+  if (图片数据.length > 缩略图最大字节数 || !safeRasterImage(图片数据, 缩略图最大像素数)) {
+    const dims = 是超大静态缩略图(图片数据, 图片数据.length);
+    if (!dims) return null;
+    return 解码超大缩略图(图片路径 ?? 显示名称, 图片路径 ? undefined : async () => 图片数据, dims);
+  }
   thumbnailMetrics.decodes++;
   try {
     const image = await nativePageThumbnail(
@@ -601,8 +666,9 @@ export async function 获取压缩包封面缩略图(压缩包路径: string): P
 
   try {
     const [封面] = await 读取压缩包封面列表(压缩包路径);
-    if (!封面 || 封面.size > 缩略图最大字节数) return { url: null };
-    const 图片数据 = await 读取压缩包单张图片(压缩包路径, 封面.virtualPath, 缩略图最大字节数, 'background', true);
+    if (!封面 || 封面.size > 超大缩略图最大字节数) return { url: null };
+    const limit = 封面.size <= 缩略图最大字节数 ? 缩略图最大字节数 : 超大缩略图最大字节数;
+    const 图片数据 = await 读取压缩包单张图片(压缩包路径, 封面.virtualPath, limit, 'background', true);
     return { url: await 图片数据转缩略图DataUrl(图片数据, 封面.virtualPath) };
   } catch (错误) {
     return { url: null, retryable: !是压缩包服务错误(错误) || 错误.code === "ARCHIVE_READ_FAILED" };

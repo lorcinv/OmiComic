@@ -1,16 +1,29 @@
 import { BrowserWindow, ipcMain } from 'electron';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { readerBodyBusy, onReaderIdle } from './foregroundWork';
 import { DESKTOP_COVER_MAX_EDGE, DESKTOP_PREVIEW_MAX_EDGE } from '../shared/coverSizing';
+import { rasterDimensions } from './documentImageSafety';
+import { imageAnimation, probeImageAnimation } from '../shared/imageAnimation';
+
+const NORMAL_ARCHIVE_MAX_BYTES = 64 * 1024 * 1024;
+const NORMAL_PREVIEW_MAX_PIXELS = 100_000_000;
+const ULTRA_LARGE_MAX_BYTES = 256 * 1024 * 1024;
+const ULTRA_LARGE_MAX_PIXELS = 400_000_000;
+const ULTRA_LARGE_MAX_EDGE = 65536;
 
 export interface ThumbnailSizeOptions {
   minEdge?: number;
   maxEdge?: number;
+  ultraLarge?: boolean;
+  sourceWidth?: number;
+  sourceHeight?: number;
 }
 type Thumbnail = { url: string; width: number; height: number };
 type Request = {
-  file: string; data?: Buffer; signal?: AbortSignal; maxEdge: number; minEdge?: number; cancel: () => void;
+  file: string; data?: Buffer; signal?: AbortSignal; maxEdge: number; minEdge?: number;
+  ultraLarge?: boolean; sourceWidth?: number; sourceHeight?: number; cancel: () => void;
   resolve: (result: Thumbnail) => void; reject: (error: Error) => void;
 };
 type Timer = ReturnType<typeof setTimeout>;
@@ -23,8 +36,10 @@ class DecoderLane {
   private boot?: Promise<BrowserWindow>;
   private idle?: Timer;
   private active?: { id: number; task: Request; timer: Timer };
+  private activeUltraLarge = false;
   private orphaned = new Map<number, Timer>();
   busy = false;
+  isUltraLarge() { return this.activeUltraLarge; }
 
   constructor(private readonly idleMs: number) {}
 
@@ -40,6 +55,7 @@ class DecoderLane {
 
   async start() {
     if (this.boot) return this.boot;
+    if (typeof BrowserWindow !== 'function' || !ipcMain) throw Error('Thumbnail decoder unavailable');
     if (!listening) {
       ipcMain.on('omi:thumbnail-result', (event, result) => {
         const lane = lanes.find(item => item.worker?.webContents === event.sender);
@@ -102,6 +118,7 @@ class DecoderLane {
 
   private release() {
     this.busy = false;
+    this.activeUltraLarge = false;
     this.scheduleIdle();
     queueMicrotask(pump);
   }
@@ -125,6 +142,7 @@ class DecoderLane {
 
   async run(task: Request) {
     this.busy = true;
+    this.activeUltraLarge = Boolean(task.ultraLarge);
     clearTimeout(this.idle);
     let worker: BrowserWindow;
     try {
@@ -164,16 +182,21 @@ class DecoderLane {
       if (this.active?.id !== id) return;
       this.workerFailed(Error('Thumbnail decode timed out'));
       if (!worker.isDestroyed()) worker.destroy();
-    }, 30000);
+    }, task.ultraLarge ? 45000 : 30000);
     this.active = { id, task, timer };
     try {
-      const payload: { id: number; file?: string; data?: Buffer; maxEdge?: number; minEdge?: number } = {
+      const payload: { id: number; file?: string; data?: Buffer; maxEdge?: number; minEdge?: number; ultraLarge?: boolean; sourceWidth?: number; sourceHeight?: number } = {
         id,
         file: task.data ? undefined : task.file,
         data: task.data,
       };
       if (task.maxEdge !== DESKTOP_PREVIEW_MAX_EDGE) payload.maxEdge = task.maxEdge;
       if (task.minEdge !== undefined) payload.minEdge = task.minEdge;
+      if (task.ultraLarge) {
+        payload.ultraLarge = true;
+        if (task.sourceWidth && task.sourceWidth > 0) payload.sourceWidth = task.sourceWidth;
+        if (task.sourceHeight && task.sourceHeight > 0) payload.sourceHeight = task.sourceHeight;
+      }
       worker.webContents.send('omi:thumbnail-decode', payload);
     } catch (error) {
       this.workerFailed(error as Error);
@@ -189,7 +212,12 @@ export function thumbnailConcurrency() { return capacity; }
 function pump() {
   if (!waiting.length) return;
   if (readerBodyBusy()) { onReaderIdle(pump); return; }
+  if (lanes.some(lane => lane.busy && lane.isUltraLarge())) return;
   for (let index = 0; index < capacity && waiting.length; index++) {
+    if (waiting[0].ultraLarge) {
+      if (lanes.every(lane => !lane.busy)) void lanes[0].run(waiting.shift()!);
+      return;
+    }
     if (!lanes[index].busy) void lanes[index].run(waiting.shift()!);
   }
 }
@@ -207,9 +235,69 @@ export async function decodeThumbnail(file: string, load?: () => Promise<Buffer>
   const minEdge = typeof options?.minEdge === 'number' && Number.isInteger(options.minEdge) && options.minEdge >= 1 && options.minEdge <= maxEdge
     ? options.minEdge
     : undefined;
+  let ultraLarge = options?.ultraLarge === true;
+  let sourceWidth = typeof options?.sourceWidth === 'number' && Number.isInteger(options.sourceWidth) && options.sourceWidth > 0 ? options.sourceWidth : undefined;
+  let sourceHeight = typeof options?.sourceHeight === 'number' && Number.isInteger(options.sourceHeight) && options.sourceHeight > 0 ? options.sourceHeight : undefined;
   const data = await load?.();
   signal?.throwIfAborted();
-  return new Promise((resolve, reject) => enqueueReady({ file, data, signal, maxEdge, minEdge, resolve, reject }));
+  if (data && !ultraLarge) {
+    const dims = rasterDimensions(data);
+    if (data.length > NORMAL_ARCHIVE_MAX_BYTES || dims.width * dims.height > NORMAL_PREVIEW_MAX_PIXELS) {
+      if (
+        data.length > ULTRA_LARGE_MAX_BYTES
+        || dims.width <= 0 || dims.height <= 0
+        || Math.max(dims.width, dims.height) > ULTRA_LARGE_MAX_EDGE
+        || dims.width * dims.height > ULTRA_LARGE_MAX_PIXELS
+        || imageAnimation(data) !== false
+      ) {
+        throw Error('PREVIEW_TOO_LARGE');
+      }
+      ultraLarge = true;
+      sourceWidth = dims.width;
+      sourceHeight = dims.height;
+    }
+  } else if (!data && !ultraLarge && path.isAbsolute(file)) {
+    let stat: Awaited<ReturnType<typeof fs.stat>> | null = null;
+    try { stat = await fs.stat(file); } catch { stat = null; }
+    signal?.throwIfAborted();
+    if (stat?.isFile()) {
+      if (stat.size > ULTRA_LARGE_MAX_BYTES) throw Error('PREVIEW_TOO_LARGE');
+      if (stat.size > NORMAL_ARCHIVE_MAX_BYTES || stat.size > 0) {
+        const handle = await fs.open(file, 'r');
+        let header: Buffer;
+        let animated: boolean;
+        try {
+          const buffer = Buffer.alloc(Math.min(stat.size, 256 * 1024));
+          const res = await handle.read(buffer, 0, buffer.length, 0);
+          header = buffer.subarray(0, res.bytesRead);
+          animated = imageAnimation(header) ?? await probeImageAnimation(async (offset, readSize) => {
+            const chunk = Buffer.alloc(readSize);
+            const r = await handle.read(chunk, 0, readSize, offset);
+            return chunk.subarray(0, r.bytesRead);
+          }, stat.size);
+        } finally {
+          await handle.close();
+        }
+        signal?.throwIfAborted();
+        const dims = rasterDimensions(header);
+        if (dims.width > 0 && dims.height > 0) {
+          const pixels = dims.width * dims.height;
+          if (Math.max(dims.width, dims.height) > ULTRA_LARGE_MAX_EDGE || pixels > ULTRA_LARGE_MAX_PIXELS) {
+            throw Error('PREVIEW_TOO_LARGE');
+          }
+          if (animated && pixels > NORMAL_PREVIEW_MAX_PIXELS) {
+            throw Error('PREVIEW_TOO_LARGE');
+          }
+          if (pixels > NORMAL_PREVIEW_MAX_PIXELS || stat.size > NORMAL_ARCHIVE_MAX_BYTES) {
+            ultraLarge = true;
+            sourceWidth = dims.width;
+            sourceHeight = dims.height;
+          }
+        }
+      }
+    }
+  }
+  return new Promise((resolve, reject) => enqueueReady({ file, data, signal, maxEdge, minEdge, ultraLarge, sourceWidth, sourceHeight, resolve, reject }));
 }
 
 function enqueueReady(request: Omit<Request, 'cancel'>, retry = false) {

@@ -2064,25 +2064,29 @@ public class ReaderMotionTest {
     Object config=get(get(surface,"panoramaBase"),"panoramaConfig");
     double factor=((Number)get(config,"factor")).doubleValue(),tau=620.0;
     set(surface,"panoramaDragging",false);set(surface,"panoramaFlinging",true);set(surface,"panoramaTau",tau);
-    for(double speed:new double[]{0.8,0.45,0.449,0.2,0.046}){
+    double prevBraking=Double.POSITIVE_INFINITY;
+    for(double speed:new double[]{0.8,0.45,0.449,0.30,0.20,0.10,0.022}){
       double position=-100.25,velocity=-speed*factor;
       set(surface,"panoramaPosition",position);set(surface,"panoramaOffsetPx",-100);
       set(surface,"panoramaSpeed",velocity);set(surface,"panoramaCrossSpeed",0d);
       set(surface,"panoramaPrevVsyncNanos",SystemClock.elapsedRealtimeNanos());
       SystemClock.sleep(16);draw();
       double after=(double)get(surface,"panoramaSpeed");
+      double braking=Math.abs(after-velocity);
+      assertTrue("tail braking must decrease monotonically at speed="+speed+": "+braking+" >= "+prevBraking,braking<prevBraking);
+      prevBraking=braking;
       if(speed>=0.45){
         assertEquals("fast glide keeps the full tau",velocity*Math.exp(-16/tau),after,1e-9);
       }else{
         assertTrue("tail must decay faster than full tau",Math.abs(after)<Math.abs(velocity*Math.exp(-16/tau)));
       }
       // Exact exponential integration preserves distance as tau tapers too.
-      double u=Math.min(1,speed/0.45),effective=180+(tau-180)*u*u;
+      double u=Math.min(1,speed/0.45),blend=2.0*u-u*u,effective=220+(tau-220)*blend;
       assertEquals(position+velocity*effective*(1-Math.exp(-16/effective)),(double)get(surface,"panoramaPosition"),1e-7);
       assertEquals(tau,(double)get(surface,"panoramaTau"),0);
-      assertEquals(Math.round((double)get(surface,"panoramaPosition")),(float)get(surface,"panoramaShown"),0);
+      assertEquals((float)(double)get(surface,"panoramaPosition"),(float)get(surface,"panoramaShown"),1e-4f);
     }
-    set(surface,"panoramaSpeed",-0.044*factor);set(surface,"panoramaCrossSpeed",0d);
+    set(surface,"panoramaSpeed",-0.019*factor);set(surface,"panoramaCrossSpeed",0d);
     set(surface,"panoramaPrevVsyncNanos",SystemClock.elapsedRealtimeNanos());
     SystemClock.sleep(16);draw();flushPosts();
     assertFalse("sub-cutoff tail must settle",(boolean)get(surface,"panoramaFlinging"));
@@ -2150,14 +2154,17 @@ public class ReaderMotionTest {
     touch(true,ACTION_DOWN,350,100);
     assertTrue(touch(true,ACTION_MOVE,299.6f,100));
     draw();
-    assertEquals(-50.0f,(float)get(surface,"panoramaShown"),0.001f);
+    assertEquals(-50.4f,(float)get(surface,"panoramaShown"),0.001f);
     assertEquals(-50.4,(double)get(surface,"panoramaPosition"),0.001);
     set(surface,"panoramaDragging",false);
     set(surface,"panoramaFlinging",true);
     set(surface,"panoramaSpeed",0d);
     draw();
-    assertEquals(-50.0f,(float)get(surface,"panoramaShown"),0.001f);
+    assertEquals(-50.4f,(float)get(surface,"panoramaShown"),0.001f);
     assertEquals(-50.4,(double)get(surface,"panoramaPosition"),0.001);
+    invoke(surface,"settlePanorama",new Class[]{});
+    draw();
+    assertEquals(-50.0f,(float)get(surface,"panoramaShown"),0.001f);
   }
   @Test public void keyedPanoramaRebaseMatchesByWorkKeyWithoutEmptyUrlCollision()throws Exception{
     pager();
@@ -2433,7 +2440,7 @@ public class ReaderMotionTest {
     draw();
     int afterDrag=(int)get(surface,"panoramaOffsetPx");
     assertTrue("drag should pass cold slot past 0, got "+afterDrag,afterDrag<0);
-    assertEquals((float)afterDrag,(float)get(surface,"panoramaShown"),0.001f);
+    assertEquals((float)(double)get(surface,"panoramaPosition"),(float)get(surface,"panoramaShown"),0.001f);
     assertTrue("expected placeholder glide state during cold drag",(boolean)get(surface,"panoramaGlided"));
     List<?> fbSlots=(List<?>)get(get(surface,"panoramaFallback"),"slots");
     for(Object s:fbSlots)assertNotNull("fallback must only hold real bitmaps",get(s,"drawBitmap"));
@@ -2447,7 +2454,7 @@ public class ReaderMotionTest {
     drawWhileLocked();
     int afterMedium=(int)get(surface,"panoramaOffsetPx");
     assertTrue("medium fling should coast past "+afterDrag+", got "+afterMedium,afterMedium<afterDrag);
-    assertEquals((float)afterMedium,(float)get(surface,"panoramaShown"),0.001f);
+    assertEquals((float)(double)get(surface,"panoramaPosition"),(float)get(surface,"panoramaShown"),0.001f);
     // 3. Slowing deceleration (< 1.5) continues coasting without snapping into a cold-slot stop.
     set(surface,"panoramaFastGlide",false);
     set(surface,"panoramaSpeed",-0.8d);
@@ -2455,7 +2462,7 @@ public class ReaderMotionTest {
     drawWhileLocked();
     int afterSlow=(int)get(surface,"panoramaOffsetPx");
     assertTrue("decelerating fling should coast past "+afterMedium+", got "+afterSlow,afterSlow<afterMedium);
-    assertEquals((float)afterSlow,(float)get(surface,"panoramaShown"),0.001f);
+    assertEquals((float)(double)get(surface,"panoramaPosition"),(float)get(surface,"panoramaShown"),0.001f);
     List<?> fbSlotsAfter=(List<?>)get(get(surface,"panoramaFallback"),"slots");
     for(Object s:fbSlotsAfter)assertNotNull("fallback must only hold real bitmaps after fling",get(s,"drawBitmap"));
   }
@@ -2826,5 +2833,60 @@ public class ReaderMotionTest {
       assertEquals("settled panorama frame must keep the center-closest anchor fixed",102f,r2b.left,0.01f);
       assertFalse("panoramaTransitionActive should be false after transition",Boolean.TRUE.equals(get(surface,"panoramaTransitionActive")));
     }finally{bmp.recycle();}
+  }
+
+  @Test public void panoramaSubpixelTransitionSlotPreservesFloatGeometryWhileStationaryStaysInteger()throws Exception{
+    start("base");
+    Bitmap bmp=Bitmap.createBitmap(100,200,Bitmap.Config.ARGB_8888);
+    try{
+      Class<?> rasterType=Class.forName(NativeReaderSurface.class.getName()+"$Raster");
+      Constructor<?> ctor=rasterType.getDeclaredConstructor(String.class,Bitmap.class,int.class,int.class,int.class,int.class);
+      ctor.setAccessible(true);
+      synchronized(get(surface,"cacheLock")){
+        Map<String,Object> cache=(Map<String,Object>)get(surface,"cache");
+        cache.put("stationary",ctor.newInstance("stationary",bmp,100,200,1,1));
+        cache.put("moving",ctor.newInstance("moving",bmp,100,200,1,1));
+      }
+      JSONArray slots=new JSONArray()
+        .put(new JSONObject().put("url","stationary").put("rect",new JSONArray(new double[]{100.3,0,300.3,600})).put("alpha",1))
+        .put(new JSONObject().put("url","moving").put("rect",new JSONArray(new double[]{300.3,0,500.3,600})).put("alpha",1).put("subpixel",true));
+      JSONObject transitioning=new JSONObject().put("session",1).put("viewportWidth",width)
+        .put("clip",new JSONArray(new int[]{0,0,width,600})).put("zoom",1)
+        .put("panorama",true).put("panoramaVertical",false).put("panoramaTransition",true)
+        .put("slots",slots);
+      invoke(surface,"applyFrame",new Class[]{JSONObject.class},transitioning);
+      Object frame=get(surface,"current");
+      assertNotNull(frame);
+      List<?> s=(List<?>)get(frame,"slots");
+      RectF stationary=(RectF)get(s.get(0),"rect");
+      RectF moving=(RectF)get(s.get(1),"rect");
+      assertEquals(100f,stationary.left,1e-4f);
+      assertEquals(300f,stationary.right,1e-4f);
+      assertEquals(300.3f,moving.left,1e-3f);
+      assertEquals(500.3f,moving.right,1e-3f);
+    }finally{bmp.recycle();}
+  }
+
+  @Test public void panoramaHasRunwayUsesDragDirectionBeforeFirstVelocitySample()throws Exception{
+    pager();
+    JSONObject data=panorama(false,0,0).put("viewportWidth",400);
+    JSONObject cfgJson=data.getJSONObject("nativePanorama")
+      .put("minDelta",-2000).put("maxDelta",0);
+    JSONArray strip=new JSONArray();
+    for(int i=0;i<4;i++){
+      strip.put(new JSONObject().put("url",i==0?"base":"a").put("rect",new JSONArray(new int[]{i*400,0,(i+1)*400,600})));
+    }
+    cfgJson.put("strip",strip);
+    submit(data);
+    set(surface,"panoramaBase",get(surface,"current"));
+    Object cfg=get(get(surface,"panoramaBase"),"panoramaConfig");
+    invoke(surface,"bindPanoramaPixels",new Class[]{});
+    set(surface,"panoramaDragging",true);
+    set(surface,"panoramaFlinging",false);
+    set(surface,"panoramaSpeed",0d);
+    set(surface,"panoramaLastDelta",-12f);
+    set(surface,"panoramaOffsetPx",0);
+    boolean hasRunway=(boolean)invoke(surface,"panoramaHasRunway",new Class[]{cfg.getClass()},cfg);
+    assertTrue("expected forward drag from page 0 to see decoded runway before first velocity sample",hasRunway);
   }
 }

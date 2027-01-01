@@ -8,6 +8,13 @@ const path = require('node:path');
 const { _electron, expect } = require('@playwright/test');
 const GiB = 1024 ** 3;
 
+function writeOffsetBE(buf, pos, width, value) {
+  const big = BigInt(value);
+  for (let i = width - 1; i >= 0; i--) {
+    buf[pos + i] = Number((big >> BigInt((width - 1 - i) * 8)) & 0xffn);
+  }
+}
+
 async function makePdf(file, size, xrefStream) {
   await fs.writeFile(file, '');
   execFileSync('fsutil.exe', ['sparse', 'setflag', file], {windowsHide: true});
@@ -42,14 +49,16 @@ async function makePdf(file, size, xrefStream) {
     const xref = pos;
     if (xrefStream) {
       offsets[8] = pos;
-      const data = Buffer.alloc(offsets.length * 7);
-      data.writeUInt16BE(65535, 5);
+      const offsetWidth = size >= 4 * GiB ? 5 : 4;
+      const entryWidth = 1 + offsetWidth + 2;
+      const data = Buffer.alloc(offsets.length * entryWidth);
+      data.writeUInt16BE(65535, 1 + offsetWidth);
       for (let id = 1; id < offsets.length; id++) {
-        data[id * 7] = 1;
-        data.writeUInt32BE(offsets[id], id * 7 + 1);
+        data[id * entryWidth] = 1;
+        writeOffsetBE(data, id * entryWidth + 1, offsetWidth, offsets[id]);
       }
       const compressed = deflateSync(data);
-      await write('8 0 obj\n<</Type /XRef /Size 9 /Root 1 0 R /W [1 4 2] /Filter /FlateDecode /Length ' + compressed.length + '>>\nstream\n');
+      await write('8 0 obj\n<</Type /XRef /Size 9 /Root 1 0 R /W [1 ' + offsetWidth + ' 2] /Filter /FlateDecode /Length ' + compressed.length + '>>\nstream\n');
       await write(compressed);
       await write('\nendstream\nendobj\n');
     } else {
@@ -84,7 +93,7 @@ async function verify(fixture, profile, isOverLimit) {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setBackgroundThrottling(false));
     await page.emulateMedia({ reducedMotion: 'reduce' });
     if (isOverLimit) {
-      await expect(page.getByText('PDF 文件超过 4 GB 安全上限。', { exact: true })).toBeVisible();
+      await expect(page.getByText('PDF 文件超过 8 GB 安全上限。', { exact: true })).toBeVisible();
       return;
     }
 
@@ -104,8 +113,8 @@ async function verify(fixture, profile, isOverLimit) {
   }
 }
 
-test('Windows PDF reader renders pages at offsets above 2 GiB up to the 4 GiB limit',
-  { skip: process.platform !== 'win32', timeout: 90000 }, async t => {
+test('Windows PDF reader renders pages at offsets above 2 GiB up to the 8 GiB limit',
+  { skip: process.platform !== 'win32', timeout: 120000 }, async t => {
     const scratch = path.resolve('.cache');
     await fs.mkdir(scratch, { recursive: true });
     const dir = await fs.mkdtemp(path.join(scratch, 'large-pdf-test-'));
@@ -117,12 +126,14 @@ test('Windows PDF reader renders pages at offsets above 2 GiB up to the 4 GiB li
     for (const [name, size, xrefStream] of [
       ['classic xref at 2 GiB plus 1 MiB', 2 * GiB + 2 ** 20, false],
       ['compressed xref at 3 GiB', 3 * GiB, true],
-      ['compressed xref at exactly 4 GiB', 4 * GiB, true],
-      ['4 GiB plus one byte is rejected', 4 * GiB + 1, false],
+      ['classic xref at 5 GiB', 5 * GiB, false],
+      ['compressed xref at 6 GiB', 6 * GiB, true],
+      ['compressed xref at exactly 8 GiB', 8 * GiB, true],
+      ['8 GiB plus one byte is rejected', 8 * GiB + 1, false],
     ]) {
       await t.test(name, async () => {
         const fixture = await makePdf(path.join(dir, size + '.pdf'), size, xrefStream);
-        await verify(fixture, path.join(dir, 'profile-' + size), size > 4 * GiB);
+        await verify(fixture, path.join(dir, 'profile-' + size), size > 8 * GiB);
       });
     }
   });

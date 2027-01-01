@@ -113,7 +113,7 @@ final class NativeReaderSurface extends View {
   private static final class Raster {
     final String url;final Bitmap bitmap;final int width,height,sample,orientation;final Matrix toOriginal;final long created=SystemClock.uptimeMillis();boolean preview;
     volatile boolean textureWarmRequested;
-    PendingRaster request;int fullSample,refinementAttempts;boolean promoting,persistable;long retryAfter,persistedEpoch=-1;CompletableFuture<Raster> clearFuture;
+    PendingRaster request;int fullSample,refinementAttempts;boolean promoting,persistable,ultraLarge;long retryAfter,persistedEpoch=-1;CompletableFuture<Raster> clearFuture;
     Raster(String url,Bitmap bitmap,int w,int h,int sample,int orientation){this.url=url;this.bitmap=bitmap;this.orientation=orientation;width=orientation>=5?h:w;height=orientation>=5?w:h;this.sample=sample;Matrix transform=orientationMatrix(orientation);RectF area=new RectF(0,0,w,h);transform.mapRect(area);transform.postTranslate(-area.left,-area.top);toOriginal=new Matrix();transform.invert(toOriginal);}
   }
   private static final class Slot {Bitmap drawBitmap;String url,half="",workKey="";RectF rect,clip;float alpha;boolean target;Raster raster;}
@@ -722,10 +722,19 @@ final class NativeReaderSurface extends View {
         synchronized(cacheLock){animatedSources.put(url,animation);while(animatedSources.size()>512)animatedSources.remove(animatedSources.keySet().iterator().next());}
         throw animation;
       }
+      LocalLibrary.UltraLargeSource oversized=library.openOversizedReaderImage(url);
+      if(oversized!=null)return decodeUltraLargeBody(url,oversized,targetW,targetH,contain,fitAxis,work,SystemClock.uptimeMillis()-start);
       byte[] data=library.readerImage(url);long readTime=SystemClock.uptimeMillis()-start;start=SystemClock.uptimeMillis();
       checkWork(work);
       BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(data,0,data.length,bounds);
-      if(bounds.outWidth<=0||bounds.outHeight<=0||(long)bounds.outWidth*bounds.outHeight>100000000L)throw new IOException("图片尺寸超出上限。");
+      if(!ReaderBitmapDecoder.isUltraLargePixelBounds(bounds.outWidth,bounds.outHeight))throw new IOException("图片尺寸超出上限。");
+      if(!ReaderBitmapDecoder.isNormalPixelBounds(bounds.outWidth,bounds.outHeight)){
+        if(ImageAnimation.animated(data))throw new IOException("图片尺寸超出上限。");
+        int ultraOri=1;try{ultraOri=new android.media.ExifInterface(new ByteArrayInputStream(data)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);}catch(IOException ignored){}
+        if(ultraOri<1||ultraOri>8)ultraOri=1;
+        LocalLibrary.UltraLargeSource inMemoryUltra=new LocalLibrary.UltraLargeSource(null,null,data,bounds.outWidth,bounds.outHeight,ultraOri,data.length,bounds.outMimeType);
+        return decodeUltraLargeBody(url,inMemoryUltra,targetW,targetH,contain,fitAxis,work,readTime);
+      }
       if(ImageAnimation.animated(data)){
         AnimatedSource animation=new AnimatedSource(url,bounds.outWidth,bounds.outHeight,data.length);
         synchronized(cacheLock){animatedSources.put(url,animation);while(animatedSources.size()>512)animatedSources.remove(animatedSources.keySet().iterator().next());}
@@ -839,11 +848,96 @@ final class NativeReaderSurface extends View {
     while((long)((width+sample-1)/sample)*((height+sample-1)/sample)*4>allocation||(width+sample-1)/sample>8192||(height+sample-1)/sample>8192)sample*=2;
     return sample;
   }
+  private void trimForUltraLarge(String keepUrl){
+    synchronized(cacheLock){
+      Iterator<Map.Entry<String,Tile>> ti=tiles.entrySet().iterator();
+      while(ti.hasNext()){
+        Map.Entry<String,Tile> tile=ti.next();
+        if(visibleTiles.contains(tile.getKey()))continue;
+        tileBytes-=tile.getValue().bitmap.getAllocationByteCount();ti.remove();
+      }
+      Iterator<Map.Entry<String,Raster>> ci=cache.entrySet().iterator();
+      while(ci.hasNext()){
+        Map.Entry<String,Raster> entry=ci.next();
+        if(entry.getKey().equals(keepUrl)||pinned.contains(entry.getKey()))continue;
+        if(entry.getValue().request!=null&&visibleKeys.contains(entry.getValue().request.key))continue;
+        notifyEviction(entry.getKey());
+        bytes-=entry.getValue().bitmap.getAllocationByteCount();ci.remove();
+      }
+      previewCache.clear();previewBytes=0;
+    }
+    post(()->{
+      if(stopped||!active)return;
+      Iterator<Map.Entry<String,AdjustedRaster>> ai=adjusted.entrySet().iterator();
+      while(ai.hasNext()){
+        Map.Entry<String,AdjustedRaster> entry=ai.next();
+        if(pinned.contains(entry.getKey()))continue;
+        adjustedBytes-=entry.getValue().bitmap.getAllocationByteCount();ai.remove();
+      }
+    });
+  }
+  private boolean lowMemoryForSpeculativeUltraLarge(){
+    try{
+      android.app.ActivityManager am=(android.app.ActivityManager)getContext().getSystemService(Context.ACTIVITY_SERVICE);
+      if(am==null)return false;
+      android.app.ActivityManager.MemoryInfo info=new android.app.ActivityManager.MemoryInfo();
+      am.getMemoryInfo(info);
+      return info.lowMemory||info.availMem<384L*1024*1024;
+    }catch(RuntimeException ignored){return false;}
+  }
+  private Point ultraLargeBodyTarget(int width,int height,int targetW,int targetH,boolean contain,String fitAxis){
+    double x=Math.max(1,targetW)/(double)width,y=Math.max(1,targetH)/(double)height;
+    double fit="width".equals(fitAxis)?x:"height".equals(fitAxis)?y:contain?Math.min(x,y):Math.max(x,y);
+    long cap=Math.min(bodyAllocation(),24L*1024*1024);
+    double scale=Math.min(1.0,fit);
+    scale=Math.min(scale,4096.0/Math.max(width,height));
+    scale=Math.min(scale,Math.sqrt(cap/(4.0*width*height)));
+    int w=Math.max(1,(int)Math.round(width*scale)),h=Math.max(1,(int)Math.round(height*scale));
+    if((long)w*h*4>cap){w=Math.max(1,(int)(width*scale));h=Math.max(1,(int)(height*scale));}
+    return new Point(w,h);
+  }
+  private CompletableFuture<Raster> decodeUltraLargeBody(String url,LocalLibrary.UltraLargeSource source,int targetW,int targetH,boolean contain,String fitAxis,PendingRaster work,long readTime)throws Exception{
+    if(backgroundBody(url,work)&&lowMemoryForSpeculativeUltraLarge()){
+      throw new IOException("当前设备内存紧张，已跳过后台预读。");
+    }
+    long decodeStart=SystemClock.uptimeMillis();
+    final PendingRaster request=work;
+    ReaderBitmapDecoder.lockUltraLarge(()->checkWork(request));
+    try{
+      checkWork(work);
+      if(source.file!=null&&!source.file.isFile()){
+        LocalLibrary.UltraLargeSource refreshed=library.openOversizedReaderImage(url);
+        if(refreshed!=null)source=refreshed;
+      }
+      trimForUltraLarge(url);
+      int displayWidth=source.orientation>=5?source.height:source.width;
+      int displayHeight=source.orientation>=5?source.width:source.height;
+      int effectiveW=effectiveTargetWidth(displayWidth,displayHeight,targetW,contain,fitAxis);
+      Point target=ultraLargeBodyTarget(displayWidth,displayHeight,effectiveW,targetH,contain,fitAxis);
+      long cap=Math.min(bodyAllocation(),24L*1024*1024);
+      int sample=1;
+      while(displayWidth/(sample*2)>=target.x&&displayHeight/(sample*2)>=target.y)sample*=2;
+      while((long)((displayWidth+sample-1)/sample)*((displayHeight+sample-1)/sample)*4>cap
+          ||(displayWidth+sample-1)/sample>4096||(displayHeight+sample-1)/sample>4096)sample*=2;
+      ReaderBitmapDecoder.DecodedUltraLarge decoded=ReaderBitmapDecoder.decodeUltraLarge(
+          source,library.contentResolver(),target.x,target.y,sample,()->checkWork(request),()->trimForUltraLarge(url));
+      Bitmap bitmap=decoded.oriented?decoded.bitmap:orient(decoded.bitmap,source.orientation);
+      if(bitmap!=decoded.bitmap)decoded.bitmap.recycle();
+      int effectiveSample=Math.max(1,(int)Math.ceil(Math.max(displayWidth/(double)bitmap.getWidth(),displayHeight/(double)bitmap.getHeight())));
+      synchronized(cacheLock){nativeBitmapDecodes++;}
+      Raster raster=new Raster(url,bitmap,source.width,source.height,effectiveSample,source.orientation);
+      bitmap.setHasMipMap(!skipPanoramaMipMap(bitmap,effectiveW,targetH,fitAxis));
+      raster.request=work;raster.fullSample=effectiveSample;raster.persistable=false;raster.ultraLarge=true;
+      publishRaster(url,raster,work,readTime,SystemClock.uptimeMillis()-decodeStart);
+      prepareRasterTextureAsync(raster);
+      return work.future;
+    }finally{ReaderBitmapDecoder.ULTRA_LARGE_DECODE_LOCK.unlock();}
+  }
   private Raster restoreRaster(String url,int targetW,int targetH,PendingRaster work,boolean contain,String fitAxis)throws IOException{
     if(!library.hasReaderRasters())return null;
     JSONObject info=library.readerRasterInfo(url);if(info==null)return null;
     int w=info.optInt("width"),h=info.optInt("height"),orientation=info.optInt("orientation",1);
-    if(w<=0||h<=0||(long)w*h>100000000L||orientation<1||orientation>8)return null;
+    if(!ReaderBitmapDecoder.isUltraLargePixelBounds(w,h)||orientation<1||orientation>8)return null;
     int dw=orientation>=5?h:w,dh=orientation>=5?w:h;
     int effectiveW=effectiveTargetWidth(dw,dh,targetW,contain,fitAxis);
     int sample=sampleFor(dw,dh,effectiveW,targetH,contain,fitAxis);
@@ -1148,8 +1242,9 @@ final class NativeReaderSurface extends View {
       Slot slot=new Slot();
       slot.url=item.getString("url");
       if(frame.panorama)slot.workKey=item.optString("workKey","");
-      slot.rect=rasterRect(item.getJSONArray("rect"),factor);
-      slot.clip=item.has("clip")?rasterRect(item.getJSONArray("clip"),factor):null;
+      boolean subpixel=frame.panorama&&item.optBoolean("subpixel");
+      slot.rect=subpixel?rect(item.getJSONArray("rect"),factor):rasterRect(item.getJSONArray("rect"),factor);
+      slot.clip=item.has("clip")?(subpixel?rect(item.getJSONArray("clip"),factor):rasterRect(item.getJSONArray("clip"),factor)):null;
       slot.half=item.optString("half","");
       slot.alpha=(float)item.optDouble("alpha",1);
       slot.target=item.optBoolean("target");
@@ -1576,7 +1671,7 @@ final class NativeReaderSurface extends View {
   private boolean panoramaTransitionActive;
   private void syncFrameRateVote(){
     if(android.os.Build.VERSION.SDK_INT<35)return;
-    boolean high=active&&(panoramaDragging||panoramaFlinging||panoramaTransitionActive||swipeDragging||swipeBase!=null||zoomPanDragging||zoomPanFlinging||zoomAnim!=null);
+    boolean high=active&&(panoramaCandidate||panoramaDragging||panoramaFlinging||panoramaTransitionActive||swipeDragging||swipeBase!=null||zoomPanCandidate||zoomPanDragging||zoomPanFlinging||zoomAnim!=null);
     if(high==highFrameRateRequested)return;
     highFrameRateRequested=high;
     setRequestedFrameRate(high?View.REQUESTED_FRAME_RATE_CATEGORY_HIGH:View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT);
@@ -1651,6 +1746,7 @@ final class NativeReaderSurface extends View {
   private boolean cancelPanoramaCandidate(){
     panoramaCandidate=false;
     motion.clear();
+    syncFrameRateVote();
     // A tap or cross-axis gesture may have interrupted the final ACK wait.
     if(panoramaBase!=null)postDelayed(panoramaSettleTimeout,500);
     return false;
@@ -1869,16 +1965,17 @@ final class NativeReaderSurface extends View {
     float start=(config.vertical?clip.top:clip.left)-panoramaOffsetPx;
     float end=(config.vertical?clip.bottom:clip.right)-panoramaOffsetPx;
     float viewport=end-start;
+    double dir=panoramaSpeed!=0?panoramaSpeed:panoramaLastDelta;
     float lead=panoramaFlinging
       ?Math.max(viewport*2.5f,(float)Math.abs(panoramaSpeed)*900f)
       :Math.max(viewport,(float)Math.abs(panoramaSpeed)*340f);
     if(panoramaFlinging)lead=Math.min(lead,(float)(Math.abs(panoramaSpeed)*panoramaTau));
     if(config.guardPose){
       float margin=panoramaFlinging?viewport*1.25f:viewport*0.5f;
-      if(panoramaSpeed<0&&panoramaOffsetPx-lead<=config.frontMin+margin&&config.frontMin>config.minDelta)return false;
-      if(panoramaSpeed>0&&panoramaOffsetPx+lead>=config.frontMax-margin&&config.frontMax<config.maxDelta)return false;
+      if(dir<0&&panoramaOffsetPx-lead<=config.frontMin+margin&&config.frontMin>config.minDelta)return false;
+      if(dir>0&&panoramaOffsetPx+lead>=config.frontMax-margin&&config.frontMax<config.maxDelta)return false;
     }
-    if(panoramaSpeed<0)end+=lead;else start-=lead;
+    if(dir<0)end+=lead;else start-=lead;
     List<Slot> slots=config.strip.slots;
     if(slots.isEmpty())return false;
     RectF first=slots.get(0).rect,last=slots.get(slots.size()-1).rect;
@@ -1903,13 +2000,13 @@ final class NativeReaderSurface extends View {
     int total=panoramaTotal+panoramaOffsetPx,delta=total-panoramaSent;
     int crossTotal=panoramaCrossTotal+panoramaCrossOffsetPx,crossDelta=crossTotal-panoramaCrossSent;
     float viewport=config.vertical?getHeight():getWidth();
+    if(panoramaDragging)panoramaSpeed=motion.velocity(config.vertical,panoramaLastEventTime,config.factor,maxFlingVelocity/1000d);
     boolean hasRunway=panoramaHasRunway(config);
     boolean needsUrgentSync=!hasRunway||config.coldInBand;
     long minInterval=needsUrgentSync?32:(panoramaFlinging?120:140);
     float minDeltaPx=needsUrgentSync?viewport*0.25f:(panoramaFlinging?viewport*1.25f:viewport/3f);
     if(!settling&&((delta==0&&(!config.guardPose||crossDelta==0))
         ||now-lastSyncTime<minInterval&&Math.max(Math.abs(delta),config.guardPose?Math.abs(crossDelta):0)<minDeltaPx))return;
-    if(panoramaDragging)panoramaSpeed=motion.velocity(config.vertical,panoramaLastEventTime,config.factor,maxFlingVelocity/1000d);
     // Keep the JS motion watchdog alive and always deliver the final delta.
     if(!settling&&(!config.guardPose||crossDelta==0)&&hasRunway){
       if(now-lastSyncTime>=450){
@@ -2040,7 +2137,7 @@ final class NativeReaderSurface extends View {
     if(finalGuard&&!config.allowColdScroll){
       float posTol=Math.max(3f,config.factor*1.5f);
       // A shared off-screen page alone cannot validate the landing.
-      if(Math.abs(panoramaShown-panoramaOffsetPx)<0.5f)for(Slot shown:panoramaFallback.slots){
+      if(Math.abs(panoramaShown-panoramaOffsetPx)<=0.55f)for(Slot shown:panoramaFallback.slots){
         if(!RectF.intersects(shown.clip==null?shown.rect:shown.clip,next.clip))continue;
         boolean matched=false;
         for(Slot candidate:config.strip.slots){
@@ -2155,6 +2252,7 @@ final class NativeReaderSurface extends View {
       panoramaCandidate=false;
       resetPanorama();
       panoramaCandidate=observing;
+      syncFrameRateVote();
       return false;
     }
     for(Slot ns:config.strip.slots){
@@ -2225,6 +2323,7 @@ final class NativeReaderSurface extends View {
   private boolean cancelZoomPanCandidate(){
     zoomPanCandidate=false;
     motion.clear();
+    syncFrameRateVote();
     if(zoomPanBase!=null)postDelayed(zoomPanSettleTimeout,500);
     return false;
   }
@@ -2734,6 +2833,7 @@ final class NativeReaderSurface extends View {
     // A decode or ACK may invalidate between pulses. Never integrate that
     // interval twice. Detached canvases have no Choreographer traversal.
     long pulse=isAttachedToWindow()?panoramaVsyncNanos:SystemClock.elapsedRealtimeNanos();
+    boolean blocked=false;
     if(panoramaFlinging&&pulse<=panoramaPrevVsyncNanos)schedulePanoramaFrame();
     if(panoramaFlinging&&pulse>panoramaPrevVsyncNanos){
       panoramaVsyncNanos=0;
@@ -2748,7 +2848,8 @@ final class NativeReaderSurface extends View {
         double effectiveTau=panoramaTau;
         if(currentSpeedCss<0.45){
           double u=Math.max(0.0,currentSpeedCss/0.45);
-          effectiveTau=Math.min(panoramaTau,180.0+(panoramaTau-180.0)*u*u);
+          double blend=2.0*u-u*u;
+          effectiveTau=Math.min(panoramaTau,220.0+(panoramaTau-220.0)*blend);
         }
         double decay=Math.exp(-dtMs/effectiveTau);
         panoramaPosition=Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition+panoramaSpeed*effectiveTau*(1-decay)));
@@ -2761,7 +2862,7 @@ final class NativeReaderSurface extends View {
       }
       panoramaOffsetPx=Math.max(config.minDelta,Math.min(config.maxDelta,(int)Math.round(panoramaPosition)));
       panoramaCrossOffsetPx=config.hasCrossPan()?Math.max(config.minCross,Math.min(config.maxCross,(int)Math.round(panoramaCrossPos))):0;
-      boolean blocked=config.guardPose&&limitPanoramaTravel(config);
+      blocked=config.guardPose&&limitPanoramaTravel(config);
       if(blocked&&panoramaColdHoldMs<1200.0){
         panoramaColdHoldMs+=dtMs;
         panoramaSpeed=prevSpeed*Math.exp(-dtMs/2500.0);
@@ -2772,15 +2873,16 @@ final class NativeReaderSurface extends View {
       boolean mainPinned=(panoramaPosition<=config.minDelta&&panoramaSpeed<=0)||(panoramaPosition>=config.maxDelta&&panoramaSpeed>=0);
       boolean crossPinned=!config.hasCrossPan()||(panoramaCrossPos<=config.minCross&&panoramaCrossSpeed<=0)||(panoramaCrossPos>=config.maxCross&&panoramaCrossSpeed>=0);
       double activeSpeed=Math.hypot(mainPinned?0:panoramaSpeed,crossPinned?0:panoramaCrossSpeed)/config.factor;
-      if(activeSpeed<0.045||(mainPinned&&crossPinned)){
+      if(activeSpeed<0.02||(mainPinned&&crossPinned)){
         post(finishPanoramaAfterDraw);
       }else{
         postPanoramaTick();
         schedulePanoramaFrame();
       }
     }
-    float mainShift=panoramaOffsetPx;
-    float crossShift=config.hasCrossPan()?panoramaCrossOffsetPx:0f;
+    boolean smoothMotion=(panoramaDragging||panoramaFlinging)&&!blocked;
+    float mainShift=smoothMotion?(float)Math.max(config.minDelta,Math.min(config.maxDelta,panoramaPosition)):panoramaOffsetPx;
+    float crossShift=config.hasCrossPan()?(smoothMotion?(float)Math.max(config.minCross,Math.min(config.maxCross,panoramaCrossPos)):panoramaCrossOffsetPx):0f;
     boolean allowPlaceholder=config.allowColdScroll||panoramaFastGlide||panoramaGlided;
     // A hot bound band needs no second slot traversal.
     if(allowPlaceholder){
@@ -2927,6 +3029,7 @@ final class NativeReaderSurface extends View {
       boolean settling=swipeBase!=null&&!swipeDragging;
       releaseTracker();
       panoramaCandidate=false;zoomPanCandidate=false;
+      syncFrameRateVote();
       Frame panorama=panoramaBase!=null?panoramaBase:current;
       if(active&&panoramaEnabled(panorama))return beginPanorama(e,panorama);
       Frame zp=zoomPanBase!=null?zoomPanBase:current;
@@ -3404,7 +3507,7 @@ final class NativeReaderSurface extends View {
       if(next.panorama&&panorama!=null&&panorama.optBoolean("enabled"))next.panoramaConfig=new PanoramaConfig(panorama,factor,next.clip);
       if(panoramaBase==null&&next.panoramaConfig!=null&&next.panoramaConfig.preparedMotion)
         preparePanoramaMotion(next.panoramaConfig,next.clip);
-      if(panoramaCandidate&&!panoramaEnabled(next)){panoramaCandidate=false;motion.clear();}
+      if(panoramaCandidate&&!panoramaEnabled(next)){panoramaCandidate=false;motion.clear();syncFrameRateVote();}
       if(panorama==null||!panorama.optBoolean("keyedBodies")){
         if(panoramaBase!=null&&(panoramaDragging||panoramaFlinging)&&rebasePanorama(next,args.optLong("panoramaSyncAck",panorama==null?0:panorama.optLong("syncAck"))))return;
       }
@@ -3429,7 +3532,7 @@ final class NativeReaderSurface extends View {
       if(!next.panorama&&zp!=null&&zp.optBoolean("enabled")&&!next.slots.isEmpty())next.zoomPanConfig=new ZoomPanConfig(zp,factor);
       if(next.zoomPanConfig!=null&&zp.optJSONObject("turn")!=null)
         next.zoomPanConfig.turn=new SwipeConfig(pageKey,zp.getJSONObject("turn"),factor,next.clip);
-      if(zoomPanCandidate&&!zoomPanEnabled(next)){zoomPanCandidate=false;motion.clear();}
+      if(zoomPanCandidate&&!zoomPanEnabled(next)){zoomPanCandidate=false;motion.clear();syncFrameRateVote();}
       if(zoomPanBase!=null&&rebaseZoomPan(next,args.optLong("zoomPanSyncAck",zp==null?0:zp.optLong("syncAck"))))return;
       if(current!=null&&!panoramaEnabled(next))current.panoramaConfig=null;
       if(current!=null)current.zoomPanConfig=zoomPanEnabled(next)?next.zoomPanConfig:null;
@@ -3657,10 +3760,12 @@ final class NativeReaderSurface extends View {
     complete=prepareFrameAdjustments(pendingFrame)&&complete;
     if(complete&&current!=null&&!pendingFrame.restoring)prepareFrameDetail(pendingFrame);
     if(complete){
+      boolean firstFrame=current==null;
       current=pendingFrame;
       awaitingScrubCompletion=current.scrubbing;
       pendingFrame=null;
       bodyDecodes.setConcurrency(bodyDecodeLimit);
+      if(firstFrame)bodyDecodes.clearForegroundGrace();
       visibleAdjustments.addAll(pendingAdjustments);
       pendingAdjustments.clear();
       synchronized(cacheLock){
@@ -4208,7 +4313,7 @@ final class NativeReaderSurface extends View {
   }
   private TilePlan wholePagePlan(Slot slot,long fullAlloc){
     Raster raster=slot.raster;
-    if(raster==null||raster.sample<=1||library.isDocumentPage(raster.url))return null;
+    if(raster==null||raster.ultraLarge||raster.sample<=1||library.isDocumentPage(raster.url))return null;
     if(raster.width<=0||raster.height<=0||raster.width>MAX_SINGLE_TILE_DIM||raster.height>MAX_SINGLE_TILE_DIM*2)return null;
     long fullBytes=(long)raster.width*raster.height*4L;
     if(fullBytes>fullAlloc||fullBytes>MAX_WHOLE_PAGE_BYTES)return null;
@@ -4392,13 +4497,41 @@ final class NativeReaderSurface extends View {
     }
     if(missing.isEmpty()||!requestMissing)return complete;
     final int resolution=plan.sample;final float density=plan.density;final boolean wholePage=plan.wholePage;final long expected=generation;
+    final boolean isUltraLarge=raster.ultraLarge;
     details.execute(0,()->{
       BitmapRegionDecoder decoder=null;
       Bitmap fullFallback=null;
+      boolean ultraLocked=false;
       List<Tile> decoded=new ArrayList<>();List<String> decodedKeys=new ArrayList<>();
       try{
         synchronized(cacheLock){if(stopped||expected!=generation||Collections.disjoint(visibleTiles,keys))return;}
-        boolean pdf=library.isDocumentPage(raster.url);byte[] data=pdf?null:library.readerImage(raster.url);
+        boolean pdf=library.isDocumentPage(raster.url);
+        if(!pdf&&isUltraLarge){
+          ReaderBitmapDecoder.lockUltraLarge(()->{checkGeneration(expected);synchronized(cacheLock){if(stopped||Collections.disjoint(visibleTiles,keys))throw new ReaderCancelledException();}});
+          ultraLocked=true;
+          decoder=library.openUltraLargeRegionDecoder(raster.url);
+          for(int i=0;i<missing.size();i++){
+            synchronized(cacheLock){if(stopped||expected!=generation||!visibleTiles.contains(keys.get(i)))break;}
+            Rect content=missing.get(i);
+            RectF raw=new RectF(content);raster.toOriginal.mapRect(raw);Rect region=new Rect();raw.roundOut(region);region.intersect(0,0,decoder.getWidth(),decoder.getHeight());
+            if(region.isEmpty())continue;
+            Bitmap bitmap=ReaderBitmapDecoder.region(decoder,region,resolution,false,()->{checkGeneration(expected);synchronized(cacheLock){if(Collections.disjoint(visibleTiles,keys))throw new IOException("阅读请求已取消。");}});
+            if(bitmap==null)continue;
+            Bitmap oriented=orient(bitmap,raster.orientation);
+            if(oriented!=bitmap)bitmap.recycle();
+            bitmap=oriented;
+            bitmap.setHasMipMap(true);bitmap.prepareToDraw();Tile tile=new Tile();tile.bitmap=bitmap;tile.source=content;
+            decoded.add(tile);decodedKeys.add(keys.get(i));
+          }
+          synchronized(cacheLock){
+            if(stopped||expected!=generation)return;
+            for(int i=0;i<decoded.size();i++){if(!visibleTiles.contains(decodedKeys.get(i)))continue;Tile tile=decoded.get(i),old=tiles.put(decodedKeys.get(i),tile);tileBytes+=tile.bitmap.getAllocationByteCount()-(old==null?0:old.bitmap.getAllocationByteCount());decoded.set(i,null);tileDecodes++;nativeTileDecodes++;}
+            trim();
+          }
+          post(()->{if(expected==generation){if(pendingFrame!=null)commitFrame();refreshMotionTilesNow();postInvalidateOnAnimation();}});
+          return;
+        }
+        byte[] data=pdf?null:library.readerImage(raster.url);
         boolean nativeSampling=pdf;
         if(!pdf&&wholePage&&missing.size()==1&&resolution==1
             &&missing.get(0).left==0&&missing.get(0).top==0
@@ -4465,7 +4598,7 @@ final class NativeReaderSurface extends View {
         }
         post(()->{if(expected==generation){if(pendingFrame!=null)commitFrame();refreshMotionTilesNow();postInvalidateOnAnimation();}});
       }catch(Exception|OutOfMemoryError ignored){synchronized(cacheLock){if(expected==generation&&(ignored.getMessage()==null||!ignored.getMessage().contains("已取消"))){if(failedTiles.size()>1024)failedTiles.clear();failedTiles.addAll(keys);}}/* Keep the base without retrying unsupported tiles every frame. */}
-      finally{for(Tile tile:decoded)if(tile!=null)tile.bitmap.recycle();if(fullFallback!=null)fullFallback.recycle();if(decoder!=null)decoder.recycle();synchronized(cacheLock){for(String key:keys)if(Objects.equals(tilesPending.get(key),expected))tilesPending.remove(key);}post(()->{if(expected==generation&&active){if(pendingFrame!=null)commitFrame();refreshMotionTilesNow();postInvalidateOnAnimation();}});}
+      finally{if(ultraLocked)ReaderBitmapDecoder.ULTRA_LARGE_DECODE_LOCK.unlock();for(Tile tile:decoded)if(tile!=null)tile.bitmap.recycle();if(fullFallback!=null)fullFallback.recycle();if(decoder!=null)decoder.recycle();synchronized(cacheLock){for(String key:keys)if(Objects.equals(tilesPending.get(key),expected))tilesPending.remove(key);}post(()->{if(expected==generation&&active){if(pendingFrame!=null)commitFrame();refreshMotionTilesNow();postInvalidateOnAnimation();}});}
     });
     return complete;
   }
@@ -4506,15 +4639,38 @@ final class NativeReaderSurface extends View {
           int w,h,sample,orientation=1;Bitmap bitmap;
           if(document!=null){bitmap=document.bitmap;w=document.width;h=document.height;sample=document.sample;}
           else{
-            byte[] data=library.readerImage(url);BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
-            BitmapFactory.decodeByteArray(data,0,data.length,options);w=options.outWidth;h=options.outHeight;
-            if(w<=0||h<=0||(long)w*h>100000000L)throw new IOException("图片尺寸无效。");
-            options.inJustDecodeBounds=false;options.inSampleSize=1;while(Math.max(w,h)/(options.inSampleSize*2)>=480)options.inSampleSize*=2;
-            library.awaitPreviewTurn();
-            checkGeneration(request.generation);
-            synchronized(cacheLock){if(previewRestoring.get(url)!=request||cache.containsKey(url)||previewCache.containsKey(url))return;}
-            sample=options.inSampleSize;bitmap=BitmapFactory.decodeByteArray(data,0,data.length,options);if(bitmap==null)throw new IOException("预览无法读取。");
-            try{orientation=new android.media.ExifInterface(new ByteArrayInputStream(data)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);}catch(IOException ignored){}
+            LocalLibrary.UltraLargeSource ultra=library.openOversizedReaderImage(url);
+            if(ultra!=null){
+              w=ultra.width;h=ultra.height;orientation=ultra.orientation;
+              int ultraSample=1;while(Math.max(w,h)/(ultraSample*2)>=480)ultraSample*=2;
+              sample=ultraSample;
+              library.awaitPreviewTurn();
+              checkGeneration(request.generation);
+              synchronized(cacheLock){if(previewRestoring.get(url)!=request||cache.containsKey(url)||previewCache.containsKey(url))return;}
+              ReaderBitmapDecoder.lockUltraLarge(()->{checkGeneration(request.generation);synchronized(cacheLock){if(previewRestoring.get(url)!=request||cache.containsKey(url)||previewCache.containsKey(url))throw new ReaderCancelledException();}});
+              try{bitmap=ReaderBitmapDecoder.decodeUltraLargePreview(ultra,library.contentResolver(),ultraSample,()->checkGeneration(request.generation));}
+              finally{ReaderBitmapDecoder.ULTRA_LARGE_DECODE_LOCK.unlock();}
+            }else{
+              byte[] data=library.readerImage(url);BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
+              BitmapFactory.decodeByteArray(data,0,data.length,options);w=options.outWidth;h=options.outHeight;
+              if(!ReaderBitmapDecoder.isUltraLargePixelBounds(w,h))throw new IOException("图片尺寸无效。");
+              boolean isOversized=!ReaderBitmapDecoder.isNormalPixelBounds(w,h);
+              if(isOversized&&ImageAnimation.animated(data))throw new IOException("图片尺寸超出上限。");
+              options.inJustDecodeBounds=false;options.inSampleSize=1;while(Math.max(w,h)/(options.inSampleSize*2)>=480)options.inSampleSize*=2;
+              library.awaitPreviewTurn();
+              checkGeneration(request.generation);
+              synchronized(cacheLock){if(previewRestoring.get(url)!=request||cache.containsKey(url)||previewCache.containsKey(url))return;}
+              sample=options.inSampleSize;
+              try{orientation=new android.media.ExifInterface(new ByteArrayInputStream(data)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);}catch(IOException ignored){}
+              if(isOversized){
+                LocalLibrary.UltraLargeSource memUltra=new LocalLibrary.UltraLargeSource(null,null,data,w,h,orientation>=1&&orientation<=8?orientation:1,data.length,options.outMimeType);
+                ReaderBitmapDecoder.lockUltraLarge(()->{checkGeneration(request.generation);synchronized(cacheLock){if(previewRestoring.get(url)!=request||cache.containsKey(url)||previewCache.containsKey(url))throw new ReaderCancelledException();}});
+                try{bitmap=ReaderBitmapDecoder.decodeUltraLargePreview(memUltra,library.contentResolver(),sample,()->checkGeneration(request.generation));}
+                finally{ReaderBitmapDecoder.ULTRA_LARGE_DECODE_LOCK.unlock();}
+              }else{
+                bitmap=BitmapFactory.decodeByteArray(data,0,data.length,options);if(bitmap==null)throw new IOException("预览无法读取。");
+              }
+            }
           }
           if(orientation<1||orientation>8)orientation=1;bitmap=orient(bitmap,orientation);
           int bw=bitmap.getWidth(),bh=bitmap.getHeight();

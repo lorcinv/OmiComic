@@ -1,6 +1,12 @@
 import { decodeThumbnail, thumbnailConcurrency, type ThumbnailSizeOptions } from './thumbnailDecoder';
 import { onReaderIdle, readerBodyBusy } from './foregroundWork';
 import { readThumbnailDisk, writeThumbnailDisk } from './thumbnailDiskCache';
+import { imageAnimation } from '../shared/imageAnimation';
+
+const NORMAL_PREVIEW_MAX_PIXELS = 100_000_000;
+const ULTRA_LARGE_PREVIEW_MAX_BYTES = 256 * 1024 * 1024;
+const ULTRA_LARGE_PREVIEW_MAX_PIXELS = 400_000_000;
+const ULTRA_LARGE_PREVIEW_MAX_EDGE = 65536;
 
 // Bound the number of source buffers in flight, including archive reads.
 // Covers alone never open a second renderer during library startup.
@@ -75,7 +81,14 @@ export async function pagePreview(sourceKey: string, sourcePath: string, dimensi
       const data = await load(controller.signal);
       controller.signal.throwIfAborted();
       const size = dimensions(data);
-      if (data.length > 256*1024*1024 || !size || size.width*size.height > 100_000_000) throw Error('PREVIEW_TOO_LARGE');
+      if (
+        data.length > ULTRA_LARGE_PREVIEW_MAX_BYTES
+        || !size
+        || size.width <= 0 || size.height <= 0
+        || Math.max(size.width, size.height) > ULTRA_LARGE_PREVIEW_MAX_EDGE
+        || size.width * size.height > ULTRA_LARGE_PREVIEW_MAX_PIXELS
+        || (imageAnimation(data) !== false && size.width * size.height > NORMAL_PREVIEW_MAX_PIXELS)
+      ) throw Error('PREVIEW_TOO_LARGE');
       return data;
     } : undefined, 0, controller.signal).then(image => {
       controller.signal.throwIfAborted();

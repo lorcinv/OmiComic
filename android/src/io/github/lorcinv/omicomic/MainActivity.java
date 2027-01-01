@@ -172,7 +172,7 @@ public final class MainActivity extends Activity {
         if(!isApp(uri)) return response("text/plain",new ByteArrayInputStream(new byte[0]),403,"Blocked");
         try {
           if(uri.getPath().startsWith("/media/")) return library.media(uri.getLastPathSegment());
-          if(uri.getPath().startsWith("/documents/")) return library.documentRange(uri.getLastPathSegment(),Integer.parseInt(uri.getQueryParameter("begin")),Integer.parseInt(uri.getQueryParameter("end")));
+          if(uri.getPath().startsWith("/documents/")) return library.documentRange(uri.getLastPathSegment(),Long.parseLong(uri.getQueryParameter("begin")),Long.parseLong(uri.getQueryParameter("end")));
           String file=uri.getPath().substring(1);
           if(file.isEmpty())file="index.html";
           if(file.contains("..")||file.contains("\\")) throw new IOException("Invalid asset");

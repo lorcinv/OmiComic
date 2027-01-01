@@ -1,6 +1,6 @@
 import { open, type FileHandle } from "node:fs/promises";
 
-const MAX_PDF_BYTES = 4 * 1024 ** 3;
+const MAX_PDF_BYTES = 8 * 1024 ** 3;
 
 /** Only byte ranges cross IPC; pdf.js parses in its dedicated renderer worker. */
 export class PDFDocumentSource {
@@ -10,7 +10,7 @@ export class PDFDocumentSource {
     try {
       const stat = await file.stat();
       if (!stat.isFile() || stat.size < 5) throw new Error("PDF 文件为空或无效。");
-      if (stat.size > MAX_PDF_BYTES) throw new Error("PDF 文件超过 4 GB 安全上限。");
+      if (stat.size > MAX_PDF_BYTES) throw new Error("PDF 文件超过 8 GB 安全上限。");
       const signature = Buffer.alloc(5);
       await file.read(signature, 0, 5, 0);
       if (signature.toString() !== "%PDF-") throw new Error("文件不是有效的 PDF。");
@@ -18,7 +18,7 @@ export class PDFDocumentSource {
     } catch (error) { await file.close(); throw error; }
   }
   async range(begin: number, end: number): Promise<Uint8Array> {
-    if (!Number.isInteger(begin) || !Number.isInteger(end) || begin < 0 || end <= begin || end > this.size || end - begin > 1024 * 1024) throw new Error("PDF 读取范围无效。");
+    if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || end <= begin || end > this.size || end - begin > 1024 * 1024) throw new Error("PDF 读取范围无效。");
     const bytes = Buffer.alloc(end - begin);
     let offset = 0;
     while (offset < bytes.length) {

@@ -60,7 +60,7 @@ import { useAutoRead } from "../reader/useAutoRead";
 import { flushReaderAutoRead, saveReaderAutoRead } from "../reader/autoReadSettings";
 import { DEFAULT_ADJUSTMENTS, DEFAULT_DESKTOP_PREVIEW_WIDTH, DEFAULT_MOBILE_PREVIEW_WIDTH, normalizeAdjustments, normalizeAutoRead, normalizePanoramaPageStep, type AutoReadOptions, normalizePageSort, pageIdentity, resolvePageIndex, type PageSort } from "../../electron/shared/readerPreferences";
 import { useReaderDocument } from "../reader/useReaderDocument";
-import { advanceInertia, estimateReleaseVelocity, estimateTouchVelocity, touchReleaseSample, mouseDragGain, acceleratedMouseVelocity, touchDragGain, acceleratedTouchVelocity, touchInertiaTime, MAX_MOTION_SPEED, MIN_MOTION_SPEED, MOTION_SAMPLE_WINDOW_MS } from "../reader/motion";
+import { advanceInertia, advancePanoramaInertia, desktopPanoramaInertiaTime, estimateReleaseVelocity, estimateTouchVelocity, touchReleaseSample, mouseDragGain, acceleratedMouseVelocity, touchDragGain, acceleratedTouchVelocity, touchInertiaTime, MAX_MOTION_SPEED, MIN_MOTION_SPEED, MOTION_SAMPLE_WINDOW_MS } from "../reader/motion";
 import { afterDisplaySamplingMotion, holdDisplayInertia, holdDisplaySampling, noteDisplaySamplingMotion, warmDisplaySampling } from "../reader/displaySampling";
 import { warmImageProcessing } from "../reader/processingClient";
 import type {
@@ -127,7 +127,8 @@ function isLargeArchiveJpeg(page: 阅读页面项, size: { width?: number; heigh
 function canSampleJpeg(page: 阅读页面项, state: Pick<页面图片状态, 'url' | 'width' | 'height' | 'animated' | 'staticJpeg'>) {
   return state.staticJpeg && !state.animated && state.url.startsWith('omicomic-image://page/')
     && (page.type === 'archive-image' || page.type === 'folder-image')
-    && Boolean(state.width && state.height) && preferNativeImageDisplay(state.width, state.height);
+    && Boolean(state.width && state.height) && preferNativeImageDisplay(state.width, state.height)
+    && !preferDesktopViewportDisplay(state.width, state.height);
 }
 
 function canDirectSamplePanorama(page: 阅读页面项, state: Pick<页面图片状态, 'url' | 'width' | 'height' | 'animated'>) {
@@ -445,8 +446,14 @@ function ReaderPage({
   const [已呈现资源Key, 设置已呈现资源Key] = useState<string | null>(null);
   const 已呈现资源Key引用 = useRef<string | null>(null);
   已呈现资源Key引用.current = 已呈现资源Key;
+  const 入场紧邻预热资源Key = useRef<string | null>(null);
   const 漫画首屏优先 = resource?.sourceType !== 'epub' && resource?.sourceType !== 'mobi';
   const 后台预读已启用 = isActive && interactive && recordProgress && 已呈现资源Key === resource?.resourceKey;
+  if (!isActive || 后台预读已启用 || (入场紧邻预热资源Key.current && 入场紧邻预热资源Key.current !== resource?.resourceKey)) {
+    入场紧邻预热资源Key.current = null;
+  } else if (interactive && entryPending && !recordProgress && 原生图片核心 && resource) {
+    入场紧邻预热资源Key.current = resource.resourceKey;
+  }
   const 手机页面元素 = useRef(new Map<number,HTMLElement>());
   const [, 设置页组加载状态] = useState<页组加载状态>({
     status: "idle",
@@ -533,7 +540,11 @@ function ReaderPage({
   const 全景拖动中引用 = useRef(false);
   const 全景拖动采样保持 = useRef<(() => void) | null>(null);
   const 全景滚轮采样保持 = useRef<(() => void) | null>(null);
+  const 全景滚轮惯性保持 = useRef<(() => void) | null>(null);
   const 全景滚轮待处理增量 = useRef(0);
+  const 全景滚轮残余位移 = useRef(0);
+  const 全景滚轮上帧时间 = useRef(0);
+  const 全景滚轮上次事件时间 = useRef(0);
   const 全景滚轮动画帧 = useRef<number | null>(null);
   const [全景窗口中心索引, 设置全景窗口中心索引] = useState(初始阅读状态.索引);
   const [全景可见索引, 设置全景可见索引] = useState(初始阅读状态.索引);
@@ -979,11 +990,20 @@ function ReaderPage({
     return nativeEvictionOrder(模式2 ? [center] : 当前页组索引,direction||原生前进方向,
       模式2 ? 模式2预读窗口.current : 原生预读窗口.current);
   }
+  const 原生首翻紧邻预热 = isActive && interactive && !阅读视图初始化中
+    && 目标页组已准备 && 桌面画面已解码 && 桌面显示已准备
+    && !暂停手机预读 && 原生图片核心 && !模式2 && Boolean(resource)
+    && 预加载页数 > 0 && 内存缓存上限字节 > 0
+    && ((entryPending && !recordProgress) || 入场紧邻预热资源Key.current === resource?.resourceKey);
   function 计算原生预读(group:number[], direction:number) {
-    if (!后台预读已启用 || 暂停手机预读 || !原生图片核心 || 模式2 || !resource || !group.length) return [];
+    if (暂停手机预读 || !原生图片核心 || 模式2 || !resource || !group.length) return [];
     const adjacentGroup = (index:number) => index===group[0] ? [] : 计算页组索引(index,总页数,有效阅读器设置,页面是跨页横图);
+    const nextGroup = adjacentGroup(计算下一页组主索引(group[0],总页数,有效阅读器设置,页面是跨页横图));
+    if (!后台预读已启用) {
+      return 原生首翻紧邻预热 ? nextGroup.filter(index => !group.includes(index)) : [];
+    }
     const 原生相邻页组 = {
-      next: adjacentGroup(计算下一页组主索引(group[0],总页数,有效阅读器设置,页面是跨页横图)),
+      next: nextGroup,
       previous: adjacentGroup(计算上一页组主索引(group[0],总页数,有效阅读器设置,页面是跨页横图)),
     };
     return nativePreloadWindow(group,resource.total,direction,预加载页数,原生缓存预算,原生单页预算,原生相邻页组);
@@ -1448,9 +1468,13 @@ function ReaderPage({
     }
     // Let the saved-page frame paint before speculative reads/decodes compete
     // with it. This gate opens once per entry, not on every subsequent turn.
+    if (!isAndroid() && !手机布局) {
+      const frame = requestAnimationFrame(() => 设置已呈现资源Key(resource.resourceKey));
+      return () => cancelAnimationFrame(frame);
+    }
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => 设置已呈现资源Key(resource.resourceKey)); });
     return () => cancelAnimationFrame(frame);
-  }, [isActive, interactive, recordProgress, 阅读视图初始化中, 首屏图片已准备, resource?.resourceKey, 已呈现资源Key, 模式2, 原生全景核心]);
+  }, [isActive, interactive, recordProgress, 阅读视图初始化中, 首屏图片已准备, resource?.resourceKey, 已呈现资源Key, 模式2, 原生图片核心, 原生全景核心, 手机布局]);
   useEffect(() => {
     if (!isActive) 设置已呈现资源Key(null);
   }, [isActive, resource?.resourceKey]);
@@ -1534,9 +1558,9 @@ function ReaderPage({
         const needsIdleGate = canSampleJpeg(resource.pages[index], state) || canDirectSamplePanorama(resource.pages[index], state);
         if (!alreadyPrepared && !groupDimsReady) continue;
         if (step === 0) {
-          if (needsIdleGate && !alreadyPrepared && !预采样已激活) continue;
           // Keep finished neighbours, but let an uncached jump submit the new
           // spread before mounting more large images for speculative sampling.
+          if (needsIdleGate && !alreadyPrepared && !预采样已激活) continue;
           if (桌面目标页可并行采样 && !桌面显示已准备
             && !alreadyPrepared && !alreadyMounted
             && (isLargeArchiveJpeg(resource.pages[index], state) || canDirectSamplePanorama(resource.pages[index], state))) continue;
@@ -1809,11 +1833,20 @@ function ReaderPage({
     设置全景可见索引(index);
   }
 
+  function 桌面全景惯性减速中(): boolean {
+    return !手机布局 && (
+      全景惯性动画帧.current !== null
+      || Math.abs(全景滚轮残余位移.current) > 0.01
+    );
+  }
+
   function 全景持续运动中(): boolean {
     return 原生全景运动中.current || (!手机布局 && (
       全景拖动.current.active
       || 全景惯性动画帧.current !== null
+      || 全景滚轮动画帧.current !== null
       || 全景滚轮结束定时器.current !== null
+      || Math.abs(全景滚轮残余位移.current) > 0.01
     ));
   }
 
@@ -1839,7 +1872,9 @@ function ReaderPage({
     const 当前窗口 = 计算模式2窗口范围(当前窗口中心);
     const 防护页数 = isAndroid() && 原生全景核心
       ? Math.min(模式2窗口半径, Math.max(4, Math.ceil(模式2窗口半径 * 0.45)))
-      : Math.min(模式2窗口半径, Math.max(1, Math.ceil(模式2窗口半径 * 0.35)));
+      : 桌面全景惯性减速中()
+        ? Math.min(模式2窗口半径, Math.max(模式2可见半径 + 1, 2))
+        : Math.min(模式2窗口半径, Math.max(1, Math.ceil(模式2窗口半径 * 0.35)));
     const 接近前缘 = 当前窗口.起点 > 0 && 最近索引 <= 当前窗口.起点 + 防护页数;
     const 接近后缘 = 当前窗口.终点 < resource.total - 1 && 最近索引 >= 当前窗口.终点 - 防护页数;
     const 偏离中心 = isAndroid() && 原生全景核心 && (
@@ -1853,7 +1888,7 @@ function ReaderPage({
       设置全景窗口中心索引(最近索引);
       return true;
     }
-    if (!手机布局 && 全景惯性动画帧.current !== null) return false;
+    if (桌面全景惯性减速中()) return false;
     if (全景进度提交.current.index === 最近索引) return false;
     const 运动中 = 全景持续运动中();
     if (运动中 && !模式2进度界面可见引用.current) return false;
@@ -2570,6 +2605,10 @@ function ReaderPage({
       全景滚轮动画帧.current = null;
     }
     全景滚轮待处理增量.current = 0;
+    全景滚轮残余位移.current = 0;
+    全景滚轮上帧时间.current = 0;
+    全景滚轮惯性保持.current?.();
+    全景滚轮惯性保持.current = null;
     全景滚轮采样保持.current?.();
     全景滚轮采样保持.current = null;
   }
@@ -2637,7 +2676,13 @@ function ReaderPage({
     const 像素比例 = window.devicePixelRatio || 1;
     const 平移 = 偏移 * 全景横向符号 - 全景当前锚点引用.current;
     const 原点 = 垂直阅读 ? 全景屏幕原点.current.y : 全景屏幕原点.current.x;
-    const 对齐平移 = (手机布局 || 全景惯性动画帧.current !== null) ? 平移 : Math.round((原点 + 平移) * 像素比例) / 像素比例 - 原点;
+    const 对齐平移 = (
+      手机布局
+      || 全景惯性动画帧.current !== null
+      || 全景滚轮动画帧.current !== null
+      || 全景滚轮结束定时器.current !== null
+      || Math.abs(全景滚轮残余位移.current) > 0.01
+    ) ? 平移 : Math.round((原点 + 平移) * 像素比例) / 像素比例 - 原点;
     页面流.style.setProperty(
       "--reader-panorama-translate",
       `${对齐平移}px`,
@@ -2791,9 +2836,7 @@ function ReaderPage({
     取消全景惯性动画帧();
     暂停全景动画();
     const 初始速度 = 垂直阅读 ? velocityY : velocityX;
-    const 初始停止阈值 = !手机布局
-      ? Math.max(0.035, Math.min(0.09, 0.55 / ((window.devicePixelRatio || 1) * 16.667)))
-      : NeeView惯性最小速度;
+    const 初始停止阈值 = NeeView惯性最小速度;
     if (Math.abs(初始速度) < 初始停止阈值) {
       提交模式2自由位置();
       return;
@@ -2803,7 +2846,12 @@ function ReaderPage({
     }
 
     let 当前速度 = Math.max(-NeeView最大惯性速度, Math.min(NeeView最大惯性速度, 初始速度));
-    const 衰减时间 = 手机布局 && 全景拖动.current.pointerType === 'touch' ? touchInertiaTime(当前速度) : undefined;
+    const 衰减时间 = !手机布局
+      ? desktopPanoramaInertiaTime(当前速度)
+      : 全景拖动.current.pointerType === 'touch'
+        ? touchInertiaTime(当前速度)
+        : 240;
+    const 尾部下限时间 = !手机布局 ? 200 : 180;
     const 开始时间 = performance.now();
     let 上帧时间 = 0;
     let 名义帧间隔 = 0;
@@ -2814,7 +2862,11 @@ function ReaderPage({
       if (上帧时间 === 0) {
         上帧时间 = 当前时间;
         全景惯性上帧时间.current = 当前时间;
-        间隔 = 当前时间 > 开始时间 ? Math.min(16.667, Math.max(4, 当前时间 - 开始时间)) : 8.333;
+        if (当前时间 <= 开始时间 + 0.5) {
+          全景惯性动画帧.current = window.requestAnimationFrame(推进惯性);
+          return;
+        }
+        间隔 = Math.min(20, 当前时间 - 开始时间);
       } else {
         const 原始间隔 = Math.max(0, 当前时间 - 上帧时间);
         // A callback scheduled during a frame can share its timestamp. No elapsed
@@ -2825,34 +2877,31 @@ function ReaderPage({
         }
         上帧时间 = 当前时间;
         全景惯性上帧时间.current = 当前时间;
+        if (原始间隔 > 250) {
+          全景惯性动画帧.current = null;
+          全景惯性上帧时间.current = 0;
+          释放全景惯性保持();
+          同步全景位移样式(全景偏移引用.current);
+          提交模式2自由位置();
+          return;
+        }
         if (原始间隔 >= 3.5 && 原始间隔 <= 36) {
           if (!名义帧间隔) {
             名义帧间隔 = 原始间隔;
             间隔 = 原始间隔;
-          } else if (原始间隔 >= 名义帧间隔 * 0.65 && 原始间隔 <= 名义帧间隔 * 1.35) {
+          } else if (原始间隔 >= 名义帧间隔 * 0.82 && 原始间隔 <= 名义帧间隔 * 1.18) {
             名义帧间隔 = 名义帧间隔 * 0.85 + 原始间隔 * 0.15;
             间隔 = 名义帧间隔;
           } else {
-            间隔 = 原始间隔;
+            间隔 = Math.min(48, 原始间隔);
           }
         } else {
-          间隔 = 原始间隔;
-        }
-        if (!手机布局 && 原始间隔 <= 250 && (
-          原始间隔 < (名义帧间隔 || 16.667) * 0.65
-          || 原始间隔 > (名义帧间隔 || 16.667) * 1.35
-        )) {
-          间隔 = Math.min(Math.max(原始间隔, 2), Math.max(33.34, (名义帧间隔 || 16.667) * 2));
+          间隔 = Math.min(48, 原始间隔);
         }
       }
-      const 停止速度阈值 = !手机布局
-        ? Math.max(0.035, Math.min(0.09, 0.55 / ((window.devicePixelRatio || 1) * Math.max(6, Math.min(20, 名义帧间隔 || 16.667)))))
-        : NeeView惯性最小速度;
+      const 停止速度阈值 = NeeView惯性最小速度;
       const 速度绝对值 = Math.abs(当前速度);
-      if (
-        速度绝对值 < 停止速度阈值
-        || 间隔 > 250 // A suspended/backgrounded frame should settle, not jump.
-      ) {
+      if (速度绝对值 < 停止速度阈值) {
         全景惯性动画帧.current = null;
         全景惯性上帧时间.current = 0;
         释放全景惯性保持();
@@ -2861,7 +2910,7 @@ function ReaderPage({
         return;
       }
 
-      const 下一步 = advanceInertia(当前速度, 间隔, 衰减时间);
+      const 下一步 = advancePanoramaInertia(当前速度, 间隔, 衰减时间, 0.45, 尾部下限时间);
       const 移动距离 = 下一步.distance;
       const 原偏移 = 全景偏移引用.current;
       设置全景偏移值(原偏移 + 移动距离);
@@ -3483,8 +3532,13 @@ function ReaderPage({
     // Publish prepared pixels ahead of the screen, including while dragging.
     // The mounted window already bounds DOM work; staging URLs until they are
     // visible wastes both the decode lead and the staging memory allowance.
+    const 减速中 = 桌面全景惯性减速中();
     const 结果列表 = Array.from(模式2预热结果缓冲.current.entries())
-      .filter(([页面索引]) => !仅提交运动关键页面 || 模式2预读窗口.current.has(页面索引));
+      .filter(([页面索引]) => (
+        减速中
+          ? Math.abs(页面索引 - 全景实时可见索引.current) <= 模式2可见半径 + 1
+          : (!仅提交运动关键页面 || 模式2预读窗口.current.has(页面索引))
+      ));
     if (结果列表.length === 0) return;
     for (const [页面索引] of 结果列表) {
       模式2预热结果缓冲.current.delete(页面索引);
@@ -3499,6 +3553,17 @@ function ReaderPage({
   }
 
   function 安排刷新模式2预热结果(): void {
+    const 减速中 = 桌面全景惯性减速中();
+    if (减速中) {
+      let 有近页 = false;
+      for (const 页面索引 of 模式2预热结果缓冲.current.keys()) {
+        if (Math.abs(页面索引 - 全景实时可见索引.current) <= 模式2可见半径 + 1) {
+          有近页 = true;
+          break;
+        }
+      }
+      if (!有近页) return;
+    }
     const 代号 = 模式2预热代号.current, 会话 = 阅读器会话Id.current;
     schedulePanoramaBatch(模式2预热结果提交定时器, 全景持续运动中(), 全景实时可见索引.current,
       模式2预热结果缓冲.current.keys(), () => {
@@ -3629,7 +3694,7 @@ function ReaderPage({
           if (最新请求) {
             模式2待预热请求.current = 最新请求;
             const now = performance.now();
-            if (!原生全景运动中.current && (手机布局 || 全景惯性动画帧.current === null) && (!全景持续运动中() || now - 模式2上次动态清理时间.current >= 300)) {
+            if (!原生全景运动中.current && !桌面全景惯性减速中() && (!全景持续运动中() || now - 模式2上次动态清理时间.current >= 300)) {
               模式2上次动态清理时间.current = now;
               清理模式2动态缓存(最新请求.centerIndex, 最新请求.direction, 最新请求.intensity);
             }
@@ -3794,6 +3859,14 @@ function ReaderPage({
     if (状态.decodedImage?.complete && 状态.decodedImage.naturalWidth > 0) return true;
     if (手机页面元素.current.get(目标页)?.closest('.reader-effects:is(.has-display-raster,.has-processed-image,[data-viewport-ready="true"])')) return true;
     if (!isAndroid() && Boolean(resource.pages[目标页]) && (canSampleJpeg(resource.pages[目标页], 状态) || canDirectSamplePanorama(resource.pages[目标页], 状态))) {
+      const deadline = performance.now() + 240;
+      while (!已过期()) {
+        const eff = 阅读区域.current?.querySelector<HTMLElement>(`[data-reader-page-index="${目标页}"] .reader-effects`);
+        if (eff && !eff.classList.contains('is-display-pending')
+          && eff.matches('.has-display-raster,.has-processed-image,[data-viewport-ready="true"]')) break;
+        if (performance.now() >= deadline) break;
+        await 等待下一绘制();
+      }
       return 资源Key引用.current === 操作资源Key
         && 全景导航序号.current === 导航序号;
     }
@@ -4816,7 +4889,7 @@ function ReaderPage({
     else if (原始增量 > 0 && 当前页组包含尾页 && 下一本资源) 设置跨本提示("next");
     else 设置跨本提示(null);
 
-    const 新滚轮会话 = 全景滚轮结束定时器.current === null;
+    const 新滚轮会话 = 全景滚轮结束定时器.current === null && 全景滚轮动画帧.current === null && Math.abs(全景滚轮残余位移.current) <= 0.01;
     if (新滚轮会话) {
       const 当前视觉偏移 = 全景切换中.current ? 读取全景当前视觉偏移() : null;
       全景导航序号.current += 1;
@@ -4839,8 +4912,73 @@ function ReaderPage({
     const 像素增量 = 原始增量 * 模式倍率;
     const 单次上限 = Math.max(48, 轴长 * 0.28);
     const 修正增量 = Math.max(-单次上限, Math.min(单次上限, 像素增量));
-    全景滚轮待处理增量.current += 修正增量;
+    const 当前时间 = performance.now();
+    const 是步进滚轮 = 事件.deltaMode !== WheelEvent.DOM_DELTA_PIXEL
+      || (Math.abs(像素增量) >= 32 && (当前时间 - 全景滚轮上次事件时间.current > 24 || Math.abs(全景滚轮残余位移.current) > 0.01));
+    全景滚轮上次事件时间.current = 当前时间;
     noteDisplaySamplingMotion(220);
+
+    if (是步进滚轮) {
+      if (全景滚轮待处理增量.current !== 0) {
+        全景滚轮残余位移.current += 全景滚轮待处理增量.current;
+        全景滚轮待处理增量.current = 0;
+      }
+      if (全景滚轮残余位移.current !== 0 && Math.sign(修正增量) !== Math.sign(全景滚轮残余位移.current)) {
+        全景滚轮残余位移.current = 0;
+      }
+      const 残余上限 = 轴长 * 2.5;
+      全景滚轮残余位移.current = Math.max(-残余上限, Math.min(残余上限, 全景滚轮残余位移.current + 修正增量));
+      全景滚轮惯性保持.current ??= holdDisplayInertia();
+      if (全景滚轮动画帧.current === null) {
+        全景滚轮上帧时间.current = 0;
+        const 推进滚轮滑行 = (帧时间: number) => {
+          全景滚轮动画帧.current = null;
+          const 原始间隔 = 全景滚轮上帧时间.current > 0 ? Math.max(0, 帧时间 - 全景滚轮上帧时间.current) : 16.667;
+          if (全景滚轮上帧时间.current > 0 && 原始间隔 === 0) {
+            全景滚轮动画帧.current = window.requestAnimationFrame(推进滚轮滑行);
+            return;
+          }
+          全景滚轮上帧时间.current = 帧时间;
+          const 剩余 = 全景滚轮残余位移.current;
+          if (原始间隔 > 250 || Math.abs(剩余) < 0.35) {
+            if (原始间隔 <= 250 && Math.abs(剩余) >= 0.01) {
+              设置全景偏移值(全景偏移引用.current - 剩余);
+              尝试重心化模式2窗口();
+            }
+            释放全景滚轮保持();
+            清理全景滚轮结束定时器();
+            同步全景位移样式(全景偏移引用.current);
+            提交模式2自由位置();
+            return;
+          }
+          const 间隔 = Math.min(48, Math.max(4, 原始间隔));
+          const 步进 = 剩余 * (1 - Math.exp(-间隔 / 85));
+          const 下次剩余 = 剩余 - 步进;
+          全景滚轮残余位移.current = 下次剩余;
+          const 原偏移 = 全景偏移引用.current;
+          设置全景偏移值(原偏移 - 步进);
+          尝试重心化模式2窗口();
+          安排模式2运动预热(-步进 / 间隔, 0, -步进);
+          const 已到边界 = Math.abs(全景偏移引用.current - 原偏移) < 0.01;
+          if (已到边界 || Math.abs(下次剩余) < 0.35) {
+            if (!已到边界 && Math.abs(下次剩余) >= 0.01) {
+              设置全景偏移值(全景偏移引用.current - 下次剩余);
+              尝试重心化模式2窗口();
+            }
+            释放全景滚轮保持();
+            清理全景滚轮结束定时器();
+            同步全景位移样式(全景偏移引用.current);
+            提交模式2自由位置();
+            return;
+          }
+          全景滚轮动画帧.current = window.requestAnimationFrame(推进滚轮滑行);
+        };
+        全景滚轮动画帧.current = window.requestAnimationFrame(推进滚轮滑行);
+      }
+      return;
+    }
+
+    全景滚轮待处理增量.current += 修正增量;
     if (全景滚轮动画帧.current === null) {
       全景滚轮动画帧.current = window.requestAnimationFrame(() => {
         全景滚轮动画帧.current = null;
@@ -5419,7 +5557,7 @@ function ReaderPage({
     if (
       !isActive
       || 暂停手机预读
-      || !后台预读已启用
+      || !(后台预读已启用 || (原生图片核心 && 原生首翻紧邻预热))
       || !resource
       || 模式2
       || 阅读视图初始化中
@@ -5528,6 +5666,7 @@ function ReaderPage({
   }, [
     isActive,
     后台预读已启用,
+    原生首翻紧邻预热,
     resource,
     模式2,
     安全索引,
@@ -6642,6 +6781,7 @@ function ReaderPage({
                       className={`reader-page-frame ${模式2位置类名}`}
                       data-reader-page-index={页面.index}
                       data-reader-half={裁切半边}
+                      data-reader-viewport-target={!模式2 && 当前页组索引.includes(页面.index) && !显示页组索引.includes(页面.index) ? "true" : undefined}
                       data-native-work-key={原生图片核心||手机文档成组预读 ? 原生页面Key(页面) : undefined}
                       key={页面.index}
                       aria-hidden={!模式2 && !显示页组索引.includes(页面.index) ? true : undefined}
@@ -6662,7 +6802,7 @@ function ReaderPage({
                       <ReaderImageEffects
                         panoramaPixels={全景分层 && 模式2 && !手机布局 && !裁切半边 && !状态.animated && !状态.canvas
                           ? {url:状态.url,decoded:页面解码完成[页面.index]===状态.url} : undefined}
-                        viewportActive={isActive && (模式2 || 显示页组索引.includes(页面.index))}
+                        viewportActive={isActive && (模式2 || 显示页组索引.includes(页面.index) || 当前页组索引.includes(页面.index))}
                         parallelDecode={!手机布局}
                         serialSampling={状态.serialSampling}
                         allowOffscreenMotion={模式2 && !手机布局}
@@ -6696,7 +6836,7 @@ function ReaderPage({
                         }}
                         nativeZoom={自由缩放.scale>1.001} samplingPriority={模式2 ? undefined : 当前页组索引.includes(页面.index)}
                         layoutKey={[模式2, 阅读流向, 缩放模式, 可用区域.width, 可用区域.height].join(":")}
-                        alignmentKey={[模式2 ? 'panorama' : 显示页组索引.join('|'), 阅读流向, 可用区域.width, 可用区域.height, 自由缩放.scale].join(":")}
+                        alignmentKey={[模式2 ? 'panorama' : (当前页组索引.includes(页面.index) ? 当前页组Key : 显示页组索引.includes(页面.index) ? 显示页组索引.join('|') : (桌面预备页组.get(页面.index)?.join('|') ?? String(页面.index))), 阅读流向, 可用区域.width, 可用区域.height, 自由缩放.scale].join(":")}
                         settings={状态.native ? DEFAULT_ADJUSTMENTS : 画面调整} gammaId={伽马滤镜Id}
                         processable={!状态.animated && !状态.native && 页面.type !== 'epub-chapter' && !/\.gif$/i.test(页面.name) && Boolean(状态.url)}
                         sampleable={!状态.animated && !状态.canvas && !/\.gif$/i.test(页面.name)}

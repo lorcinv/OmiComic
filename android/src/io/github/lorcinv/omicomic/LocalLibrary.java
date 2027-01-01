@@ -179,6 +179,45 @@ final class LocalLibrary {
   private final Map<String,Media> media=new LinkedHashMap<>();
   private final NativeArchives nativeArchives,previewArchives;
   private static final long MAX_FILE=1024L*1024*1024,MAX_IMAGE=64L*1024*1024;
+  static final long MAX_NORMAL_PIXELS=ReaderBitmapDecoder.MAX_NORMAL_PIXELS;
+  static final long MAX_ULTRA_LARGE_PIXELS=ReaderBitmapDecoder.MAX_ULTRA_LARGE_PIXELS;
+  static final int MAX_ULTRA_LARGE_EDGE=ReaderBitmapDecoder.MAX_ULTRA_LARGE_EDGE;
+  static final long MAX_ULTRA_LARGE_IMAGE=ReaderBitmapDecoder.MAX_ULTRA_LARGE_IMAGE;
+  static final long ULTRA_LARGE_PROBE_BYTES=32L*1024*1024;
+  static final java.util.concurrent.locks.ReentrantLock ULTRA_LARGE_DECODE_LOCK=ReaderBitmapDecoder.ULTRA_LARGE_DECODE_LOCK;
+  static boolean isNormalPixelBounds(int w,int h){return ReaderBitmapDecoder.isNormalPixelBounds(w,h);}
+  static boolean isUltraLargePixelBounds(int w,int h){return ReaderBitmapDecoder.isUltraLargePixelBounds(w,h);}
+  static void lockUltraLarge(ReaderBitmapDecoder.Check check)throws IOException{ReaderBitmapDecoder.lockUltraLarge(check);}
+  static final class UltraLargeSource {
+    final Uri uri;final File file;final byte[] bytes;
+    final int width,height,orientation;final long byteSize;final String mime;
+    UltraLargeSource(Uri uri,File file,byte[] bytes,int width,int height,int orientation,long byteSize,String mime){
+      this.uri=uri;this.file=file;this.bytes=bytes;
+      this.width=width;this.height=height;this.orientation=orientation;
+      this.byteSize=byteSize;this.mime=mime;
+    }
+    InputStream openStream(ContentResolver resolver)throws IOException{
+      if(file!=null)return new FileInputStream(file);
+      if(bytes!=null)return new ByteArrayInputStream(bytes);
+      if(uri==null)throw new FileNotFoundException("图片来源不可用。");
+      InputStream stream=resolver.openInputStream(uri);
+      if(stream==null)throw new FileNotFoundException("图片读取失败。");
+      return stream;
+    }
+    BitmapRegionDecoder openRegionDecoder(ContentResolver resolver)throws IOException{
+      if(file!=null)return BitmapRegionDecoder.newInstance(file.getAbsolutePath(),false);
+      if(bytes!=null)return BitmapRegionDecoder.newInstance(bytes,0,bytes.length,false);
+      try(InputStream stream=openStream(resolver)){
+        return BitmapRegionDecoder.newInstance(stream,false);
+      }
+    }
+    android.graphics.ImageDecoder.Source createImageDecoderSource(ContentResolver resolver){
+      if(file!=null)return android.graphics.ImageDecoder.createSource(file);
+      if(bytes!=null)return android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes));
+      return android.graphics.ImageDecoder.createSource(resolver,uri);
+    }
+  }
+  ContentResolver contentResolver(){return resolver;}
   private static final int COVER_MIN_EDGE=480, COVER_MAX_EDGE=600, COVER_JPEG_QUALITY=82;
   private static final int PREVIEW_MAX_EDGE=480, PREVIEW_JPEG_QUALITY=82;
   private final java.util.concurrent.Semaphore filmstripPreviewPermits=new java.util.concurrent.Semaphore(3,true);
@@ -796,7 +835,7 @@ final class LocalLibrary {
     BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;
     BitmapFactory.decodeByteArray(header,0,length,size);
     int w=size.outWidth,h=size.outHeight;
-    if(w<=0||h<=0||(long)w*h>100000000L)return null;
+    if(!isUltraLargePixelBounds(w,h))return null;
     android.media.ExifInterface exif=new android.media.ExifInterface(new ByteArrayInputStream(header,0,length));
     int orientation=exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);
     if(orientation!=0&&orientation!=1)return null;
@@ -877,7 +916,7 @@ final class LocalLibrary {
         BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;
         BitmapFactory.decodeByteArray(header,0,length,size);
         int w=size.outWidth,h=size.outHeight;
-        if(w<=0||h<=0||(long)w*h>100000000L)return null;
+        if(!isUltraLargePixelBounds(w,h))return null;
         if(length>=4&&header[0]==(byte)255&&header[1]==(byte)216){
           int orientation=1;
           try{orientation=new android.media.ExifInterface(new ByteArrayInputStream(header,0,length)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);}catch(IOException ignored){}
@@ -924,6 +963,13 @@ final class LocalLibrary {
       List<String> key=archiveKey(m,entry);
       return archivePages.probe(key,()->{
         if(name.endsWith(".jpg")||name.endsWith(".jpeg")||name.endsWith(".png")||name.endsWith(".webp")){
+          long archiveEntrySize=-1;
+          try(SeekableSource source=source(entry,!m.preview)){
+            archiveEntrySize=(m.preview?previewArchives:nativeArchives).entrySize(source,m.identity,m.inner);
+          }catch(IOException ignored){}
+          if(archiveEntrySize>MAX_IMAGE){
+            try(ImageInput input=imageStream(m)){return ImageAnimation.inspect(input);}
+          }
           try{return archivePages.inspectImage(key,()->readArchiveEntry(m,entry));}
           catch(IOException tooLargeOrInvalid){
             // The bounded body reader accepts up to 64 MiB. A renamed
@@ -1137,6 +1183,224 @@ final class LocalLibrary {
   private WebResourceResponse mediaResponse(String key,Media m)throws Exception{
     return mediaResponse(key,m,null);
   }
+  private static int readStreamOrientation(InputStream input){
+    try{
+      byte[] prefix=new byte[96*1024];int length=0;
+      while(length<prefix.length){int count=input.read(prefix,length,prefix.length-length);if(count<=0)break;length+=count;}
+      if(length<4||prefix[0]!=(byte)255||prefix[1]!=(byte)216)return 1;
+      int orientation=new android.media.ExifInterface(new ByteArrayInputStream(prefix,0,length)).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);
+      return orientation>=1&&orientation<=8?orientation:1;
+    }catch(IOException ignored){return 1;}
+  }
+  private static Bitmap orientPreviewBitmap(Bitmap source,int orientation){
+    if(orientation==1)return source;
+    Matrix matrix=new Matrix();
+    switch(orientation){
+      case 2:matrix.setScale(-1,1);break;case 3:matrix.setRotate(180);break;case 4:matrix.setScale(1,-1);break;
+      case 5:matrix.setRotate(90);matrix.postScale(-1,1);break;case 6:matrix.setRotate(90);break;
+      case 7:matrix.setRotate(-90);matrix.postScale(-1,1);break;case 8:matrix.setRotate(-90);break;
+      default:return source;
+    }
+    Bitmap rotated=Bitmap.createBitmap(source,0,0,source.getWidth(),source.getHeight(),matrix,true);
+    if(rotated!=source)source.recycle();
+    return rotated;
+  }
+  private long mediaByteSize(Media m)throws Exception{
+    if(m==null||m.pdfDoc!=null||m.region!=null||m.encodedFile!=null)return -1;
+    Entry entry=resolve(m.path);
+    if(!identity(entry).equals(m.identity))throw new IOException("文件已改变，请刷新目录。");
+    if(m.archiveCover!=null){
+      try(SeekableSource source=source(entry,false)){return previewArchives.coverSize(source,m.identity,m.archiveCover);}
+      catch(IOException unavailable){if(m.preview)return -1;throw unavailable;}
+    }
+    if(m.inner!=null){
+      try(SeekableSource source=source(entry,!m.preview)){return (m.preview?previewArchives:nativeArchives).entrySize(source,m.identity,m.inner);}
+      catch(IOException unavailable){if(m.preview)return -1;throw unavailable;}
+    }
+    if(type(entry).equals("archive")||type(entry).equals("epub"))return -1;
+    if(entry.directory){
+      Entry first=null;for(Entry child:children(entry.uri,entry.path))if(image(child.name)&&!child.directory){first=child;break;}
+      return first==null?-1:first.size;
+    }
+    return entry.size;
+  }
+  UltraLargeSource openOversizedReaderImage(String url)throws Exception{
+    awaitReaderCleanup();
+    Uri uri=Uri.parse(url);if(!MainActivity.isApp(uri)||!uri.getPath().startsWith("/media/"))throw new SecurityException("Invalid image URL");
+    Media item;synchronized(media){item=media.get(uri.getLastPathSegment());}
+    if(item==null||item.preview||item.pdfDoc!=null||item.region!=null||item.encodedFile!=null)return null;
+    fileAccess.readLock().lock();
+    try{
+      if(closed)throw new IOException("文件服务已关闭。");
+      Entry entry=resolve(item.path);
+      if(!identity(entry).equals(item.identity))throw new IOException("文件已改变，请刷新目录。");
+      long size;
+      if(item.inner!=null){
+        try(SeekableSource source=source(entry,true)){size=nativeArchives.entrySize(source,item.identity,item.inner);}
+      }else{
+        if(entry.directory){
+          Entry first=null;for(Entry child:children(entry.uri,entry.path))if(image(child.name)&&!child.directory){first=child;break;}
+          if(first==null)throw new IOException("目录中没有图片。");entry=first;
+        }
+        size=entry.size;
+      }
+      if(size>=0&&size<=ULTRA_LARGE_PROBE_BYTES)return null;
+      if(size>MAX_ULTRA_LARGE_IMAGE)throw new IOException("当前图片超过 256 MiB 读取上限，请缩小后打开。");
+      if(item.inner!=null){
+        File staged;
+        try(SeekableSource source=source(entry,true)){staged=nativeArchives.stageImage(source,item.identity,item.inner,MAX_ULTRA_LARGE_IMAGE);}
+        try(ImageInput input=new ImageInput(new FileInputStream(staged),staged.length(),ImageInput.MAX_ANIMATION,null)){
+          if(ImageAnimation.inspect(input)!=null)return null;
+        }
+        BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+        try(InputStream input=new FileInputStream(staged)){BitmapFactory.decodeStream(input,null,bounds);}
+        int orientation=1;
+        try(InputStream input=new FileInputStream(staged)){orientation=readStreamOrientation(input);}
+        if(size>=0&&size<=MAX_IMAGE&&isNormalPixelBounds(bounds.outWidth,bounds.outHeight))return null;
+        if(!isUltraLargePixelBounds(bounds.outWidth,bounds.outHeight))throw new IOException("图片尺寸超出上限。");
+        return new UltraLargeSource(null,staged,null,bounds.outWidth,bounds.outHeight,orientation,staged.length(),bounds.outMimeType);
+      }
+      try(ImageInput input=imageStream(item)){
+        if(ImageAnimation.inspect(input)!=null)return null;
+      }
+      BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+      try(ImageInput input=imageStream(item)){BitmapFactory.decodeStream(input,null,bounds);}
+      int orientation=1;
+      try(ImageInput input=imageStream(item)){orientation=readStreamOrientation(input);}
+      if(size>=0&&size<=MAX_IMAGE&&isNormalPixelBounds(bounds.outWidth,bounds.outHeight))return null;
+      if(!isUltraLargePixelBounds(bounds.outWidth,bounds.outHeight))throw new IOException("图片尺寸超出上限。");
+      return new UltraLargeSource(entry.uri,null,null,bounds.outWidth,bounds.outHeight,orientation,entry.size,bounds.outMimeType);
+    }finally{fileAccess.readLock().unlock();}
+  }
+  BitmapRegionDecoder openUltraLargeRegionDecoder(String url)throws Exception{
+    awaitReaderCleanup();
+    Uri uri=Uri.parse(url);if(!MainActivity.isApp(uri)||!uri.getPath().startsWith("/media/"))throw new SecurityException("Invalid image URL");
+    Media item;synchronized(media){item=media.get(uri.getLastPathSegment());}
+    if(item==null||item.preview||item.pdfDoc!=null||item.region!=null)throw new FileNotFoundException();
+    fileAccess.readLock().lock();
+    try{
+      if(closed)throw new IOException("文件服务已关闭。");
+      Entry entry=resolve(item.path);
+      if(!identity(entry).equals(item.identity))throw new IOException("文件已改变，请刷新目录。");
+      if(item.inner!=null){
+        File staged;
+        try(SeekableSource source=source(entry,true)){staged=nativeArchives.stageImage(source,item.identity,item.inner,MAX_ULTRA_LARGE_IMAGE);}
+        return BitmapRegionDecoder.newInstance(staged.getAbsolutePath(),false);
+      }
+      if(entry.directory){
+        Entry first=null;for(Entry child:children(entry.uri,entry.path))if(image(child.name)&&!child.directory){first=child;break;}
+        if(first==null)throw new IOException("目录中没有图片。");entry=first;
+      }
+      try(InputStream stream=resolver.openInputStream(entry.uri)){
+        if(stream==null)throw new FileNotFoundException();
+        return BitmapRegionDecoder.newInstance(stream,false);
+      }
+    }finally{fileAccess.readLock().unlock();}
+  }
+  private UltraLargeSource resolveUltraLargeMediaSource(Media m,byte[] existingBytes)throws Exception{
+    if(existingBytes!=null){
+      BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+      BitmapFactory.decodeByteArray(existingBytes,0,existingBytes.length,bounds);
+      int orientation=readStreamOrientation(new ByteArrayInputStream(existingBytes));
+      if(!isUltraLargePixelBounds(bounds.outWidth,bounds.outHeight))throw new IOException("图片尺寸超出上限。");
+      return new UltraLargeSource(null,null,existingBytes,bounds.outWidth,bounds.outHeight,orientation,existingBytes.length,bounds.outMimeType);
+    }
+    Entry entry=resolve(m.path);
+    if(!identity(entry).equals(m.identity))throw new IOException("文件已改变，请刷新目录。");
+    if(m.archiveCover!=null){
+      File staged;
+      try(SeekableSource source=source(entry,false)){staged=previewArchives.stageCover(source,m.identity,m.archiveCover,MAX_ULTRA_LARGE_IMAGE);}
+      try(ImageInput input=new ImageInput(new FileInputStream(staged),staged.length(),ImageInput.MAX_ANIMATION,null)){
+        if(ImageAnimation.inspect(input)!=null)throw new IOException("图片尺寸超出上限。");
+      }
+      BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+      try(InputStream in=new FileInputStream(staged)){BitmapFactory.decodeStream(in,null,bounds);}
+      int orientation=1;try(InputStream in=new FileInputStream(staged)){orientation=readStreamOrientation(in);}
+      if(!isUltraLargePixelBounds(bounds.outWidth,bounds.outHeight))throw new IOException("图片尺寸超出上限。");
+      return new UltraLargeSource(null,staged,null,bounds.outWidth,bounds.outHeight,orientation,staged.length(),bounds.outMimeType);
+    }
+    if(m.inner!=null){
+      File staged;
+      try(SeekableSource source=source(entry,!m.preview)){staged=(m.preview?previewArchives:nativeArchives).stageImage(source,m.identity,m.inner,MAX_ULTRA_LARGE_IMAGE);}
+      try(ImageInput input=new ImageInput(new FileInputStream(staged),staged.length(),ImageInput.MAX_ANIMATION,null)){
+        if(ImageAnimation.inspect(input)!=null)throw new IOException("图片尺寸超出上限。");
+      }
+      BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+      try(InputStream in=new FileInputStream(staged)){BitmapFactory.decodeStream(in,null,bounds);}
+      int orientation=1;try(InputStream in=new FileInputStream(staged)){orientation=readStreamOrientation(in);}
+      if(!isUltraLargePixelBounds(bounds.outWidth,bounds.outHeight))throw new IOException("图片尺寸超出上限。");
+      return new UltraLargeSource(null,staged,null,bounds.outWidth,bounds.outHeight,orientation,staged.length(),bounds.outMimeType);
+    }
+    try(ImageInput input=imageStream(m)){
+      if(ImageAnimation.inspect(input)!=null)throw new IOException("图片尺寸超出上限。");
+    }
+    BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+    try(ImageInput input=imageStream(m)){BitmapFactory.decodeStream(input,null,bounds);}
+    int orientation=1;try(ImageInput input=imageStream(m)){orientation=readStreamOrientation(input);}
+    if(!isUltraLargePixelBounds(bounds.outWidth,bounds.outHeight))throw new IOException("图片尺寸超出上限。");
+    if(entry.directory){
+      Entry first=null;for(Entry child:children(entry.uri,entry.path))if(image(child.name)&&!child.directory){first=child;break;}
+      if(first==null)throw new IOException("目录中没有图片。");entry=first;
+    }
+    return new UltraLargeSource(entry.uri,null,null,bounds.outWidth,bounds.outHeight,orientation,entry.size,bounds.outMimeType);
+  }
+  private WebResourceResponse ultraLargeMediaResponse(String key,Media m,java.util.function.BooleanSupplier cancelled,byte[] existingBytes)throws Exception{
+    if(cancelled!=null&&cancelled.getAsBoolean())return cancelledPreviewResponse();
+    if(!m.preview){
+      if(existingBytes==null){
+        try(ImageInput check=imageStream(m)){if(ImageAnimation.inspect(check)!=null)throw new IOException("图片尺寸超出上限。");}
+      }
+      BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;
+      if(existingBytes!=null)BitmapFactory.decodeByteArray(existingBytes,0,existingBytes.length,size);
+      else try(ImageInput check=imageStream(m)){BitmapFactory.decodeStream(check,null,size);}
+      if(!isUltraLargePixelBounds(size.outWidth,size.outHeight))throw new IOException("图片尺寸超出上限。");
+      String safeMime=size.outMimeType!=null&&!size.outMimeType.isEmpty()?size.outMimeType:"application/octet-stream";
+      if(existingBytes!=null)return mediaResponse(safeMime,existingBytes);
+      ImageInput input=imageStream(m);
+      WebResourceResponse result=MainActivity.response(safeMime,input,200,"OK");
+      Map<String,String> headers=new HashMap<>(result.getResponseHeaders());
+      headers.put("Cache-Control","private, max-age=86400, immutable");
+      if(input.length>=0)headers.put("Content-Length",Long.toString(input.length));
+      result.setResponseHeaders(headers);return result;
+    }
+    if(!yieldColdPreview(m,cancelled))return cancelledPreviewResponse();
+    if(!m.cover){
+      byte[] shared=decodedReaderPreview(m);
+      if(shared!=null){thumbnails.put(key+":native",shared);return mediaResponse("image/jpeg",shared);}
+    }
+    UltraLargeSource source=resolveUltraLargeMediaSource(m,existingBytes);
+    int sample=1;
+    if(m.cover)sample=coverSampleSize(source.width,source.height);
+    else while(Math.max(source.width,source.height)/(sample*2)>=PREVIEW_MAX_EDGE)sample*=2;
+    final int decodeSample=sample;
+    final ReaderBitmapDecoder.Check check=()->{if(cancelled!=null&&cancelled.getAsBoolean())throw new ReaderCancelledException();};
+    Bitmap bitmap=null;
+    boolean locked=false;
+    fileAccess.readLock().unlock();
+    try{
+      lockUltraLarge(check);
+      locked=true;
+      if(source.file!=null&&!source.file.isFile()){
+        fileAccess.readLock().lock();
+        try{
+          if(closed)throw new IOException("文件服务已关闭。");
+          source=resolveUltraLargeMediaSource(m,existingBytes);
+        }finally{fileAccess.readLock().unlock();}
+      }
+      bitmap=ReaderBitmapDecoder.decodeUltraLargePreview(source,resolver,decodeSample,check);
+    }finally{
+      if(locked)ULTRA_LARGE_DECODE_LOCK.unlock();
+      fileAccess.readLock().lock();
+    }
+    try{
+      if(closed)throw new IOException("文件服务已关闭。");
+      if(cancelled!=null&&cancelled.getAsBoolean())return cancelledPreviewResponse();
+      bitmap=orientPreviewBitmap(bitmap,source.orientation);
+      byte[] jpeg=encodePreview(bitmap,m.cover);
+      thumbnails.put(previewCacheKey(key,m.cover),jpeg);
+      return mediaResponse("image/jpeg",jpeg);
+    }finally{if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();}
+  }
   private WebResourceResponse mediaResponse(String key,Media m,java.util.function.BooleanSupplier cancelled)throws Exception{
     fileAccess.readLock().lock();
     try {
@@ -1148,10 +1412,17 @@ final class LocalLibrary {
         if(m.preview&&!yieldColdPreview(m,cancelled))return cancelledPreviewResponse();
         return animationResponse(key,m,animation);
       }
+      long candidateSize=mediaByteSize(m);
+      if(candidateSize>MAX_ULTRA_LARGE_IMAGE)throw new IOException("当前图片超过 256 MiB 读取上限，请缩小后打开。");
+      if(candidateSize>MAX_IMAGE)return ultraLargeMediaResponse(key,m,cancelled,null);
       byte[] bytes=imageBytes(m);
       if(cancelled!=null&&cancelled.getAsBoolean())return cancelledPreviewResponse();
       BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,size);
-      if(size.outWidth<=0||size.outHeight<=0||(long)size.outWidth*size.outHeight>100_000_000L)throw new IOException("图片尺寸超出上限。");
+      if(size.outWidth<=0||size.outHeight<=0)throw new IOException("图片尺寸超出上限。");
+      if(!isNormalPixelBounds(size.outWidth,size.outHeight)){
+        if(!isUltraLargePixelBounds(size.outWidth,size.outHeight)||ImageAnimation.animated(bytes))throw new IOException("图片尺寸超出上限。");
+        return ultraLargeMediaResponse(key,m,cancelled,bytes);
+      }
       String mime=size.outMimeType;
       if(m.preview){
         // A foreground request may have started while the archive was read.
@@ -1526,7 +1797,7 @@ final class LocalLibrary {
   }
   private static byte[] mobiCoverImage(byte[] encoded)throws IOException{
     BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(encoded,0,encoded.length,bounds);
-    if(bounds.outWidth<=0||bounds.outHeight<=0||(long)bounds.outWidth*bounds.outHeight>100_000_000L)return null;
+    if(!isUltraLargePixelBounds(bounds.outWidth,bounds.outHeight))return null;
     BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=coverSampleSize(bounds.outWidth,bounds.outHeight);
     Bitmap bitmap=BitmapFactory.decodeByteArray(encoded,0,encoded.length,options);if(bitmap==null)return null;
     try{return encodeCoverBitmap(bitmap);}finally{bitmap.recycle();}
@@ -1673,7 +1944,7 @@ final class LocalLibrary {
       byte[] table=d.source.range(78,78+count*8),signatures=new byte[count*4];long previous=-1;
       for(int n=0;n<count;n++){int at=n*8;long offset=((long)(table[at]&255)<<24)|((long)(table[at+1]&255)<<16)|((long)(table[at+2]&255)<<8)|(table[at+3]&255);
         if(offset<78L+count*8||offset<=previous||offset>d.source.size()-4)throw new IOException(mobiFormat+" 记录范围无效。");
-        byte[] signature=d.source.range((int)offset,(int)offset+4);System.arraycopy(signature,0,signatures,n*4,4);previous=offset;
+        byte[] signature=d.source.range(offset,offset+4);System.arraycopy(signature,0,signatures,n*4,4);previous=offset;
       }
       opened.put("recordSignatures",Base64.encodeToString(signatures,Base64.NO_WRAP));
     }
@@ -1682,7 +1953,7 @@ final class LocalLibrary {
   }
   private JSONObject documentImageInfo(String url,String preview,byte[] bytes)throws Exception{
     BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,options);
-    if(options.outWidth<1||options.outHeight<1||(long)options.outWidth*options.outHeight>100000000L)throw new IOException("图片尺寸超出上限。");
+    if(!isUltraLargePixelBounds(options.outWidth,options.outHeight))throw new IOException("图片尺寸超出上限。");
     return new JSONObject().put("url",url).put("preview",preview).put("animated",ImageAnimation.animated(bytes)).put("width",options.outWidth).put("height",options.outHeight);
   }
   private JSONObject registerDocumentImage(JSONObject input)throws Exception{
@@ -1868,7 +2139,7 @@ final class LocalLibrary {
       case "changeLocalResource":return change(input);
       case "openDocument":return openDocument(input);
       case "closeDocument":closeDocument(input.getString("id"));return null;
-      case "readDocumentRange":{Doc d=documents.get(input.getString("id"));if(d==null)throw new IOException("文档已关闭。");return Base64.encodeToString(d.source.range(input.getInt("begin"),input.getInt("end")),Base64.NO_WRAP);}
+      case "readDocumentRange":{Doc d=documents.get(input.getString("id"));if(d==null)throw new IOException("文档已关闭。");return Base64.encodeToString(d.source.range(input.getLong("begin"),input.getLong("end")),Base64.NO_WRAP);}
       case "registerDocumentImage":return registerDocumentImage(input);
       case "renderDocumentImage":return documentImageRegion(input);
       case "renderDocumentPage":return nativePdfPage(input);
@@ -1878,7 +2149,7 @@ final class LocalLibrary {
       default:throw new IOException("未知本地操作："+method);
     }
   }
-  WebResourceResponse documentRange(String id,int begin,int end)throws Exception {
+  WebResourceResponse documentRange(String id,long begin,long end)throws Exception {
     Doc doc=documents.get(id);if(doc==null)throw new IOException("文档已关闭。");
     byte[] bytes;
     // The response owns its bytes, so a concurrent reader close cannot invalidate

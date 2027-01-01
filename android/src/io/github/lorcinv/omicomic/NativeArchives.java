@@ -53,7 +53,11 @@ final class NativeArchives implements Closeable {
     },"Omi-zip-cache"),new ThreadPoolExecutor.DiscardPolicy());
   private final boolean retainPages;
   private final File nestedDirectory;
+  private final File ultraLargeDirectory;
   private final Map<String,File> nestedFiles=new LinkedHashMap<>(8,.75f,true);
+  private final Map<String,File> stagedImages=new LinkedHashMap<>(4,.75f,true);
+  private static final int MAX_STAGED_IMAGES=2;
+  private static final long MAX_STAGED_IMAGE_BYTES=384L*1024*1024;
   private final java.util.concurrent.atomic.AtomicBoolean caching=new java.util.concurrent.atomic.AtomicBoolean(true);
   private final java.util.concurrent.atomic.AtomicLong cacheEpoch=new java.util.concurrent.atomic.AtomicLong();
   void setCaching(boolean enabled){if(caching.getAndSet(enabled)!=enabled)cacheEpoch.incrementAndGet();}
@@ -61,7 +65,13 @@ final class NativeArchives implements Closeable {
 
   NativeArchives(DiskCache cache,DiskCache pageDisk,boolean retainPages,File nestedDirectory){
     disk=cache;this.pageDisk=pageDisk;this.retainPages=retainPages;this.nestedDirectory=nestedDirectory;
+    this.ultraLargeDirectory=new File(nestedDirectory,"ultra-images");
     File[] stale=nestedDirectory.listFiles();if(stale!=null)for(File file:stale)if(file.isFile()&&file.getName().startsWith("nested-"))file.delete();
+    clearStagedImageFiles();
+  }
+  private void clearStagedImageFiles(){
+    File[] stale=ultraLargeDirectory.listFiles();
+    if(stale!=null)for(File file:stale)if(file.isFile()&&file.getName().startsWith("ultra-img-"))file.delete();
   }
   private Handle reader;
   private int nextOrdinal;
@@ -259,6 +269,111 @@ final class NativeArchives implements Closeable {
     Map<String,PageEntry> index=indexes.get(key);
     PageEntry entry=index==null?null:index.get(name);
     return entry==null?null:entry.modifiedAt;
+  }
+  synchronized long entrySize(SeekableSource source,String identity,String name)throws IOException {
+    if(!indexes.containsKey(identity))images(source,identity);
+    PageEntry metadata=indexes.get(identity).get(name);
+    if(metadata==null)return -1;
+    if(metadata.nestedArchive!=null){
+      try(SeekableSource nested=nestedSource(source,identity,metadata.nestedArchive)){
+        return entrySize(nested,childKey(identity,metadata.nestedArchive),metadata.childName);
+      }
+    }
+    return metadata.size;
+  }
+  synchronized long coverSize(SeekableSource source,String key,List<String> chain)throws IOException {
+    if(chain.isEmpty())return -1;
+    String image=chain.get(chain.size()-1);
+    return readCoverLevel(source,key,chain.subList(0,chain.size()-1),0,(level,id)->{
+      PageEntry entry=rawIndex(level,id).get(image);
+      return entry==null?-1L:entry.size;
+    });
+  }
+  private void copyArchiveEntryToFile(SeekableSource source,String name,ZipArchive zip,int ordinal,long limit,File destination)throws IOException {
+    try(OutputStream output=new BufferedOutputStream(new FileOutputStream(destination))){
+      if(zip!=null){
+        zip.copyImageTo(source,name,output,limit);
+      }else{
+        try(Handle handle=open(source)){
+          long entry=0;
+          for(int index=0;index<=ordinal;index++){
+            entry=Archive.readNextHeader(handle.archive);
+            if(entry==0)throw new FileNotFoundException("压缩包图片已不存在。");
+          }
+          checkEncryption(entry);
+          if(!name.equals(name(entry)))throw new IOException("压缩包内容已改变，请重新打开漫画。");
+          long size=ArchiveEntry.size(entry);
+          if(size<0||size>limit)throw new IOException("当前图片超过 "+(limit/(1024*1024))+" MiB 读取上限，请缩小后打开。");
+          ByteBuffer buffer=ByteBuffer.allocateDirect(65536);
+          byte[] bytes=new byte[65536];
+          long done=0;
+          while(true){
+            if(Thread.currentThread().isInterrupted())throw new ReaderCancelledException();
+            buffer.clear();
+            Archive.readData(handle.archive,buffer);
+            int n=buffer.position();
+            if(n==0)break;
+            if(n>size-done||n>limit-done)throw new IOException("压缩包图片数据超出声明大小。");
+            buffer.flip();buffer.get(bytes,0,n);output.write(bytes,0,n);done+=n;
+          }
+          if(done!=size)throw new EOFException("压缩包图片数据不完整。");
+        }
+      }
+    }catch(IOException|RuntimeException error){destination.delete();throw error;}
+  }
+  private void rememberStagedImage(String cacheKey,File file){
+    File old=stagedImages.put(cacheKey,file);
+    if(old!=null&&!old.equals(file))old.delete();
+    long total=0;for(File item:stagedImages.values())total+=item.length();
+    Iterator<Map.Entry<String,File>> it=stagedImages.entrySet().iterator();
+    while(stagedImages.size()>1&&(stagedImages.size()>MAX_STAGED_IMAGES||total>MAX_STAGED_IMAGE_BYTES)){
+      Map.Entry<String,File> oldest=it.next();
+      if(oldest.getKey().equals(cacheKey))continue;
+      long length=oldest.getValue().length();
+      if(oldest.getValue().delete())total-=length;
+      it.remove();
+    }
+  }
+  File stageImage(SeekableSource source,String identity,String name,long limit)throws IOException {
+    String cacheKey=identity+"\n"+name;
+    ZipArchive zip;PageEntry metadata;
+    synchronized(this){
+      File cached=stagedImages.get(cacheKey);
+      if(cached!=null&&cached.isFile())return cached;
+      if(!indexes.containsKey(identity))images(source,identity);
+      metadata=indexes.get(identity).get(name);
+      if(metadata==null)throw new IOException("压缩包图片已不存在或超出读取上限。");
+      zip=zipIndex(source,identity);
+    }
+    if(metadata.nestedArchive!=null){
+      try(SeekableSource nested=nestedSource(source,identity,metadata.nestedArchive)){
+        return stageImage(nested,childKey(identity,metadata.nestedArchive),metadata.childName,limit);
+      }
+    }
+    if(metadata.size<0||metadata.size>limit)throw new IOException("当前图片超过 "+(limit/(1024*1024))+" MiB 读取上限，请缩小后打开。");
+    if(!ultraLargeDirectory.isDirectory()&&!ultraLargeDirectory.mkdirs())throw new IOException("无法创建超大图片缓存。");
+    File file=File.createTempFile("ultra-img-",".bin",ultraLargeDirectory);
+    copyArchiveEntryToFile(source,name,zip,metadata.ordinal,limit,file);
+    synchronized(this){rememberStagedImage(cacheKey,file);}
+    return file;
+  }
+  synchronized File stageCover(SeekableSource source,String key,List<String> chain,long limit)throws IOException {
+    if(chain.isEmpty())throw new IOException("压缩包封面路径无效。");
+    String image=chain.get(chain.size()-1);
+    String cacheKey=key+"\n@cover:"+coverIdentity(chain);
+    File cached=stagedImages.get(cacheKey);
+    if(cached!=null&&cached.isFile())return cached;
+    return readCoverLevel(source,key,chain.subList(0,chain.size()-1),0,(level,id)->{
+      PageEntry entry=rawIndex(level,id).get(image);
+      if(entry==null)throw new FileNotFoundException("压缩包图片已不存在。");
+      if(entry.size<0||entry.size>limit)throw new IOException("当前图片超过 "+(limit/(1024*1024))+" MiB 读取上限，请缩小后打开。");
+      if(!ultraLargeDirectory.isDirectory()&&!ultraLargeDirectory.mkdirs())throw new IOException("无法创建超大图片缓存。");
+      ZipArchive zip=zipIndex(level,id);
+      File file=File.createTempFile("ultra-img-",".bin",ultraLargeDirectory);
+      copyArchiveEntryToFile(level,image,zip,entry.ordinal,limit,file);
+      rememberStagedImage(cacheKey,file);
+      return file;
+    });
   }
   byte[] read(SeekableSource source,String identity,String name)throws IOException {
     long epoch=cacheEpoch.get();
@@ -463,12 +578,14 @@ final class NativeArchives implements Closeable {
     zipIndexes.keySet().retainAll(indexes.keySet());
     Iterator<Map.Entry<String,byte[]>> it=pages.entrySet().iterator();
     while(it.hasNext()){Map.Entry<String,byte[]> entry=it.next();if(matches(entry.getKey(),path)){cachedBytes-=entry.getValue().length;it.remove();}}
+    Iterator<Map.Entry<String,File>> stagedIt=stagedImages.entrySet().iterator();
+    while(stagedIt.hasNext()){Map.Entry<String,File> entry=stagedIt.next();if(matches(entry.getKey(),path)){entry.getValue().delete();stagedIt.remove();}}
   }
   private boolean matches(String key,String path){return key.startsWith(path+"\n")||key.startsWith(path+"/");}
-  synchronized void release(){closeReader();pages.clear();cachedBytes=0;for(File file:nestedFiles.values())file.delete();nestedFiles.clear();}
+  synchronized void release(){closeReader();pages.clear();cachedBytes=0;for(File file:nestedFiles.values())file.delete();nestedFiles.clear();for(File file:stagedImages.values())file.delete();stagedImages.clear();clearStagedImageFiles();}
   private void closeReader() {
     if(reader!=null){try{reader.close();}catch(IOException ignored){}reader=null;}
     currentKey=null;nextOrdinal=0;
   }
-  @Override public synchronized void close(){cacheEpoch.incrementAndGet();zipWrites.shutdownNow();closeReader();indexes.clear();indexNameBytes.clear();zipIndexes.clear();pages.clear();cachedBytes=0;for(File file:nestedFiles.values())file.delete();nestedFiles.clear();}
+  @Override public synchronized void close(){cacheEpoch.incrementAndGet();zipWrites.shutdownNow();closeReader();indexes.clear();indexNameBytes.clear();zipIndexes.clear();pages.clear();cachedBytes=0;for(File file:nestedFiles.values())file.delete();nestedFiles.clear();for(File file:stagedImages.values())file.delete();stagedImages.clear();clearStagedImageFiles();}
 }

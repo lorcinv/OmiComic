@@ -11,7 +11,7 @@ const exportsObject = {};
 vm.runInNewContext(compiled.outputText, { exports: exportsObject });
 const { advanceInertia, estimateReleaseVelocity, trimPrefetchBuffer, mouseDragGain, acceleratedMouseVelocity, MAX_MOTION_SPEED, MIN_MOTION_SPEED } = exportsObject;
 const near = (actual, expected, tolerance = 1e-8) => assert.ok(Math.abs(actual - expected) < tolerance, `${actual} differs from ${expected}`);
-const { touchDragGain, acceleratedTouchVelocity, estimateTouchVelocity, touchInertiaTime } = exportsObject;
+const { touchDragGain, acceleratedTouchVelocity, estimateTouchVelocity, touchInertiaTime, desktopPanoramaInertiaTime, panoramaEffectiveDecayTime, advancePanoramaInertia } = exportsObject;
 
 test('fast touch release corrections of any size cannot start a reverse fling', () => {
   for (const vertical of [false,true]) for (const sign of [-1,1]) for (const correction of [8,14,24,40,80]) {
@@ -155,4 +155,54 @@ test('zero budget retains only essential nearby pages, including oversized image
   trimPrefetchBuffer(buffer, 100, 0, value => value);
   assert.equal(buffer.size, 5);
   assert.deepEqual([...buffer.keys()], [98, 99, 100, 101, 102]);
+});
+
+test('desktopPanoramaInertiaTime scales smoothly from 280 to 540 ms', () => {
+  near(desktopPanoramaInertiaTime(0), 280);
+  near(desktopPanoramaInertiaTime(0.4), 280);
+  assert.ok(desktopPanoramaInertiaTime(2) > 280 && desktopPanoramaInertiaTime(2) < 540);
+  assert.ok(desktopPanoramaInertiaTime(4) > desktopPanoramaInertiaTime(2));
+  near(desktopPanoramaInertiaTime(6), 540);
+  near(desktopPanoramaInertiaTime(-12), 540);
+});
+
+test('panoramaEffectiveDecayTime keeps braking deceleration strictly monotonic across the tail', () => {
+  const speeds = [6, 2, 0.8, 0.45, 0.449, 0.3, 0.2, 0.1, 0.04, 0.015];
+  for (const [baseTau, floorTau] of [[540, 200], [1340, 220]]) {
+    let prevDecel = Infinity;
+    for (const v of speeds) {
+      const tau = panoramaEffectiveDecayTime(v, baseTau, 0.45, floorTau);
+      assert.ok(tau >= floorTau && tau <= baseTau);
+      const decel = v / tau;
+      assert.ok(decel < prevDecel, `deceleration spiked at v=${v}, tau=${tau}, base=${baseTau}: ${decel} >= ${prevDecel}`);
+      prevDecel = decel;
+    }
+    near(panoramaEffectiveDecayTime(0.45, baseTau, 0.45, floorTau), baseTau);
+    near(panoramaEffectiveDecayTime(0, baseTau, 0.45, floorTau), floorTau);
+  }
+});
+
+test('advancePanoramaInertia stays frame-rate independent and monotonic across 30-240 Hz', () => {
+  const ref = (() => {
+    let v = -2.4, d = 0;
+    for (let i = 0; i < 1200; i++) {
+      const next = advancePanoramaInertia(v, 1, 500, 0.45, 200);
+      assert.ok(next.distance <= 0 && next.velocity <= 0);
+      d += next.distance; v = next.velocity;
+    }
+    return { v, d };
+  })();
+  for (const hz of [30, 60, 90, 120, 144, 240]) {
+    let v = -2.4, d = 0;
+    const stepMs = 1000 / hz;
+    const frames = Math.round(1.2 * hz);
+    for (let i = 0; i < frames; i++) {
+      const next = advancePanoramaInertia(v, stepMs, 500, 0.45, 200);
+      assert.ok(next.distance <= 0 && next.velocity <= 0);
+      assert.ok(Math.abs(next.velocity) < Math.abs(v));
+      d += next.distance; v = next.velocity;
+    }
+    assert.ok(Math.abs(d - ref.d) / Math.abs(ref.d) < 0.005, `${hz} Hz distance drift: ${d} vs ${ref.d}`);
+    assert.ok(Math.abs(v - ref.v) / Math.abs(ref.v) < 0.005, `${hz} Hz velocity drift: ${v} vs ${ref.v}`);
+  }
 });

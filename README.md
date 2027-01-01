@@ -19,21 +19,21 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows 和 Android 最新版为 **1.2.29**，M 系列 Mac 最新版为 **1.2.28**，Intel Mac 最新版为 **1.2.27**。
+Windows 和 Android 最新版为 **1.2.30**，M 系列 Mac 与 Intel Mac 最新版为 **1.2.29**。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Setup-1.2.29-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Portable-1.2.29-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.29 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-android.apk) |
-| macOS · Apple Silicon（M 系列，arm64） | [1.2.28 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip) |
+| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-Setup-1.2.30-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-Portable-1.2.30-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.30 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-1.2.30-android.apk) |
+| macOS · Apple Silicon（M 系列，arm64） | [1.2.29 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.29 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-x64.zip) |
 
 - **Windows**：安装版运行 EXE 按提示安装；免安装版完整解压后运行 `OmiComic.exe`。
 - **Android**：安装 APK，可直接覆盖升级。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.29 更新亮点**　Windows、Android 统一升级至 1.2.29：在「设置 → 默认阅读」新增「记住上次浏览位置」开关（默认关闭），开启后跨重启保留资源库、书架、收藏、书签、最近阅读（桌面端含临时存放）的翻阅位置与目录位置，关闭时自动清除已保存记录，侧边栏/设置/详情/标签及临时筛选状态不持久化；同时规整双端所有混合设置分类的排序，下拉、步进与滑块放上方，勾选项集中放下方。M 系列 Mac 保持 1.2.28，Intel Mac 保持 1.2.27。 [本次更新](docs/releases/v1.2.29.md) · [版本记录](docs/releases/README.md)
+> **1.2.30 更新亮点**　Windows、Android 统一升级至 1.2.30：修复进书首次翻页黑屏闪烁，PC 离屏完成 `needsViewport` 大图视口绘制并在首屏后立即放行紧邻页组预采样、全景大于 12 MP 增加短等待；Android 入场过渡期预热紧邻下一页组并清除首帧 65 ms 保护窗。同时加入超大静态图片隔离通道（400 MP / 单边 65536 px / 256 MiB，动图严格保持 ≤ 100 MP），将 PDF 安全上限提升至 8 GiB（PC 256 MiB 有界 LRU 稀疏缓冲，Android 64 位范围读取与 64 MiB 回退稀疏缓冲），并优化双端全景惯性减速平滑度与 Android 端入场汇拢、起手拖拽手感。M 系列 Mac 与 Intel Mac 保持 1.2.29。 [本次更新](docs/releases/v1.2.30.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

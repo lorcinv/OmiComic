@@ -323,3 +323,66 @@ it('keeps unknown keyed pages in nativePanorama strip instead of missingPages',a
   render(<UnknownStrip/>);nextFrame();
   expect(geometry().nativePanorama).toMatchObject({keyedBodies:true,strip:[{workKey:'p5',url:''}],missingPages:[]});
 });
+
+it('keeps stationary center page snapped and disables seam joining during panorama entry gather',async()=>{
+  vi.stubGlobal('devicePixelRatio',2);
+  vi.spyOn(window,'getComputedStyle').mockImplementation(node=>({
+    columnGap:'0px',rowGap:'0px',opacity:'1',visibility:'visible',
+    transform:(node as HTMLElement).style.transform||'none',
+    getPropertyValue:()=> '#efefed',
+  } as unknown as CSSStyleDeclaration));
+  const rects:Record<string,DOMRect>={
+    left:new DOMRect(9.35,0,100,200),
+    center:new DOMRect(110.25,0,100,200),
+    right:new DOMRect(211.15,0,100,200),
+  };
+  vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(){
+    if(this.classList.contains('reader-stage'))return new DOMRect(0,0,500,500);
+    const id=this.getAttribute('data-native-image');
+    return id&&rects[id]?rects[id]:new DOMRect(0,0,500,500);
+  });
+  function EntryGather(){
+    const stage=useRef<HTMLDivElement>(null);
+    useNativeReaderSurface(stage,20,true,true,false,undefined,{enabled:true,vertical:false,rtl:false,anchorKey:'gather',
+      bounds:()=>({enabled:true,minDelta:-500,maxDelta:0,syncAck:0})});
+    return <div className="reader-layout"><div ref={stage} className="reader-stage is-panorama" data-panorama-entry-phase="arriving">
+      <div className="reader-page-spread is-panorama-strip">
+        <figure className="reader-page-frame" style={{transform:'translate3d(-0.9px, 0, 0)'}}><span data-native-image="left"/></figure>
+        <figure className="reader-page-frame"><span data-native-image="center"/></figure>
+        <figure className="reader-page-frame" style={{transform:'translate3d(0.9px, 0, 0)'}}><span data-native-image="right"/></figure>
+      </div>
+    </div></div>;
+  }
+  const view=render(<EntryGather/>);
+  nextFrame();
+  const during=geometry();
+  expect(during.panoramaTransition).toBe(true);
+  expect(during.nativePanorama.enabled).toBe(false);
+  expect(during.nativePanorama.strip).toEqual([]);
+  expect(during.slots).toHaveLength(3);
+  expect(during.slots[0]).toMatchObject({url:'left',subpixel:true,rect:[9.35,0,109.35,200]});
+  expect(during.slots[0].joinPrevious).toBeUndefined();
+  expect(during.slots[1]).toMatchObject({url:'center',rect:[110.5,0,210.5,200]});
+  expect(during.slots[1].subpixel).toBeUndefined();
+  expect(during.slots[1].joinPrevious).toBeUndefined();
+  expect(during.slots[2]).toMatchObject({url:'right',subpixel:true,rect:[211.15,0,311.15,200]});
+  expect(during.slots[2].joinPrevious).toBeUndefined();
+
+  const stage=view.container.querySelector<HTMLElement>('.reader-stage')!;
+  const frames=view.container.querySelectorAll<HTMLElement>('.reader-page-frame');
+  await mutations(()=>{
+    stage.removeAttribute('data-panorama-entry-phase');
+    frames[0].style.transform='';
+    frames[2].style.transform='';
+    rects.left=new DOMRect(10.25,0,100,200);
+    rects.center=new DOMRect(110.25,0,100,200);
+    rects.right=new DOMRect(210.25,0,100,200);
+  });
+  nextFrame();
+  const settled=geometry();
+  expect(settled.panoramaTransition).toBeUndefined();
+  expect(settled.nativePanorama.enabled).toBe(true);
+  expect(settled.nativePanorama.strip).toHaveLength(3);
+  expect(settled.slots[1].joinPrevious).toBe(true);
+  expect(settled.slots[2].joinPrevious).toBe(true);
+});

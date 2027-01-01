@@ -117,6 +117,36 @@ export function advanceInertia(velocity: number, elapsedMs: number, decayTimeMs 
   return { distance: velocity * decayTimeMs * (1 - decay), velocity: velocity * decay };
 }
 
+/** Smooth desktop panorama base decay time scaled continuously with release speed. */
+export function desktopPanoramaInertiaTime(speed: number): number {
+  const progress = Math.max(0, Math.min(1, (Math.abs(speed) - 0.4) / 5.6));
+  return 280 + 260 * progress * progress * (3 - 2 * progress);
+}
+
+/** C¹ concave quadratic tail taper: braking magnitude |v|/tau stays strictly monotonic. */
+export function panoramaEffectiveDecayTime(speed: number, baseTau: number, tailSpeed = 0.45, floorTau = 200): number {
+  if (!Number.isFinite(baseTau) || baseTau <= 0) return DECAY_TIME_MS;
+  if (Math.abs(speed) >= tailSpeed || baseTau <= floorTau || tailSpeed <= 0) return baseTau;
+  const u = Math.max(0, Math.min(1, Math.abs(speed) / tailSpeed));
+  const blend = 2 * u - u * u;
+  return floorTau + (baseTau - floorTau) * blend;
+}
+
+/** Sub-stepped panorama inertia integration for frame-rate independent tail decay. */
+export function advancePanoramaInertia(velocity: number, elapsedMs: number, baseTau: number, tailSpeed = 0.45, floorTau = 200): { distance: number; velocity: number } {
+  if (!Number.isFinite(velocity) || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return { distance: 0, velocity };
+  const steps = Math.abs(velocity) < tailSpeed && elapsedMs > 8 ? Math.min(16, Math.ceil(elapsedMs / 8)) : 1;
+  const stepMs = elapsedMs / steps;
+  let current = velocity;
+  let distance = 0;
+  for (let i = 0; i < steps; i++) {
+    const step = advanceInertia(current, stepMs, panoramaEffectiveDecayTime(current, baseTau, tailSpeed, floorTau));
+    distance += step.distance;
+    current = step.velocity;
+  }
+  return { distance, velocity: current };
+}
+
 /** Keep speculation bounded separately from the indispensable visible working set. */
 export function trimPrefetchBuffer<T>(buffer: Map<number, T>, center: number, maxBytes: number, sizeOf: (entry: T) => number, radius = 40): void {
   let bytes = 0;

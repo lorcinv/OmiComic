@@ -50,7 +50,7 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
     const stage = element?.closest<HTMLElement>('.reader-stage');
     if (!enabled || !element || !surface || !stage) { setPreparedKey(''); return; }
     const page = element.closest('[data-reader-page-index]');
-    const hidden = () => page?.getAttribute('aria-hidden') === 'true';
+    const hidden = () => page?.getAttribute('aria-hidden') === 'true' && page?.getAttribute('data-reader-viewport-target') !== 'true';
     lastRefresh.current = { denoise, sharpen, alignmentKey };
     const reportBytes = notify.current;
     let frame = 0, bytes = 0, disposed = false, intersecting = true, revision = 0, regionKey = '', mapping = '';
@@ -288,7 +288,7 @@ export default function useReaderViewportRaster(host: RefObject<HTMLDivElement>,
       lastTransform = nextTransform; schedule();
     });
     if (spread) changes.observe(spread, { attributes: true, attributeFilter: ['style'] });
-    if (page) changes.observe(page, { attributes: true, attributeFilter: ['style', 'aria-hidden'] });
+    if (page) changes.observe(page, { attributes: true, attributeFilter: ['style', 'aria-hidden', 'data-reader-viewport-target'] });
     const resize = new ResizeObserver(invalidateOrigin);
     resize.observe(element); resize.observe(stage);
     const visible = new IntersectionObserver(entries => {

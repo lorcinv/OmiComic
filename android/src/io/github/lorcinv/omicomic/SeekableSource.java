@@ -48,9 +48,9 @@ final class SeekableSource implements Closeable {
       }
     };
   }
-  byte[] range(int start,int end)throws IOException {
-    if(start<0||end<start||end>size()||end-start>1024*1024)throw new IOException("文档读取范围无效。");
-    byte[] bytes=new byte[end-start];int done=0;
+  byte[] range(long start,long end)throws IOException {
+    if(start<0||end<start||end>size()||end-start>1024L*1024)throw new IOException("文档读取范围无效。");
+    byte[] bytes=new byte[(int)(end-start)];int done=0;
     try {while(done<bytes.length){int n=Os.pread(descriptor.getFileDescriptor(),bytes,done,bytes.length-done,this.start+start+done);if(n<=0)throw new EOFException();done+=n;}}
     catch(android.system.ErrnoException error){throw new IOException(error);}
     return bytes;

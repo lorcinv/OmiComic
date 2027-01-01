@@ -19,21 +19,21 @@ OmiComic is a local comic reader for Windows, macOS and Android built for fast s
 
 ## Download
 
-The latest version is **1.2.29** for Windows and Android, **1.2.28** for Apple Silicon Mac, and **1.2.27** for Intel Mac.
+The latest version is **1.2.30** for Windows and Android, and **1.2.29** for Apple Silicon and Intel Mac.
 
 | Platform | Package |
 | --- | --- |
-| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Setup-1.2.29-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-Portable-1.2.29-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.29 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-android.apk) |
-| macOS · Apple Silicon (M-series, arm64) | [1.2.28 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.28/OmiComic-1.2.28-mac-arm64.zip) |
-| macOS · Intel (x64) | [1.2.27 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.27/OmiComic-1.2.27-mac-x64.zip) |
+| Windows x64 | [Installer · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-Setup-1.2.30-x64.exe) · [Portable · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-Portable-1.2.30-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.30 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-1.2.30-android.apk) |
+| macOS · Apple Silicon (M-series, arm64) | [1.2.29 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-arm64.zip) |
+| macOS · Intel (x64) | [1.2.29 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-x64.zip) |
 
 - **Windows**: run the EXE to install, or extract the entire portable ZIP and run `OmiComic.exe`.
 - **Android**: install the APK to install or update in place.
 - **macOS**: choose Apple Silicon for M-series chips or Intel for Intel processors ([choose your version](docs/APPLE.md#mac-download)); packages are unsigned and not notarized—see [installation and first launch](docs/APPLE.md#mac-install).
 
 > [!TIP]
-> **What’s new in 1.2.29**　Unified 1.2.29 release for Windows and Android: adds an opt-in “Remember last browse position” toggle under Settings → Default reading (off by default) that keeps scroll and folder positions across restarts for Library, Bookshelf, Favorites, Bookmarks, and Recent (plus Temporary on desktop) and clears saved records when turned off, while keeping side panels, settings, details, tag drawers, and temporary search/filter states session-only. Also reorders all mixed settings sections on both platforms to group selects, steppers, and sliders above checkboxes. Apple Silicon Mac stays on 1.2.28; Intel Mac stays on 1.2.27. [Release notes](docs/releases/v1.2.29.md) · [Version history](docs/releases/README.en.md)
+> **What’s new in 1.2.30**　Unified 1.2.30 release for Windows and Android: eliminates the first-turn black flash after opening large comics (PC finishes offscreen `needsViewport` drawing before swapping, skips placeholder sampling for >32 MP JPEGs, starts immediate-next-spread warmup sooner, and adds a 240 ms readiness wait for >12 MP panorama turns; Android warms the immediate next spread during the entry slide and clears the first-frame 65 ms grace window). Also adds an isolated ultra-large static image path (400 MP / 65536 px / 256 MiB, animations capped at 100 MP), raises the PDF limit to 8 GiB with bounded LRU sparse chunk buffers (256 MiB desktop, 64 MiB Android fallback) plus 64-bit `long` Android range reads, and smooths panorama tail deceleration on both platforms (with notched-wheel gliding on PC and steadier entry gather / drag-start response on Android). Apple Silicon and Intel Mac stay on 1.2.29. [Release notes](docs/releases/v1.2.30.md) · [Version history](docs/releases/README.en.md)
 
 ## Video demo
 

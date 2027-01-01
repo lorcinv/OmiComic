@@ -134,6 +134,22 @@ final class ZipArchive {
     if(e.size>limit)throw new IOException("内层压缩包超过 "+(limit/(1024*1024))+" MiB，请先解压后打开。");
     return e;
   }
+  /** Stream a single image entry to a private cache file without allocating it on the Java heap. */
+  void copyImageTo(SeekableSource source,String name,OutputStream output,long limit)throws IOException{
+    Entry e=entries.get(name);if(e==null)throw new FileNotFoundException("压缩包图片已不存在。");
+    if(e.size<0||e.size>limit)throw new IOException("当前图片超过 "+(limit/(1024*1024))+" MiB 读取上限，请缩小后打开。");
+    long start=dataStart(source,e);
+    Inflater inflater=e.method==8?new Inflater(true):null;
+    try(InputStream raw=source.stream(start,e.packed);InputStream input=inflater==null?raw:new InflaterInputStream(raw,inflater,65536)){
+      CRC32 crc=new CRC32();byte[] buffer=new byte[65536];long done=0;int n;
+      while((n=input.read(buffer))!=-1){
+        if(Thread.currentThread().isInterrupted())throw new ReaderCancelledException();
+        if(n>limit-done||n>e.size-done)throw new IOException("ZIP 图片展开长度不符。");
+        output.write(buffer,0,n);crc.update(buffer,0,n);done+=n;
+      }
+      if(done!=e.size||crc.getValue()!=e.crc)throw new IOException("ZIP 图片数据不完整或校验失败。");
+    }finally{if(inflater!=null)inflater.end();}
+  }
   /** Stream nested containers to private cache without allocating a whole ZIP in RAM. */
   void copyTo(SeekableSource source,String name,OutputStream output,long limit)throws IOException{
     Entry e=checkCopySize(name,limit);

@@ -3143,5 +3143,9 @@ export const messages: Record<string, readonly [string, string]> = {
   "详情页开始 / 继续阅读": ["Start/continue reading on detail page", "詳細ページから読み始める"],
   "详情页打开所在目录": ["Open folder from detail page", "詳細ページから保存先を開く"],
   "详情页加入书架": ["Add to shelf from detail page", "詳細ページから本棚へ追加"],
-  "记住上次浏览位置": ["Remember last browse position", "前回の閲覧位置を記憶"]
+  "记住上次浏览位置": ["Remember last browse position", "前回の閲覧位置を記憶"],
+  "图片像素过高，当前设备内存不足以解码。": ["This image's resolution is too high to decode with the available memory on this device.", "画像の解像度が高すぎるため、現在の端末メモリではデコードできません。"],
+  "当前图片过大，暂时无法安全预览。": ["This image is too large to preview safely right now.", "この画像は大きすぎるため、現在安全にプレビューできません。"],
+  "当前设备内存紧张，已跳过后台预读。": ["Memory is low; background preloading was skipped.", "メモリ不足のため、バックグラウンドの先読みをスキップしました。"],
+  "PDF 文件超过 8 GB 安全上限。": ["PDF file exceeds the 8 GB safety limit.", "PDF ファイルが 8 GB の安全上限を超えています。"]
 };
