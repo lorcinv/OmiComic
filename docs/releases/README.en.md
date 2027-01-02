@@ -2,13 +2,14 @@
 
 # Release history
 
-The latest version is **1.2.30** for Windows and Android, and **1.2.29** for Apple Silicon and Intel Mac. [Release notes](v1.2.30.md)
+The latest version is **1.2.31** for Windows and Android, and **1.2.30** for Apple Silicon and Intel Mac. [Release notes](v1.2.31.md)
 
-[Get Windows / Android](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.30) · [Get Apple Silicon / Intel Mac](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.29)
+[Get Windows / Android](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.31) · [Get Apple Silicon / Intel Mac](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.30)
 
 | Version | Platform | Release |
 | --- | --- | --- |
-| v1.2.30 | Windows x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.30) |
+| v1.2.31 | Windows x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.31) |
+| v1.2.30 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.30) |
 | v1.2.29 | Windows x64 / macOS arm64, x64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.29) |
 | v1.2.28 | Windows x64 / macOS arm64 / Android | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.28) |
 | v1.2.27 | Windows x64 / macOS arm64, x64 | [Release](https://github.com/lorcinv/OmiComic/releases/tag/v1.2.27) |

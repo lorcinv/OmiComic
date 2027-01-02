@@ -19,21 +19,21 @@ OmiComic 是一款面向 Windows、macOS、Android 的纯本地漫画阅读器�
 
 ## 下载
 
-Windows 和 Android 最新版为 **1.2.30**，M 系列 Mac 与 Intel Mac 最新版为 **1.2.29**。
+Windows 和 Android 最新版为 **1.2.31**，M 系列 Mac 与 Intel Mac 最新版为 **1.2.30**。
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-Setup-1.2.30-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-Portable-1.2.30-x64.zip) |
-| Android 8.0+ | [OmiComic 1.2.30 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-1.2.30-android.apk) |
-| macOS · Apple Silicon（M 系列，arm64） | [1.2.29 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-arm64.zip) |
-| macOS · Intel（x64） | [1.2.29 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.29/OmiComic-1.2.29-mac-x64.zip) |
+| Windows x64 | [安装版 · EXE](https://github.com/lorcinv/OmiComic/releases/download/v1.2.31/OmiComic-Setup-1.2.31-x64.exe) · [免安装版 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.31/OmiComic-Portable-1.2.31-x64.zip) |
+| Android 8.0+ | [OmiComic 1.2.31 · APK](https://github.com/lorcinv/OmiComic/releases/download/v1.2.31/OmiComic-1.2.31-android.apk) |
+| macOS · Apple Silicon（M 系列，arm64） | [1.2.30 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-1.2.30-mac-arm64.zip) |
+| macOS · Intel（x64） | [1.2.30 · ZIP](https://github.com/lorcinv/OmiComic/releases/download/v1.2.30/OmiComic-1.2.30-mac-x64.zip) |
 
 - **Windows**：安装版运行 EXE 按提示安装；免安装版完整解压后运行 `OmiComic.exe`。
 - **Android**：安装 APK，可直接覆盖升级。
 - **macOS**：M 系列选 Apple Silicon，Intel 芯片选 Intel（[如何选择版本](docs/APPLE.md#mac-download)）；安装包未签名和公证，首次打开见 [安装说明](docs/APPLE.md#mac-install)。
 
 > [!TIP]
-> **1.2.30 更新亮点**　Windows、Android 统一升级至 1.2.30：修复进书首次翻页黑屏闪烁，PC 离屏完成 `needsViewport` 大图视口绘制并在首屏后立即放行紧邻页组预采样、全景大于 12 MP 增加短等待；Android 入场过渡期预热紧邻下一页组并清除首帧 65 ms 保护窗。同时加入超大静态图片隔离通道（400 MP / 单边 65536 px / 256 MiB，动图严格保持 ≤ 100 MP），将 PDF 安全上限提升至 8 GiB（PC 256 MiB 有界 LRU 稀疏缓冲，Android 64 位范围读取与 64 MiB 回退稀疏缓冲），并优化双端全景惯性减速平滑度与 Android 端入场汇拢、起手拖拽手感。M 系列 Mac 与 Intel Mac 保持 1.2.29。 [本次更新](docs/releases/v1.2.30.md) · [版本记录](docs/releases/README.md)
+> **1.2.31 更新亮点**　Windows、Android 统一升级至 1.2.31：书签新增独立排序（手动顺序、作品与页码、名称降序、修改时间升/降序），收藏同步新增独立排序（手动顺序、名称/修改时间/类型/已读进度升/降序），切换视图不改资源库排序且保留手动顺序与原滚动位置，拖动或置顶/置底成功后自动切回手动顺序；同时修复桌面端滚动列表（含目录卡片、卡片内按钮和书架页）后顶栏右侧空白区无法拖动窗口的问题。M 系列 Mac 与 Intel Mac 保持 1.2.30。 [本次更新](docs/releases/v1.2.31.md) · [版本记录](docs/releases/README.md)
 
 ## 视频演示
 

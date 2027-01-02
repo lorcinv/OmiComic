@@ -6,10 +6,25 @@ const run=promisify(execFile);
 
 test('detail top strip is a native caption while title and window buttons remain client controls', {timeout:60000},async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'omicomic-window-drag-')),profile=path.join(root,'profile'),library=path.join(root,'Library'),book=path.join(library,'Book');
+  const collection=path.join(library,'Selected folder');
   let app;
   t.after(async()=>{if(app)await app.close();assert.equal(path.dirname(root),path.resolve(os.tmpdir()));assert.ok(path.basename(root).startsWith('omicomic-window-drag-'));await fs.rm(root,{recursive:true,force:true});});
   await fs.mkdir(profile);await fs.mkdir(book,{recursive:true});await fs.copyFile('tests/fixtures/images/pixel.png',path.join(book,'01.png'));
-  await fs.writeFile(path.join(profile,'omicomic-data.json'),JSON.stringify({version:1,library:{roots:[{path:library,name:'Library',addedAt:1,lastOpenedAt:1}],lastActiveRootPath:library,lastCurrentPath:library}}));
+  for(let index=1;index<=24;index++){
+    const sampleBook=path.join(collection,'Sample '+String(index).padStart(2,'0'));
+    await fs.mkdir(sampleBook,{recursive:true});
+    await fs.copyFile('tests/fixtures/images/pixel.png',path.join(sampleBook,'01.png'));
+  }
+  const virtualFolders=Array.from({length:16},(_,index)=>({
+    id:'vf-'+index,bookshelfId:'shelf-1',name:'Shelf '+String(index+1).padStart(2,'0'),note:'',tags:[],
+    items:[],createdAt:1000+index,updatedAt:1000+index,sortIndex:index,
+  }));
+  await fs.writeFile(path.join(profile,'omicomic-data.json'),JSON.stringify({
+    version:1,
+    library:{roots:[{path:library,name:'Library',addedAt:1,lastOpenedAt:1}],lastActiveRootPath:library,lastCurrentPath:library},
+    bookshelves:[{id:'shelf-1',name:'分级',createdAt:1,updatedAt:1,sortIndex:0}],
+    virtualFolders,
+  }));
   const env={...process.env,OMICOMIC_TEST_PROFILE:profile,OMICOMIC_TEST_HEADLESS:'1'};delete env.ELECTRON_RUN_AS_NODE;delete env.VITE_DEV_SERVER_URL;
   const executable=path.resolve(process.env.OMICOMIC_PACKAGED_EXE||'release/win-unpacked/OmiComic.exe');
   app=await _electron.launch({executablePath:executable,args:[],env});
@@ -24,6 +39,23 @@ test('detail top strip is a native caption while title and window buttons remain
     await fs.writeFile(file,JSON.stringify({handle,points:points.map(p=>({...p,x:Math.round(p.x*dpr),y:Math.round(p.y*dpr)}))}));
     const result=await run('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',path.resolve('tests/helpers/windowHitTest.ps1'),'-InputPath',file],{windowsHide:true,timeout:10000});
     return JSON.parse(result.stdout.trim());
+  }
+  async function rightToolbarSweep(){
+    const geo=await page.evaluate(()=>{
+      const refresh=document.querySelector('.library-refresh-button').getBoundingClientRect();
+      const winCtrl=document.querySelector('.window-controls').getBoundingClientRect();
+      return {refreshRight:refresh.right,refreshCenterX:refresh.x+refresh.width/2,winCtrlLeft:winCtrl.left};
+    });
+    const points=[{name:'refresh',x:Math.round(geo.refreshCenterX),y:22}];
+    for(let x=Math.ceil(geo.refreshRight+12);x<Math.floor(geo.winCtrlLeft-8);x+=25){
+      points.push({name:'blank-'+x,x,y:22});
+    }
+    assert.ok(points.length>2,'Expected multiple blank toolbar points to sample');
+    const results=await hits(points);
+    assert.equal(results[0].result,1,`Refresh button must remain HTCLIENT: ${JSON.stringify(results[0])}`);
+    const bad=results.slice(1).filter(entry=>entry.result!==2);
+    assert.equal(bad.length,0,`All right-side toolbar blank points must produce HTCAPTION: ${JSON.stringify(results)}`);
+    return results;
   }
   await page.locator('.omi-home__library').click();
   await expect(page.locator('.library-controls')).toBeVisible();
@@ -62,7 +94,31 @@ test('detail top strip is a native caption while title and window buttons remain
   assert.equal(collapsed[0].result,2,`Collapsed detail top strip must produce HTCAPTION: ${JSON.stringify(collapsed)}`);
   assert.equal(collapsed[1].result,2,`Collapsed compact bar blank space must produce HTCAPTION: ${JSON.stringify(collapsed)}`);
   assert.equal(collapsed[2].result,1,`Collapsed expand button must remain HTCLIENT: ${JSON.stringify(collapsed)}`);
-  const result={version:await app.evaluate(({app})=>app.getVersion()),executable,baseline:expected===1,toolbar,detail,collapsed};
+  // Scrolled directory and bookshelf views must keep the entire right toolbar blank area draggable.
+  let scrolledDirectoryToolbar,scrolledBookshelfToolbar;
+  if(expected===2){
+    await page.getByRole('button',{name:'返回资源列表',exact:true}).click();
+    await page.locator('.resource-card').filter({hasText:'Selected folder'}).dblclick();
+    await expect(page.locator('.resource-card').filter({hasText:'Sample 01'})).toBeVisible();
+    const scroll=page.getByLabel('当前目录文件列表',{exact:true});
+    await scroll.evaluate(element=>{element.scrollTop=180;});
+    await page.waitForFunction(()=>
+      document.elementFromPoint(1100,22)?.matches('.library-controls')&&
+      [...document.querySelectorAll('.resource-list-scroll .resource-card')].some(card=>{
+        const r=card.getBoundingClientRect();
+        return 1100>=r.left&&1100<r.right&&22>=r.top&&22<r.bottom;
+      }));
+    scrolledDirectoryToolbar=await rightToolbarSweep();
+    await page.locator('.sidebar-primary-nav').getByRole('button',{name:/^书架/}).click();
+    await expect(page.locator('.bookshelf-folder-card').first()).toBeVisible();
+    await page.locator('.bookshelf-root-view').evaluate(element=>{element.scrollTop=200;});
+    await page.waitForFunction(()=>
+      document.elementFromPoint(1100,22)?.matches('.library-controls')&&
+      document.querySelector('.bookshelf-root-view').scrollTop>=180);
+    scrolledBookshelfToolbar=await rightToolbarSweep();
+  }
+  const result={version:await app.evaluate(({app})=>app.getVersion()),executable,baseline:expected===1,toolbar,detail,collapsed,scrolledDirectoryToolbar,scrolledBookshelfToolbar};
+  await fs.mkdir('test-results',{recursive:true});
   await fs.writeFile(`test-results/window-drag-${result.version}.json`,JSON.stringify(result,null,2));
   t.diagnostic(JSON.stringify(result));
 });

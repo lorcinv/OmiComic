@@ -425,7 +425,7 @@ Find the comic in Library, then choose a shelf. Create one when prompted if you 
 <details>
 <summary>How do I add or remove a favorite?</summary>
 
-Tap or click the heart on a comic card. A highlighted heart means it is saved; press it again to remove it. Find these comics in Favorites. This does not download, copy or move files.
+Tap or click the heart on a comic card. A highlighted heart means it is saved; press it again to remove it. Find these comics in Favorites. This does not download, copy or move files. In Favorites, choose Manual order or sort by title, modified time, type or reading progress from the sort menu (under Display options on mobile). Switching views does not change Library sorting and preserves Manual order, which returns on restart. Dragging a favorite or moving it to the top or bottom saves the resulting order and switches back to Manual order on success.
 
 **Android**: On Android, the favorite heart is at the top right in both grid and list views.
 
@@ -434,7 +434,7 @@ Tap or click the heart on a comic card. A highlighted heart means it is saved; p
 <details>
 <summary>How do I bookmark a page and return to it?</summary>
 
-Open a comic and go to the page you want to keep. Press the bookmark icon in the reading toolbar; a highlighted icon means it is saved. Press it again to remove it. Open the card in Bookmarks to return to that location. EPUB bookmarks mark the current chapter.
+Open a comic and go to the page you want to keep. Press the bookmark icon in the reading toolbar; a highlighted icon means it is saved. Press it again to remove it. Open the card in Bookmarks to return to that location. EPUB bookmarks mark the current chapter. In Bookmarks, choose Book and page, Title Z–A, or Modified time from the sort menu (under Display options on mobile). Books are sorted by title, then by path if titles match, with each book grouped in page or chapter order. Switching views preserves Manual order, which returns on restart. Dragging a bookmark or moving it to the top or bottom saves the resulting order and switches back to Manual order on success.
 
 **Windows**: If the toolbar is hidden, move the mouse to the top or bottom. Double-click a card in Bookmarks to open it.
 
